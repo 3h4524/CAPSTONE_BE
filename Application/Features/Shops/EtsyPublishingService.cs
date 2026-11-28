@@ -334,7 +334,7 @@ public sealed class EtsyPublishingService(
         await uploads.UpdateAsync(log, cancellationToken: cancellationToken);
         connection.Integration.TotalListingsCreated = (connection.Integration.TotalListingsCreated ?? 0) + 1;
         connection.Integration.UpdatedAt = log.CompletedAt;
-        await integrations.UpdateAsync(connection.Integration, cancellationToken: cancellationToken);
+        // The connection is tracked: only these columns are written, never tokens another step renewed meanwhile.
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         return Result.Success(new PublishEtsyDraftResponseDto(listing.ListingId, EditUrl(listing.ListingId), imagesUploaded, videoUploaded, false, warnings, filesUploaded));

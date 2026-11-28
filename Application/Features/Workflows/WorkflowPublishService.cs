@@ -1,4 +1,5 @@
 using APCS.Application.Abstractions.Persistence;
+using APCS.Application.Common;
 using APCS.Application.Features.Shops;
 using APCS.Application.Features.Shops.Common;
 using APCS.Application.Features.Shops.Dtos.Request;
@@ -42,8 +43,12 @@ public sealed class WorkflowPublishService(
     ILogger<WorkflowPublishService> logger,
     IListingPace? pace = null,
     IPrintifyMockupMatcher? matcher = null,
-    IWorkflowRunNotifier? runNotifier = null) : IWorkflowPublishService
+    IWorkflowRunNotifier? runNotifier = null,
+    ListingPaceReservations? reservations = null) : IWorkflowPublishService
 {
+    // Runs of one product (one per design) look for the product already made before making it: one at a time, or both would make it.
+    private static readonly KeyedTurns ProductTurns = new();
+
     /// <summary>How often a product Printify is publishing is checked.</summary>
     internal static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(20);
 
@@ -79,6 +84,15 @@ public sealed class WorkflowPublishService(
 
     public async Task<TimeSpan?> ProcessAsync(Guid nodeRunId, CancellationToken cancellationToken)
     {
+        if (await nodes.Query().Where(node => node.Id == nodeRunId).Select(node => (Guid?)node.WorkflowRun.ProductId)
+                .SingleOrDefaultAsync(cancellationToken) is not { } productId)
+            return null;
+        using var turn = await ProductTurns.TakeAsync(productId, cancellationToken);
+        return await ProcessInTurnAsync(nodeRunId, cancellationToken);
+    }
+
+    private async Task<TimeSpan?> ProcessInTurnAsync(Guid nodeRunId, CancellationToken cancellationToken)
+    {
         var snapshot = await nodes.Query().Where(node => node.Id == nodeRunId)
             .Select(node => new { node.NodeType, node.Status, node.InputSnapshot, node.OutputSnapshot, node.WorkflowRunId, node.Attempt, RunStatus = node.WorkflowRun.Status, node.WorkflowRun.ProductId, node.WorkflowRun.DefinitionSnapshot, node.WorkflowRun.Product.ProductType, node.WorkflowRun.UserId })
             .SingleOrDefaultAsync(cancellationToken);
@@ -90,12 +104,21 @@ public sealed class WorkflowPublishService(
         if (IsWaitingForRender(snapshot.OutputSnapshot)) return null;
         var current = ReadState(snapshot.OutputSnapshot);
         Outcome outcome;
+        // The place this step holds in the shop's pace while its listing is on its way: other steps of the seller run beside it.
+        IDisposable? hold = null;
         try
         {
             // A new listing waits its turn instead of failing: the step carries on by itself once the shop may list again.
             // A product only made on Printify adds no Etsy listing, so it never waits for the shop's pace.
-            if (current.Stage != "publishing" && pace is not null && AddsEtsyListing(snapshot.NodeType, snapshot.InputSnapshot)
-                && await pace.CheckAsync(snapshot.UserId, cancellationToken) is { Allowed: false, RetryAtUtc: { } retryAt }
+            ListingPaceDecision? paced = null;
+            if (current.Stage != "publishing" && pace is not null && AddsEtsyListing(snapshot.NodeType, snapshot.InputSnapshot))
+            {
+                if (reservations is null)
+                    paced = await pace.CheckAsync(snapshot.UserId, cancellationToken);
+                else
+                    (paced, hold) = await reservations.ReserveAsync(snapshot.UserId, going => pace.CheckAsync(snapshot.UserId, going, cancellationToken), cancellationToken);
+            }
+            if (paced is { Allowed: false, RetryAtUtc: { } retryAt }
                 // Without listing content the product stops on Printify, which adds no Etsy listing either.
                 && !(snapshot.NodeType == WorkflowCapabilityRegistry.PrintifyStep && await LacksListingAsync(snapshot.WorkflowRunId, snapshot.ProductId, cancellationToken)))
                 outcome = Outcome.Wait(current, retryAt);
@@ -108,6 +131,11 @@ public sealed class WorkflowPublishService(
         {
             logger.LogError(exception, "Publish step {NodeRunId} stopped unexpectedly.", nodeRunId);
             outcome = Outcome.Fail("Publishing stopped unexpectedly. Retry this step.");
+        }
+        finally
+        {
+            // Sent by now, or not sent at all: either way the pace reads it from the upload logs from here on.
+            hold?.Dispose();
         }
 
         await using var transaction = await unitOfWork.BeginTransactionAsync(cancellationToken);
