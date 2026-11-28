@@ -36,10 +36,12 @@ public sealed class RunGroupExportBarrierTests
                   run_group_id uuid, artwork_group_key text, error_message text, created_at timestamptz NOT NULL DEFAULT now(),
                   updated_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz);
                 CREATE TABLE public.workflow_node_runs (workflow_run_id uuid NOT NULL, node_type text NOT NULL, status text NOT NULL);
+                CREATE TABLE public.workflow_run_groups (id uuid PRIMARY KEY, status text NOT NULL);
                 """);
             var group = Guid.NewGuid();
             var first = Guid.NewGuid();
             var second = Guid.NewGuid();
+            await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO public.workflow_run_groups(id, status) VALUES ({group}, 'running')");
             await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO public.workflow_runs(id, status, run_group_id, created_at) VALUES ({first}, 'running', {group}, now() - interval '1 minute'), ({second}, 'queued', {group}, now())");
             await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO public.workflow_node_runs(workflow_run_id, node_type, status) VALUES ({first}, 'generate-video', 'succeeded'), ({first}, 'review-video', 'succeeded'), ({first}, 'export-zip', 'pending'), ({second}, 'generate-video', 'pending'), ({second}, 'review-video', 'pending'), ({second}, 'export-zip', 'pending')");
             var repository = new WorkflowStateRepository(db);
@@ -52,6 +54,9 @@ public sealed class RunGroupExportBarrierTests
             await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE public.workflow_node_runs SET status = 'succeeded' WHERE workflow_run_id = {second} AND node_type = 'generate-video'");
             Assert.IsNull(await repository.ClaimQueuedGroupRunAsync(default), "A finished render still waits for review.");
             await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE public.workflow_node_runs SET status = 'succeeded' WHERE workflow_run_id = {second} AND node_type = 'review-video'");
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE public.workflow_run_groups SET status = 'waiting_for_targets' WHERE id = {group}");
+            Assert.IsNull(await repository.ClaimQueuedGroupRunAsync(default), "A group still starting its runs product by product may have siblings to come.");
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE public.workflow_run_groups SET status = 'running' WHERE id = {group}");
 
             await using var transaction = await db.Database.BeginTransactionAsync();
             Assert.AreEqual(first, (await repository.ClaimQueuedGroupRunAsync(default))?.Id);

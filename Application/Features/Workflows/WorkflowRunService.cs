@@ -435,8 +435,10 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
         WorkflowRunStops.Reopen(run, checkpoints, now);
         if (run.RunGroupId is Guid groupId && await state.LockRunGroupAsync(groupId, ct) is { Status: "cancelled" } group)
         {
-            // Going on with one design's run brings its stopped batch run back to running.
-            group.Status = "running"; group.CompletedAt = null; group.Revision++; group.UpdatedAt = now;
+            // Going on with one design's run brings its stopped batch run back to running, or to Mockup Approval when it was
+            // stopped there with other designs still to start: their runs are started from there.
+            group.Status = WorkflowRunGroupService.StoppedAtMockupApproval(group) ? "waiting_for_targets" : "running";
+            group.CompletedAt = null; group.Revision++; group.UpdatedAt = now;
         }
         run.Status = "running";
         await runtime.AdvanceAsync(run, ct, listingStream);
