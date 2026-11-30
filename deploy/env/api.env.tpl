@@ -22,11 +22,10 @@ Mockups__SegmentationModelPath=/app/models/birefnet-lite-cpu.onnx
 Mockups__ClothesModelPath=/app/models/segformer-b2-clothes-quantized.onnx
 
 RateLimiting__Enabled=true
-RateLimiting__UserPermitsPerMinute=600
+RateLimiting__UserTokenLimit=60
 RateLimiting__AnonymousPermitsPerMinute=300
 RateLimiting__AuthPermitsPerMinute=20
 RateLimiting__OtpPermitsPerMinute=5
-RateLimiting__AssistantChatPermitsPerMinute=20
 
 MediaWorker__ApiKey=${MEDIA_WORKER_API_KEY}
 MediaQueue__Mode=streams

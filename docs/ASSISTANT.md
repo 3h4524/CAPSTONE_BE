@@ -6,8 +6,8 @@ The assistant, named Podi in the Podivo app, answers help questions from the RAG
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/assistant/chat` | Starts a turn and streams it as Server-Sent Events. Rate limited to 20 requests per minute per user (HTTP 429). 409 `assistant.turn_in_progress` while the conversation already has a streaming answer. |
-| GET | `/api/assistant/messages/{messageId}/stream` | Re-attaches to an answer: replays the events after `Last-Event-ID` (or `?after=<id>`, or from the start without either), then follows the live turn until its terminal event. Owner only. 404 `assistant.stream_not_found` once the buffer expired (reload the conversation instead). Not under the chat rate limit. |
+| POST | `/api/assistant/chat` | Starts a turn and streams it as Server-Sent Events. 409 `assistant.turn_in_progress` while the conversation already has a streaming answer. |
+| GET | `/api/assistant/messages/{messageId}/stream` | Re-attaches to an answer: replays the events after `Last-Event-ID` (or `?after=<id>`, or from the start without either), then follows the live turn until its terminal event. Owner only. 404 `assistant.stream_not_found` once the buffer expired (reload the conversation instead). |
 | POST | `/api/assistant/messages/{messageId}/stop` | Stops a streaming answer from any API instance and returns 202. Owner only. 404 when the message is not the caller's, 409 `assistant.not_streaming` when the turn already ended. |
 | GET | `/api/assistant/conversations` | The 20 most recent conversations. |
 | GET | `/api/assistant/conversations/{id}` | Messages and pending actions of one conversation. Each message has a `status` (`done`, `streaming`, `error`, `stopped` or `interrupted`; user messages are `done`); a streaming answer returns the text saved so far, which may be empty. |
