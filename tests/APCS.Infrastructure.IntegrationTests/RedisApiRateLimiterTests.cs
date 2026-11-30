@@ -8,6 +8,8 @@ namespace APCS.Infrastructure.IntegrationTests;
 [TestClass]
 public sealed class RedisApiRateLimiterTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     [TestMethod]
     public async Task ConsumeAsync_ConcurrentCallers_ShareSixtyTokensAndRefill()
     {
@@ -25,16 +27,17 @@ public sealed class RedisApiRateLimiterTests
         var second = new RedisApiRateLimiter(secondConnection, options);
         var user = new TokenBucket("user:first", 60, 60);
 
+        var cancellationToken = TestContext.CancellationToken;
         var results = await Task.WhenAll(Enumerable.Range(0, 65)
-            .Select(index => (index % 2 == 0 ? first : second).ConsumeAsync(user, null, default)));
+            .Select(index => (index % 2 == 0 ? first : second).ConsumeAsync(user, null, cancellationToken)));
 
         Assert.AreEqual(60, results.Count(wait => wait == TimeSpan.Zero));
         var retryAfter = results.Max();
         Assert.IsTrue(retryAfter > TimeSpan.Zero && retryAfter <= TimeSpan.FromSeconds(1));
-        Assert.AreEqual(TimeSpan.Zero, await second.ConsumeAsync(new TokenBucket("user:second", 60, 60), null, default));
+        Assert.AreEqual(TimeSpan.Zero, await second.ConsumeAsync(new TokenBucket("user:second", 60, 60), null, cancellationToken));
 
-        await Task.Delay(retryAfter + TimeSpan.FromMilliseconds(25));
-        Assert.AreEqual(TimeSpan.Zero, await second.ConsumeAsync(user, null, default));
+        await Task.Delay(retryAfter + TimeSpan.FromMilliseconds(25), cancellationToken);
+        Assert.AreEqual(TimeSpan.Zero, await second.ConsumeAsync(user, null, cancellationToken));
     }
 
     [TestMethod]
@@ -53,12 +56,13 @@ public sealed class RedisApiRateLimiterTests
         var guest = new TokenBucket("ip:192.0.2.1", 2, 2);
         var auth = new TokenBucket("auth:ip:192.0.2.1", 1, 5);
 
-        Assert.AreEqual(TimeSpan.Zero, await limiter.ConsumeAsync(guest, auth, default));
-        var authWait = await limiter.ConsumeAsync(guest, auth, default);
+        var cancellationToken = TestContext.CancellationToken;
+        Assert.AreEqual(TimeSpan.Zero, await limiter.ConsumeAsync(guest, auth, cancellationToken));
+        var authWait = await limiter.ConsumeAsync(guest, auth, cancellationToken);
         Assert.IsTrue(authWait > TimeSpan.Zero && authWait <= TimeSpan.FromSeconds(12));
-        Assert.AreEqual(TimeSpan.Zero, await limiter.ConsumeAsync(guest, null, default));
-        Assert.IsTrue(await limiter.ConsumeAsync(guest, null, default) > TimeSpan.Zero);
+        Assert.AreEqual(TimeSpan.Zero, await limiter.ConsumeAsync(guest, null, cancellationToken));
+        Assert.IsGreaterThan(TimeSpan.Zero, await limiter.ConsumeAsync(guest, null, cancellationToken));
         Assert.AreEqual(TimeSpan.Zero,
-            await limiter.ConsumeAsync(new TokenBucket("ip:192.0.2.2", 2, 2), null, default));
+            await limiter.ConsumeAsync(new TokenBucket("ip:192.0.2.2", 2, 2), null, cancellationToken));
     }
 }

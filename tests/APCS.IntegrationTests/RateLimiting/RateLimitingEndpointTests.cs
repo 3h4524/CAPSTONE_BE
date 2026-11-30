@@ -20,6 +20,8 @@ public sealed class RateLimitingEndpointTests
     private static WebApplicationFactory<Program> _authLimited = null!;
     private static WebApplicationFactory<Program> _anonymousLimited = null!;
 
+    public TestContext TestContext { get; set; } = null!;
+
     [ClassInitialize]
     public static async Task StartHostAsync(TestContext testContext)
     {
@@ -61,23 +63,24 @@ public sealed class RateLimitingEndpointTests
         _host.EnsureAvailable();
         await using var api = WithLimits(authPermits: "2", anonymousPermits: "3", userTokens: "1");
         using var client = api.CreateClient();
+        var cancellationToken = TestContext.CancellationToken;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestAuth.MintToken([TestAuth.SellerRole]));
-        using var warmLogin = await client.PostAsJsonAsync(LoginRoute, new { });
+        using var warmLogin = await client.PostAsJsonAsync(LoginRoute, new { }, cancellationToken);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestAuth.MintToken([TestAuth.SellerRole]));
-        using var warmChat = await client.PostAsJsonAsync("/api/assistant/chat", new { });
+        using var warmChat = await client.PostAsJsonAsync("/api/assistant/chat", new { }, cancellationToken);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestAuth.MintToken([TestAuth.SellerRole]));
 
-        using var allowed = await client.PostAsJsonAsync("/api/assistant/chat", new { });
-        using var limited = await client.PostAsJsonAsync(LoginRoute, new { });
+        using var allowed = await client.PostAsJsonAsync("/api/assistant/chat", new { }, cancellationToken);
+        using var limited = await client.PostAsJsonAsync(LoginRoute, new { }, cancellationToken);
 
         allowed.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         limited.Headers.RetryAfter?.Delta.Should().Be(TimeSpan.FromSeconds(1));
-        var body = await limited.Content.ReadFromJsonAsync<JsonElement>();
+        var body = await limited.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
         body.GetProperty("code").GetString().Should().Be("system.too_many_requests");
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestAuth.MintToken([TestAuth.SellerRole]));
-        using var independent = await client.PostAsJsonAsync(LoginRoute, new { });
+        using var independent = await client.PostAsJsonAsync(LoginRoute, new { }, cancellationToken);
         independent.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
@@ -111,11 +114,11 @@ public sealed class RateLimitingEndpointTests
 
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            using var response = await client.GetAsync(MeRoute);
+            using var response = await client.GetAsync(MeRoute, TestContext.CancellationToken);
             response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         }
 
-        using var limited = await client.GetAsync("/api/assistant/conversations");
+        using var limited = await client.GetAsync("/api/assistant/conversations", TestContext.CancellationToken);
         limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
     }
 
@@ -127,11 +130,11 @@ public sealed class RateLimitingEndpointTests
 
         for (var attempt = 0; attempt < 5; attempt++)
         {
-            using var response = await client.PostAsJsonAsync("/api/auth/admin/resend-otp", new { });
+            using var response = await client.PostAsJsonAsync("/api/auth/admin/resend-otp", new { }, TestContext.CancellationToken);
             response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         }
 
-        using var limited = await client.PostAsJsonAsync("/api/auth/admin/verify-2fa", new { });
+        using var limited = await client.PostAsJsonAsync("/api/auth/admin/verify-2fa", new { }, TestContext.CancellationToken);
         limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
     }
 
