@@ -5,8 +5,10 @@ using APCS.Application.Abstractions.BackgroundJobs;
 using APCS.Application.Abstractions.Moderation;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Features.BatchMockups;
 using APCS.Application.Features.BatchMockups.Common;
 using APCS.Application.Features.Entitlements;
+using APCS.Common.Constants;
 using APCS.Common.Models;
 using APCS.Domain.Entities;
 using Microsoft.Extensions.DependencyInjection;
@@ -60,6 +62,33 @@ public interface IWorkflowRunGroupService
     /// has started the rest.
     /// </summary>
     Task StartReadyProductAsync(Guid groupId, Guid productId, CancellationToken ct);
+
+    /// <summary>
+    /// Part of <see cref="PrepareAsync"/> for a group started while its designs are being made, run in a scope of its
+    /// own each time: which products have their design by now, and whether others are still to come.
+    /// </summary>
+    /// <param name="checkPlan">Also answers <see cref="RunGroupDesigns.StartsEarly"/>, which is asked once.</param>
+    Task<RunGroupDesigns> ReadDesignsAsync(Guid groupId, bool checkPlan, CancellationToken ct);
+
+    /// <summary>The model photos one product's designs still need, planned in a scope of its own (see <see cref="ReadDesignsAsync"/>).</summary>
+    Task<ModelPhotoPlan> PlanProductPhotosAsync(Guid groupId, Guid productId, CancellationToken ct);
+}
+
+/// <summary>How far the designs of a run group are (<see cref="IWorkflowRunGroupService.ReadDesignsAsync"/>).</summary>
+/// <param name="Waiting">The group still waits at Mockup Approval; false once the seller stopped it.</param>
+/// <param name="Designing">The design job is still generating.</param>
+/// <param name="JobFailed">The design job ended without a design.</param>
+/// <param name="StartsEarly">The plan allows the runs of every product now, so each may start when it is ready.</param>
+/// <param name="Ready">The products whose design is made and approved.</param>
+public sealed record RunGroupDesigns(bool Waiting, bool Designing, bool JobFailed, bool StartsEarly, IReadOnlyList<Guid> Ready);
+
+/// <summary>A model photo to make: the design's mock-up the system's model is dressed in.</summary>
+public sealed record PlannedModelPhoto(Guid ProductId, Guid GarmentId, Guid ModelId, string DesignName);
+
+/// <summary>The model photos to make, and why the others cannot be.</summary>
+public sealed record ModelPhotoPlan(IReadOnlyList<PlannedModelPhoto> Photos, IReadOnlyList<string> Problems)
+{
+    public static readonly ModelPhotoPlan None = new([], []);
 }
 
 /// <summary>
@@ -90,11 +119,20 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     /// <summary>Products whose mock-ups are stored at the same time (each stores up to twelve at once itself).</summary>
     public const int StoreConcurrency = 3;
 
-    /// <summary>
-    /// Model photos made at the same time. Two groups prepared at once ask Ideogram for eight, within the ten one key
-    /// may have in flight.
-    /// </summary>
+    /// <summary>Model photos one group makes at the same time.</summary>
     public const int ModelPhotoConcurrency = 4;
+
+    /// <summary>The same while the group's designs are being made: those ask Ideogram for eight of the ten one key may have in flight.</summary>
+    public const int ModelPhotosWhileDesigning = 2;
+
+    /// <summary>How often a group started with its designs looks for the ones made meanwhile.</summary>
+    internal static readonly TimeSpan DesignsCheckEvery = TimeSpan.FromSeconds(1);
+
+    /// <summary>After this long the group goes on with the designs made so far.</summary>
+    internal static readonly TimeSpan DesignsTimeout = TimeSpan.FromMinutes(30);
+
+    /// <summary>Model photos made at the same time by every group together: eight, within the ten one key may have in flight.</summary>
+    private static readonly SemaphoreSlim ModelPhotoSlots = new(8, 8);
 
     private static readonly string[] FinishedRun = ["completed", "failed", "cancelled"];
 
@@ -134,6 +172,17 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
                 return Result.Failure<RunGroupResponse>(Error.NotFound("BatchJobNotFound", "Design job not found."));
             if (job.BatchId != batchId)
                 return Result.Failure<RunGroupResponse>(Error.Validation("The design job belongs to another batch than Product Input."));
+            // Started with its designs: each product goes on as soon as its own is made (PrepareAsync).
+            if (BatchJobStatuses.Active.Contains(job.Status))
+            {
+                // Run pressed again on a job being made shows the run that already follows it, never a second one.
+                var following = (await groups.FindAsync(x => x.UserId == userId && x.WorkflowId == workflowId && x.BatchJobId == jobId
+                    && (x.Status == "waiting_for_targets" || x.Status == "running"), ct)).OrderByDescending(x => x.CreatedAt).FirstOrDefault();
+                if (following is not null) return Result.Success(await MapAsync(following, ct));
+                if (!await FollowsDesignsAsync(definition, jobId, userId, ct))
+                    return Result.Failure<RunGroupResponse>(Error.Conflict("DesignsNotReady",
+                        "The designs of this run are still being made. Start it once they are ready."));
+            }
         }
 
         var fullRun = await entitlements.RequireAllowanceAsync(userId, UsageAllowances.FullRuns, cancellationToken: ct);
@@ -181,6 +230,12 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         return Result.Success(await MapAsync(group, ct));
     }
 
+    /// <summary>Whether a group can start while its design job is still generating: nothing in it waits for the seller, and the plan allows it all.</summary>
+    private async Task<bool> FollowsDesignsAsync(WorkflowDefinition definition, Guid jobId, Guid userId, CancellationToken ct) =>
+        startQueue is not null && ownerScopes is not null && MockupAutoApproval.IsAuto(definition)
+        && await ownerScopes.RunAsync(userId, services => services.GetRequiredService<IMockupTemplateService>()
+            .CanMakeAsDesignsFinishAsync(jobId, MaximumTargets, ct));
+
     private static bool NeedsModelPhotos(GenerateVideoConfig config) =>
         PersonModelPhotos.Needs(config) || config.ProductConfigs?.Values.Any(PersonModelPhotos.Needs) == true;
 
@@ -222,7 +277,16 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
             }
             else
             {
-                var problems = await PrepareSideBySideAsync(group, ownerScopes, autoApprove, ct);
+                var early = autoApprove && group.BatchJobId is Guid jobId
+                    ? await PrepareAsDesignsFinishAsync(group, jobId, ownerScopes, ct) : DesignPass.None;
+                if (early.Stopped) return;
+                if (early.NothingMade)
+                {
+                    await SaveNoticeAsync(group, "None of the designs could be made, so the run did not go on. Stop it, then Run again.", ct);
+                    return;
+                }
+                // What is left: every product of a group started after its designs, else only those not made ready above.
+                var problems = early.Problems.Concat(await PrepareSideBySideAsync(group, ownerScopes, autoApprove, ct, early.Products)).Distinct().ToArray();
                 // Finished in a fresh scope: this one still holds the mock-ups as they were before they were stored.
                 await ownerScopes.RunAsync(group.UserId, async services =>
                 {
@@ -259,6 +323,165 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         else if (problems.Count > 0) await SaveNoticeAsync(group, string.Join(" ", problems), ct);
     }
 
+    /// <param name="Products">The products made ready, their model photos tried once: they are left alone afterwards.</param>
+    /// <param name="NothingMade">The design job ended without a design.</param>
+    /// <param name="Stopped">The seller stopped the run: nothing more is made, or paid for.</param>
+    private sealed record DesignPass(IReadOnlySet<Guid> Products, IReadOnlyList<string> Problems, bool NothingMade = false, bool Stopped = false)
+    {
+        public static readonly DesignPass None = new(new HashSet<Guid>(), []);
+    }
+
+    /// <summary>
+    /// For a group started while its designs are being made: follows the design job and, as soon as a product has its
+    /// design, makes its mock-ups, stores them, makes its model photos and starts its runs, while the other designs are
+    /// still being made. Ends with the job. What could not be done here is left to the steps that follow, which make
+    /// ready every product not returned. Does nothing for a job already done.
+    /// </summary>
+    private async Task<DesignPass> PrepareAsDesignsFinishAsync(WorkflowRunGroup group, Guid jobId, IOwnerScopes scopes, CancellationToken ct)
+    {
+        // Every read and every piece of work has a scope of its own: one kept would go on seeing the rows as it first read them.
+        Task<T> Own<T>(Func<IWorkflowRunGroupService, Task<T>> work) =>
+            scopes.RunAsync(group.UserId, services => work(services.GetRequiredService<IWorkflowRunGroupService>()));
+
+        var designs = await Own(service => service.ReadDesignsAsync(group.Id, checkPlan: true, ct));
+        if (!designs.Waiting || !designs.Designing) return DesignPass.None with { Stopped = !designs.Waiting };
+
+        var early = designs.StartsEarly;
+        var seen = new HashSet<Guid>();
+        var ready = new HashSet<Guid>();
+        var problems = new List<string>();
+        var work = new List<Task>();
+        using var storing = new SemaphoreSlim(StoreConcurrency);
+        using var dressing = new SemaphoreSlim(ModelPhotosWhileDesigning, ModelPhotoConcurrency);
+        using var starting = new SemaphoreSlim(1, 1);
+
+        async Task StoreAsync(Guid productId)
+        {
+            await storing.WaitAsync(ct);
+            try { await scopes.RunAsync(group.UserId, services => services.GetRequiredService<IGeneratedMockupSourceService>().ImportAsync(productId, ct)); }
+            finally { storing.Release(); }
+            if (notifier != null) await notifier.GroupChangedAsync(group.Id, ct);
+        }
+
+        async Task DressAsync(PlannedModelPhoto photo)
+        {
+            await dressing.WaitAsync(ct);
+            try
+            {
+                // Stopped meanwhile: no photo is paid for a run that does not go on.
+                if (!(await Own(service => service.ReadDesignsAsync(group.Id, checkPlan: false, ct))).Waiting) return;
+                if (await MakePhotoAsync(group, photo, scopes, ct) is { } problem) lock (problems) problems.Add(problem);
+            }
+            finally { dressing.Release(); }
+        }
+
+        async Task MakeReadyAsync(Guid productId)
+        {
+            try
+            {
+                var plan = await Own(service => service.PlanProductPhotosAsync(group.Id, productId, ct));
+                await Task.WhenAll(plan.Photos.Select(DressAsync).Append(StoreAsync(productId)));
+                lock (problems)
+                {
+                    problems.AddRange(plan.Problems);
+                    ready.Add(productId);
+                }
+                if (!early) return;
+                await starting.WaitAsync(ct);
+                try { await Own(async service => { await service.StartReadyProductAsync(group.Id, productId, ct); return true; }); }
+                finally { starting.Release(); }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // Not lost: it is made ready, or its runs started, with the others at the end.
+                logger?.LogWarning(exception, "Run group {GroupId} could not make product {ProductId} ready while the designs were being made.", group.Id, productId);
+            }
+        }
+
+        var until = time.GetUtcNow() + DesignsTimeout;
+        try
+        {
+            while (designs.Waiting)
+            {
+                var made = designs.Ready.Where(id => !seen.Contains(id)).ToArray();
+                if (made.Length > 0)
+                {
+                    var mockups = await scopes.RunAsync(group.UserId, services =>
+                        services.GetRequiredService<IMockupTemplateService>().GenerateForFinishedDesignsAsync(jobId, ct));
+                    seen.UnionWith(made);
+                    if (mockups.IsSuccess) work.AddRange(made.Select(MakeReadyAsync));
+                    else logger?.LogWarning("Run group {GroupId} could not make mock-ups while the designs were being made: {Code}.", group.Id, mockups.Error.Code);
+                }
+                if (!designs.Designing || time.GetUtcNow() >= until) break;
+                await Task.Delay(DesignsCheckEvery, time, ct);
+                designs = await Own(service => service.ReadDesignsAsync(group.Id, checkPlan: false, ct));
+            }
+            // The designs no longer ask Ideogram for anything.
+            dressing.Release(ModelPhotoConcurrency - ModelPhotosWhileDesigning);
+        }
+        finally
+        {
+            await Task.WhenAll(work);
+        }
+        // The mock-ups of a product left out above are made by the last pass, whoever makes them first.
+        if (designs.Waiting)
+            await scopes.RunAsync(group.UserId, services => services.GetRequiredService<IMockupTemplateService>().GenerateForFinishedDesignsAsync(jobId, ct));
+        return new(ready, problems, designs is { Waiting: true, JobFailed: true }, Stopped: !designs.Waiting);
+    }
+
+    public async Task<RunGroupDesigns> ReadDesignsAsync(Guid groupId, bool checkPlan, CancellationToken ct)
+    {
+        var group = await groups.GetByIdAsync(groupId, ct);
+        if (group is null || group.UserId != user.UserId || group.Status != "waiting_for_targets" || group.BatchJobId is not Guid jobId)
+            return new(false, false, false, false, []);
+        // The job first: a design saved between the two reads is then in the rows of a job that had ended.
+        var job = await batchJobs.GetByIdAsync(jobId, ct);
+        var rows = await jobProducts.FindAsync(x => x.BatchJobId == jobId && x.ProductId != null, ct);
+        // A product is ready once all its rows are done and one of them has an approved design.
+        var ready = rows.GroupBy(x => x.ProductId!.Value)
+            .Where(x => x.Any(row => row.Status == BatchJobProductStatuses.Approved)
+                && x.All(row => row.Status is BatchJobProductStatuses.Approved or BatchJobProductStatuses.Failed or BatchJobProductStatuses.ImageReviewRequired))
+            .Select(x => x.Key).ToArray();
+        var designing = job is not null && BatchJobStatuses.Active.Contains(job.Status);
+        return new(true, designing, job?.Status == BatchJobStatuses.Failed, checkPlan && await StartsWithDesignsAsync(group, rows.Count, ct), ready);
+    }
+
+    /// <summary>
+    /// <see cref="StartsProductByProductAsync"/> for designs still being made: each product of the job gets one, beside
+    /// the photos its products already have that come from no design.
+    /// </summary>
+    private async Task<bool> StartsWithDesignsAsync(WorkflowRunGroup group, int products, CancellationToken ct)
+    {
+        var others = (await TargetsAsync(group, includeUnstored: true, ct))
+            .Count(x => !x.DesignLabel.StartsWith("Design ", StringComparison.Ordinal));
+        return await PlanAllowsRunsAsync(group, products + others, ct);
+    }
+
+    public async Task<ModelPhotoPlan> PlanProductPhotosAsync(Guid groupId, Guid productId, CancellationToken ct)
+    {
+        var group = await groups.GetByIdAsync(groupId, ct);
+        return group is null || group.UserId != user.UserId || group.Status != "waiting_for_targets"
+            ? ModelPhotoPlan.None : await PlanModelPhotosAsync(group, includeUnstored: true, ct, productId);
+    }
+
+    /// <summary>Makes one model photo in a scope of its own and tells the seller's screen; returns why it could not be made.</summary>
+    private async Task<string?> MakePhotoAsync(WorkflowRunGroup group, PlannedModelPhoto photo, IOwnerScopes scopes, CancellationToken ct)
+    {
+        await ModelPhotoSlots.WaitAsync(ct);
+        try
+        {
+            var generated = await scopes.RunAsync(group.UserId, services => services.GetRequiredService<ILifestyleMockupService>()
+                .GenerateForVideoAsync(photo.ProductId, photo.GarmentId, photo.ModelId, ct));
+            if (generated.IsFailure) return PhotoProblem(photo, generated.Error);
+        }
+        finally
+        {
+            ModelPhotoSlots.Release();
+        }
+        if (notifier != null) await notifier.GroupChangedAsync(group.Id, ct);
+        return null;
+    }
+
     /// <summary>
     /// Stores the mock-ups and makes the model photos at the same time: both wait on other services (Cloudinary,
     /// Ideogram), so each product's mock-ups and each design's photo get a scope of their own and run side by side. A
@@ -272,10 +495,12 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     /// what is left and lets it go on.
     /// </remarks>
     private async Task<IReadOnlyList<string>> PrepareSideBySideAsync(WorkflowRunGroup group, IOwnerScopes scopes, bool autoApprove,
-        CancellationToken ct)
+        CancellationToken ct, IReadOnlySet<Guid> done)
     {
-        var plan = await PlanModelPhotosAsync(group, includeUnstored: true, ct);
-        var productIds = await ScopeAsync(group, ct);
+        var all = await PlanModelPhotosAsync(group, includeUnstored: true, ct);
+        // A product made ready already had its one paid attempt at each photo.
+        var plan = new ModelPhotoPlan(all.Photos.Where(photo => !done.Contains(photo.ProductId)).ToArray(), all.Problems);
+        var productIds = (await ScopeAsync(group, ct)).Where(id => !done.Contains(id)).ToArray();
         var early = autoApprove && await StartsProductByProductAsync(group, ct);
 
         // What each product still waits for: its mock-ups being stored and each of its model photos.
@@ -326,10 +551,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
             async (index, token) =>
             {
                 var photo = plan.Photos[index];
-                var generated = await scopes.RunAsync(group.UserId, services => services.GetRequiredService<ILifestyleMockupService>()
-                    .GenerateForVideoAsync(photo.ProductId, photo.GarmentId, photo.ModelId, token));
-                if (generated.IsFailure) failed[index] = PhotoProblem(photo, generated.Error);
-                else if (notifier != null) await notifier.GroupChangedAsync(group.Id, token);
+                failed[index] = await MakePhotoAsync(group, photo, scopes, token);
                 // A photo that could not be made does not hold the product up: its design is left out with the reason.
                 await ReadyAsync(photo.ProductId, token);
             });
@@ -345,7 +567,11 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     private async Task<bool> StartsProductByProductAsync(WorkflowRunGroup group, CancellationToken ct)
     {
         // Every design with mock-ups, stored or not: no design gets a run that is not counted here.
-        var designs = (await TargetsAsync(group, includeUnstored: true, ct)).Count;
+        return await PlanAllowsRunsAsync(group, (await TargetsAsync(group, includeUnstored: true, ct)).Count, ct);
+    }
+
+    private async Task<bool> PlanAllowsRunsAsync(WorkflowRunGroup group, int designs, CancellationToken ct)
+    {
         if (designs is 0 or > MaximumTargets) return false;
         if ((await entitlements.RequireAllowanceAsync(group.UserId, UsageAllowances.FullRuns, cancellationToken: ct)).IsFailure) return false;
         var (_, config) = await SharedConfigAsync(group, ct);
@@ -439,15 +665,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         return (made, problems);
     }
 
-    /// <summary>A model photo to make: the design's mock-up the system's model is dressed in.</summary>
-    private sealed record PlannedPhoto(Guid ProductId, Guid GarmentId, Guid ModelId, string DesignName);
-
-    private sealed record ModelPhotoPlan(IReadOnlyList<PlannedPhoto> Photos, IReadOnlyList<string> Problems)
-    {
-        public static readonly ModelPhotoPlan None = new([], []);
-    }
-
-    private static string PhotoProblem(PlannedPhoto photo, Error error) => $"{photo.DesignName}: its model photo could not be made. {error.Message}";
+    private static string PhotoProblem(PlannedModelPhoto photo, Error error) => $"{photo.DesignName}: its model photo could not be made. {error.Message}";
 
     /// <summary>
     /// The model photos the group's designs still need, and why the others cannot have one. A design needs one when Apply
@@ -456,7 +674,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     /// <paramref name="includeUnstored"/> also takes a design whose mock-ups are composited but not stored yet: its photo is
     /// made from the composite link, while the mock-ups are being stored.
     /// </summary>
-    private async Task<ModelPhotoPlan> PlanModelPhotosAsync(WorkflowRunGroup group, bool includeUnstored, CancellationToken ct)
+    private async Task<ModelPhotoPlan> PlanModelPhotosAsync(WorkflowRunGroup group, bool includeUnstored, CancellationToken ct, Guid? onlyProduct = null)
     {
         if (lifestyle is null || mockupTemplates is null) return ModelPhotoPlan.None;
         var (definition, shared) = await SharedConfigAsync(group, ct);
@@ -466,6 +684,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         bool ShowsPerson(Target target) =>
             shared is not null && PersonModelPhotos.Needs(ConfigFor(shared, overrides.GetValueOrDefault(target.Key), target.Product.Id));
         var needing = (await TargetsAsync(group, includeUnstored, ct))
+            .Where(target => onlyProduct is null || target.Product.Id == onlyProduct)
             .Where(target => (chosen.For(target.Product.ProductType) is not null || ShowsPerson(target)) && !PersonModelPhotos.Has(target.Mockups))
             .ToArray();
         if (needing.Length == 0) return ModelPhotoPlan.None;
@@ -473,7 +692,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         // The shared library and the seller's own: a photo chosen on Apply mock-up may be either.
         var models = await mockupTemplates.FindAsync(x => (x.UserId == null || x.UserId == group.UserId) && x.Kind == MockupRules.ModelKind
             && x.IsActive == true, ct);
-        var photos = new List<PlannedPhoto>();
+        var photos = new List<PlannedModelPhoto>();
         var problems = new List<string>();
         foreach (var target in needing)
         {
@@ -741,6 +960,10 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
 
     public async Task<Result<RunGroupResponse>> ConfirmAsync(Guid groupId, RunGroupRevisionRequest request, CancellationToken ct)
     {
+        // Started with its designs: going on now would leave out the products whose design is still being made.
+        if (await groups.GetByIdAsync(groupId, ct) is { Status: "waiting_for_targets", BatchJobId: Guid jobId } early && early.UserId == user.UserId
+            && await batchJobs.GetByIdAsync(jobId, ct) is { } job && BatchJobStatuses.Active.Contains(job.Status))
+            return Result.Failure<RunGroupResponse>(Error.Conflict("DesignsNotReady", "The designs of this run are still being made. Continue once they are ready."));
         // A model photo that could not be made when the run started is tried again here. With Mockup Approval on auto it
         // is approved at once, so Continue goes on; in manual mode it waits for the seller's review like the others.
         // Not while the background worker is still making them: Continue is open to the designs whose photos are done,

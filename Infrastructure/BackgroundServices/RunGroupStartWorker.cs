@@ -14,8 +14,11 @@ namespace APCS.Infrastructure.BackgroundServices;
 public sealed class RunGroupStartWorker(IServiceScopeFactory scopes, IRunGroupStartQueue queue,
     ILogger<RunGroupStartWorker> logger) : BackgroundService
 {
-    /// <summary>Groups made ready at the same time.</summary>
-    public const int Concurrency = 2;
+    /// <summary>
+    /// Groups made ready at the same time. One started with its designs waits here while they are made, so two of them
+    /// do not hold up the others; their model photos share WorkflowRunGroupService.ModelPhotoSlots.
+    /// </summary>
+    public const int Concurrency = 4;
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         Task.WhenAll(Enumerable.Range(0, Concurrency).Select(_ => Task.Run(() => LoopAsync(stoppingToken), stoppingToken)));
