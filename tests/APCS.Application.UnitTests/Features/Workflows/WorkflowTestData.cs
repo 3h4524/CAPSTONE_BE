@@ -1,3 +1,4 @@
+using MockQueryable.Moq;
 using System.Linq.Expressions;
 using APCS.Application.UnitTests.TestSupport;
 using System.Text.Json;
@@ -35,6 +36,8 @@ internal sealed class WorkflowTestData
     public List<MockupImage> AssetRows { get; } = [];
     public List<PromoVideo> VideoRows { get; } = [];
     public List<PromoVideoScene> SceneRows { get; } = [];
+    public List<WorkflowNodeAttempt> AttemptRows { get; } = [];
+    public Mock<IRepository<WorkflowNodeAttempt>> Attempts { get; }
     public List<MediaJob> JobRows { get; } = [];
     public List<VideoTemplate> TemplateRows { get; } = [];
     public List<AiCharacterModel> CharacterModelRows { get; } = [];
@@ -78,12 +81,15 @@ internal sealed class WorkflowTestData
     {
         Workflows = Repository(WorkflowRows, x => x.Id);
         Runs = Repository(RunRows, x => x.Id);
+        Runs.Setup(repository => repository.Query()).Returns(() => RunRows.AsQueryable().BuildMock());
         Nodes = Repository(NodeRows, x => x.Id);
         Products = Repository(ProductRows, x => x.Id);
         Assets = Repository(AssetRows, x => x.Id);
         Videos = Repository(VideoRows, x => x.Id);
         Scenes = Repository(SceneRows, x => x.Id);
         Jobs = Repository(JobRows, x => x.Id);
+        Attempts = Repository(AttemptRows, x => x.Id);
+        Attempts.Setup(repository => repository.Query()).Returns(() => AttemptRows.AsQueryable().BuildMock());
         Templates = Repository(TemplateRows, x => x.Id);
         CharacterModels = Repository(CharacterModelRows, x => x.Id);
         Exports = Repository(ExportRows, x => x.Id);
@@ -129,7 +135,7 @@ internal sealed class WorkflowTestData
         RunService = new(current.Object, Workflows.Object, Runs.Object, Nodes.Object, Products.Object, Videos.Object,
             Jobs.Object, State.Object, Unit.Object, new(Capabilities, new()), Runtime, new(), Capabilities, Quotes.Object, Time, TestEntitlements.AllowAll(),
             new(Shops.Object, Printify.Object), moderation: moderation,
-            listingStreams: new(ListingStreams, current.Object, NullLogger<ListingStreamWriter>.Instance));
+            listingStreams: new(ListingStreams, current.Object, NullLogger<ListingStreamWriter>.Instance), attempts: Attempts.Object);
         MediaService = new(Jobs.Object, Nodes.Object, Assets.Object, Videos.Object, Scenes.Object, Exports.Object,
             Items.Object, State.Object, Unit.Object, Storage.Object, Runtime, Time, localExports: LocalExports.Object);
         MockupService = new(current.Object, Products.Object, Assets.Object, State.Object, Unit.Object, Storage.Object, new(), new(), Time);

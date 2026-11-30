@@ -1,3 +1,4 @@
+using APCS.Application.Features.SystemStatistics;
 using APCS.Application.Features.Shops;
 using APCS.Application.Features.Shops.Common;
 using APCS.Application.Features.Workflows;
@@ -819,6 +820,14 @@ public sealed class WorkflowRunServiceTests
         var result = await fixture.RunService.ActionAsync(run.Id,
             new(7, "regenerate_ai_shot", Config: config, AiShotQuoteToken: "confirmed", SceneOrder: 0), default);
 
+        var attempt = fixture.AttemptRows.Should().ContainSingle().Subject;
+        var node = fixture.NodeRows.Single(row => row.Id == attempt.WorkflowNodeRunId);
+        node.WorkflowRun = run;
+        attempt.WorkflowNodeRun = node;
+        var report = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Attempts.Object, fixture.Time);
+        var history = await report.GetAttemptsAsync(run.Id, run.ProductId, default);
+        history.Should().ContainSingle(row => row.NodeType == "generate-video" && row.Trigger == "regenerate"
+            && row.Status == "queued");
         result.IsSuccess.Should().BeTrue();
         run.Status.Should().Be("running");
         run.CompletedAt.Should().BeNull();
@@ -903,6 +912,40 @@ public sealed class WorkflowRunServiceTests
         fixture.VideoRows.Should().ContainSingle();
         fixture.Quotes.Verify(item => item.VerifyAsync(It.IsAny<WorkflowRun>(), It.IsAny<GenerateVideoConfig>(),
             It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<int?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task ProductReport_WithVideoProfile_UsesMatchingVideoDurationInBothPeriods()
+    {
+        var fixture = new WorkflowTestData();
+        var previous = AddCompletedRun(8, WorkflowTestData.Now.UtcDateTime.AddMonths(-1).AddHours(-1), 12);
+        var current = AddCompletedRun(8, WorkflowTestData.Now.UtcDateTime.AddHours(-1), 9);
+        AddCompletedRun(12, WorkflowTestData.Now.UtcDateTime.AddHours(-2), 60);
+        var report = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Attempts.Object, fixture.Time);
+
+        var unfiltered = await report.GetAsync(null, null, null, 1, null, null, default);
+        var profile = unfiltered!.Products.Single(row => row.RunId == current.Id).VideoProfile;
+        profile.Should().NotBeNull();
+
+        var filtered = await report.GetAsync(null, null, null, 1, null, null, default, profile);
+        filtered!.Current.AverageSeconds.Should().Be(540);
+        filtered.Previous.AverageSeconds.Should().Be(720);
+        filtered.ImprovementPercent.Should().Be(25);
+        filtered.Products.Should().ContainSingle(row => row.RunId == current.Id);
+        previous.ProductId.Should().NotBe(current.ProductId);
+
+        WorkflowRun AddCompletedRun(int duration, DateTime completedAt, int minutes)
+        {
+            var product = fixture.AddProduct();
+            var run = fixture.AddRun(product, "completed");
+            run.Product = product;
+            run.DefinitionSnapshot = WorkflowJson.Write(new WorkflowDefinition(1,
+                [new("video", "generate-video", "Video", new(), System.Text.Json.JsonSerializer.SerializeToElement(
+                    new GenerateVideoConfig(DurationSeconds: duration), WorkflowJson.Options))], []));
+            run.FirstStartedAt = completedAt.AddMinutes(-minutes);
+            run.FirstCompletedAt = completedAt;
+            return run;
+        }
     }
 
     private static async Task<(WorkflowRun Run, GenerateVideoConfig Config, MediaJob Job)> PrepareCancelledAiVideoAsync(WorkflowTestData fixture)

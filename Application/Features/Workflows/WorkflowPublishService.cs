@@ -102,6 +102,7 @@ public sealed class WorkflowPublishService(
 
         // The step is waiting for the final video to be rendered: the run starts it once the file exists.
         if (IsWaitingForRender(snapshot.OutputSnapshot)) return null;
+        var startedAt = time.GetUtcNow().UtcDateTime;
         var current = ReadState(snapshot.OutputSnapshot);
         Outcome outcome;
         // The place this step holds in the shop's pace while its listing is on its way: other steps of the seller run beside it.
@@ -181,6 +182,22 @@ public sealed class WorkflowPublishService(
                 node.Stage = "Publishing on Etsy"; node.Progress = 60;
                 run.Revision++; run.UpdatedAt = now;
                 break;
+        }
+        if (outcome.Kind is OutcomeKind.Done or OutcomeKind.Failed)
+        {
+            node.WorkflowNodeAttempts.Add(new WorkflowNodeAttempt
+            {
+                Id = Guid.NewGuid(),
+                WorkflowNodeRunId = node.Id,
+                AttemptNumber = snapshot.Attempt,
+                Trigger = snapshot.Attempt > 1 ? "manual_retry" : "initial",
+                Status = outcome.Kind == OutcomeKind.Done ? "succeeded" : "failed",
+                RequestedAt = startedAt,
+                StartedAt = startedAt,
+                FinishedAt = now,
+                FailureStage = outcome.Kind == OutcomeKind.Failed ? current.Stage : null,
+                ErrorCode = outcome.Kind == OutcomeKind.Failed ? "PUBLISH_FAILED" : null
+            });
         }
         await unitOfWork.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

@@ -25,7 +25,7 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
     IRepository<MusicTrack>? musicTracks = null, IVideoQualityJobService? qualityJobs = null,
     ILocalExportStore? localExports = null, IRepository<DesignImage>? designImages = null,
     ISceneVideoNotifier? sceneNotifier = null, IMediaLeaseRecovery? leaseRecovery = null,
-    IWorkflowRunNotifier? runNotifier = null, ILogger<MediaJobService>? logger = null) : IMediaJobService
+    IWorkflowRunNotifier? runNotifier = null, ILogger<MediaJobService>? logger = null, IRepository<WorkflowNodeAttempt>? attempts = null) : IMediaJobService
 {
     public async Task<Result<WorkerJob?>> ClaimAsync(CancellationToken ct)
         => await ClaimCoreAsync(null, null, ct);
@@ -55,6 +55,11 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
             ? await state.ClaimMediaAsync(id, version, time.GetUtcNow().UtcDateTime, token, ct)
             : await state.ClaimAsync(time.GetUtcNow().UtcDateTime, token, ct);
         if (job == null) { await tx.CommitAsync(ct); return Result.Success<WorkerJob?>(null); }
+        if (attempts is not null)
+        {
+            await MediaWorkflowAttempt.StartAsync(attempts, job, ct);
+            await uow.SaveChangesAsync(ct);
+        }
         await tx.CommitAsync(ct);
         logger?.LogInformation("Media job {JobId} ({Kind}) handed to the worker {Seconds:0.0} s after it was queued (attempt {Attempt}).",
             job.Id, job.Kind, (time.GetUtcNow().UtcDateTime - job.AvailableAt).TotalSeconds, job.Attempt);
@@ -302,6 +307,7 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
         }
         job.Status = "succeeded"; job.Progress = 100; job.ErrorMessage = null; job.LeaseToken = null; job.LeaseExpiresAt = null;
         job.UpdatedAt = time.GetUtcNow().UtcDateTime;
+        await MediaWorkflowAttempt.FinishAsync(attempts, job.WorkflowNodeRunId, "succeeded", job.UpdatedAt, null, null, ct);
         var node = (await nodes.GetByIdAsync(job.WorkflowNodeRunId, ct))!; node.Status = "succeeded"; node.Progress = 100; node.ErrorMessage = null;
         run!.Revision++; run.UpdatedAt = time.GetUtcNow().UtcDateTime;
         await uow.SaveChangesAsync(ct);
@@ -345,6 +351,8 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
         // Over quota or a temporary provider error, which billed nothing: tried again once a per-minute limit has
         // had time to reset, and left to the seller when the job runs out of attempts.
         var busy = failure.Busy;
+        await MediaWorkflowAttempt.FinishAsync(attempts, job!.WorkflowNodeRunId, "failed", time.GetUtcNow().UtcDateTime,
+            job!.Stage, "MEDIA_JOB_FAILED", ct);
         job!.ErrorMessage = failure.Message;
         job.LeaseToken = null; job.LeaseExpiresAt = null;
         // Trying again by itself cannot change a refusal, a changed source or an uncertain submission.

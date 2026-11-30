@@ -466,7 +466,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                 run.Status = "failed"; run.ErrorMessage = failed.ErrorMessage;
                 return;
         }
-        run.Status = "completed"; run.CompletedAt = time.GetUtcNow().UtcDateTime;
+        CompleteRun(run);
     }
 
     /// <summary>
@@ -497,7 +497,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
     {
         var listing = checkpoints.Single(x => x.NodeType == "generate-listing");
         listing.Attempt++;
-        await GenerateListingAsync(run, checkpoints, listing, listingStream, ct);
+        await GenerateListingAsync(run, checkpoints, listing, listingStream, ct, "manual_retry");
         if (IsListingOnly(checkpoints)) FinishListingOnlyRun(run, listing);
     }
 
@@ -506,7 +506,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         checkpoints.All(x => x.NodeType != "generate-video" && !WorkflowCapabilityRegistry.PublishSteps.Contains(x.NodeType));
 
     private async Task GenerateListingAsync(WorkflowRun run, IReadOnlyList<WorkflowNodeRun> checkpoints, WorkflowNodeRun listing,
-        ListingStreamWriter? listingStream, CancellationToken ct)
+        ListingStreamWriter? listingStream, CancellationToken ct, string trigger = "initial")
     {
         var input = checkpoints.Single(x => x.NodeType == "product-input");
         if (input.Status != "succeeded")
@@ -515,7 +515,22 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
             input.Status = "succeeded";
             input.Progress = 100;
         }
-        Record(listing, await listingContent.GetOrGenerateAsync(run.ProductId, ct, listingStream?.For(run.ProductId)));
+        var startedAt = time.GetUtcNow().UtcDateTime;
+        var result = await listingContent.GetOrGenerateAsync(run.ProductId, ct, listingStream?.For(run.ProductId));
+        Record(listing, result);
+        listing.WorkflowNodeAttempts.Add(new WorkflowNodeAttempt
+        {
+            Id = Guid.NewGuid(),
+            WorkflowNodeRunId = listing.Id,
+            AttemptNumber = listing.Attempt,
+            Trigger = trigger,
+            Status = listing.Status,
+            RequestedAt = startedAt,
+            StartedAt = startedAt,
+            FinishedAt = listing.UpdatedAt,
+            ErrorCode = result.IsFailure ? result.Error.Code : null,
+            ErrorSummary = result.IsFailure ? result.Error.Message : null
+        });
     }
 
     private void Record(WorkflowNodeRun listing, Result<ListingContentResponseDto> result)
@@ -536,14 +551,22 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         listing.ErrorMessage = null;
     }
 
+    private void CompleteRun(WorkflowRun run)
+    {
+        var completedAt = time.GetUtcNow().UtcDateTime;
+        run.Status = "completed";
+        run.CompletedAt = completedAt;
+        if (run.FirstStartedAt is { } startedAt && completedAt >= startedAt)
+            run.FirstCompletedAt ??= completedAt;
+    }
+
     // The listing is all such a run makes, so its outcome is the run's.
     private void FinishListingOnlyRun(WorkflowRun run, WorkflowNodeRun listing)
     {
         if (listing.Status == "succeeded")
         {
-            run.Status = "completed";
             run.ErrorMessage = null;
-            run.CompletedAt = time.GetUtcNow().UtcDateTime;
+            CompleteRun(run);
         }
         else if (listing.Status == "failed")
         {

@@ -924,7 +924,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         RunGroupId = group.Id, ArtworkGroupKey = target.ArtworkGroupKey, WorkflowRevision = group.WorkflowRevision,
         DefinitionSnapshot = WorkflowJson.Write(child), Status = "queued", Revision = 1,
         IdempotencyKey = $"group:{group.Id:N}:{index}", RequestHash = group.RequestHash,
-        CreatedAt = now.AddTicks(index), UpdatedAt = now
+        FirstStartedAt = now, CreatedAt = now.AddTicks(index), UpdatedAt = now
     };
 
     /// <summary>The videos of a group that makes them; every plan of such a group has its video settings.</summary>

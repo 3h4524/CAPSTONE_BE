@@ -111,6 +111,8 @@ public partial class User
 
     public virtual ICollection<UsageStatistic> UsageStatistics { get; set; } = new List<UsageStatistic>();
 
+    public virtual UserOnboardingProgress? UserOnboardingProgress { get; set; }
+
     public virtual UserProfile? UserProfile { get; set; }
 
     public virtual ICollection<UserRole> UserRoleGrantedByNavigations { get; set; } = new List<UserRole>();
