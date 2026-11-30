@@ -31,15 +31,19 @@ public sealed class RateLimitingEndpointTests
         _anonymousLimited = WithLimits(authPermits: "1000", anonymousPermits: "3");
     }
 
-    private static WebApplicationFactory<Program> WithLimits(string authPermits, string anonymousPermits, string userTokens = "60") =>
-        _host.Factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration(configuration =>
+    private static WebApplicationFactory<Program> WithLimits(string authPermits, string anonymousPermits, string userTokens = "60")
+    {
+        var redisPrefix = $"APCS:test:rate-limits:{Guid.NewGuid():N}:";
+        return _host.Factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration(configuration =>
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["Redis:InstanceName"] = redisPrefix,
                 ["RateLimiting:Enabled"] = "true",
                 ["RateLimiting:UserTokenLimit"] = userTokens,
                 ["RateLimiting:AuthPermitsPerMinute"] = authPermits,
                 ["RateLimiting:AnonymousPermitsPerMinute"] = anonymousPermits
             })));
+    }
 
     [ClassCleanup]
     public static async Task StopHostAsync()
@@ -100,19 +104,35 @@ public sealed class RateLimitingEndpointTests
     }
 
     [TestMethod]
-    public async Task AnonymousRequests_WhenTheGlobalLimitIsExceeded_ReturnTooManyRequests()
+    public async Task AnonymousRequests_UseOneIpBucketAcrossEndpoints()
     {
         _host.EnsureAvailable();
         using var client = _anonymousLimited.CreateClient();
 
-        var statuses = new List<HttpStatusCode>();
-        for (var attempt = 0; attempt < 6; attempt++)
+        for (var attempt = 0; attempt < 3; attempt++)
         {
             using var response = await client.GetAsync(MeRoute);
-            statuses.Add(response.StatusCode);
+            response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         }
 
-        statuses.Should().Contain(HttpStatusCode.TooManyRequests);
+        using var limited = await client.GetAsync("/api/assistant/conversations");
+        limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+    }
+
+    [TestMethod]
+    public async Task AdminOtpRequests_UseOneIpBucketAcrossVerifyAndResend()
+    {
+        _host.EnsureAvailable();
+        using var client = _authLimited.CreateClient();
+
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            using var response = await client.PostAsJsonAsync("/api/auth/admin/resend-otp", new { });
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        }
+
+        using var limited = await client.PostAsJsonAsync("/api/auth/admin/verify-2fa", new { });
+        limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
     }
 
     [TestMethod]

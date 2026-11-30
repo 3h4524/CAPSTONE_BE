@@ -496,7 +496,7 @@ public static class DependencyInjection
         });
         services.AddSingleton<IAssistantTurnBuffer, RedisAssistantTurnBuffer>();
         services.AddSingleton<IListingStreamBuffer, RedisListingStreamBuffer>();
-        services.AddSingleton<RedisUserRateLimiter>();
+        services.AddSingleton<RedisApiRateLimiter>();
 
         return services;
     }
