@@ -6,7 +6,6 @@ using APCS.Application.Features.Assistant.Dtos.Response;
 using APCS.Common.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.RateLimiting;
 
 namespace APCS.Api.Controllers;
 
@@ -16,7 +15,6 @@ namespace APCS.Api.Controllers;
 public sealed class AssistantController(IAssistantService assistant, IAssistantRunProgressReader runProgress) : ControllerBase
 {
     [HttpPost("chat")]
-    [EnableRateLimiting(ApiRateLimiting.AssistantChatPolicy)]
     [Produces("text/event-stream")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]

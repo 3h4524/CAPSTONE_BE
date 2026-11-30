@@ -90,6 +90,12 @@ belongs to root and the API runs as `app`, so the default `/app/private-exports`
 the `RateLimiting__*` limits. The OCR text check, the video-quality worker, and admin "Run tests"
 need tools the runtime image does not contain and stay disabled.
 
+Signed-in API requests share a Redis token bucket per user across API instances. Each request
+costs one token. The bucket holds up to 60 tokens by default and replenishes one token per second.
+An empty bucket returns HTTP 429 with `Retry-After`. If Redis cannot process the limit check, the
+API returns HTTP 503. Anonymous requests use the existing IP limits, and login and OTP
+endpoints retain their dedicated IP limits.
+
 ## Domain
 
 `APP_DOMAIN` in `deploy/env/common.env` and the URLs in the frontend's `deploy/fe.build.env` are the

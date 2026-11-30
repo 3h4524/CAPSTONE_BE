@@ -172,6 +172,7 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 app.UseCors("Frontend");
 app.UseAuthentication();
+app.UseMiddleware<UserRateLimitingMiddleware>();
 app.UseRateLimiter();
 app.UseAuthorization();
 

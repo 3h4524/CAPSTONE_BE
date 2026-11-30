@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using APCS.IntegrationTests.TestSupport;
@@ -30,11 +31,12 @@ public sealed class RateLimitingEndpointTests
         _anonymousLimited = WithLimits(authPermits: "1000", anonymousPermits: "3");
     }
 
-    private static WebApplicationFactory<Program> WithLimits(string authPermits, string anonymousPermits) =>
+    private static WebApplicationFactory<Program> WithLimits(string authPermits, string anonymousPermits, string userTokens = "60") =>
         _host.Factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration(configuration =>
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["RateLimiting:Enabled"] = "true",
+                ["RateLimiting:UserTokenLimit"] = userTokens,
                 ["RateLimiting:AuthPermitsPerMinute"] = authPermits,
                 ["RateLimiting:AnonymousPermitsPerMinute"] = anonymousPermits
             })));
@@ -47,6 +49,32 @@ public sealed class RateLimitingEndpointTests
         if (_anonymousLimited is not null)
             await _anonymousLimited.DisposeAsync();
         await _host.DisposeAsync();
+    }
+
+    [TestMethod]
+    public async Task SignedInUser_UsesOneBucketAcrossAssistantAndAuthEndpoints()
+    {
+        _host.EnsureAvailable();
+        await using var api = WithLimits(authPermits: "2", anonymousPermits: "3", userTokens: "1");
+        using var client = api.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestAuth.MintToken([TestAuth.SellerRole]));
+        using var warmLogin = await client.PostAsJsonAsync(LoginRoute, new { });
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestAuth.MintToken([TestAuth.SellerRole]));
+        using var warmChat = await client.PostAsJsonAsync("/api/assistant/chat", new { });
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestAuth.MintToken([TestAuth.SellerRole]));
+
+        using var allowed = await client.PostAsJsonAsync("/api/assistant/chat", new { });
+        using var limited = await client.PostAsJsonAsync(LoginRoute, new { });
+
+        allowed.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        limited.Headers.RetryAfter?.Delta.Should().Be(TimeSpan.FromSeconds(1));
+        var body = await limited.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("code").GetString().Should().Be("system.too_many_requests");
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestAuth.MintToken([TestAuth.SellerRole]));
+        using var independent = await client.PostAsJsonAsync(LoginRoute, new { });
+        independent.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
     [TestMethod]
