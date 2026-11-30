@@ -286,7 +286,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
                     return;
                 }
                 // What is left: every product of a group started after its designs, else only those not made ready above.
-                var problems = early.Problems.Concat(await PrepareSideBySideAsync(group, ownerScopes, autoApprove, ct, early.Products)).Distinct().ToArray();
+                var problems = early.Problems.Concat(await PrepareSideBySideAsync(group, ownerScopes, autoApprove, early.Products, ct)).Distinct().ToArray();
                 // Finished in a fresh scope: this one still holds the mock-ups as they were before they were stored.
                 await ownerScopes.RunAsync(group.UserId, async services =>
                 {
@@ -495,7 +495,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     /// what is left and lets it go on.
     /// </remarks>
     private async Task<IReadOnlyList<string>> PrepareSideBySideAsync(WorkflowRunGroup group, IOwnerScopes scopes, bool autoApprove,
-        CancellationToken ct, IReadOnlySet<Guid> done)
+        IReadOnlySet<Guid> done, CancellationToken ct)
     {
         var all = await PlanModelPhotosAsync(group, includeUnstored: true, ct);
         // A product made ready already had its one paid attempt at each photo.
@@ -506,7 +506,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         // What each product still waits for: its mock-ups being stored and each of its model photos.
         var pending = productIds.ToDictionary(id => id, _ => 1);
         foreach (var photo in plan.Photos)
-            if (pending.ContainsKey(photo.ProductId)) pending[photo.ProductId]++;
+            if (pending.TryGetValue(photo.ProductId, out var waiting)) pending[photo.ProductId] = waiting + 1;
         // One product starts at a time: each locks the group to add its runs.
         using var starting = new SemaphoreSlim(1, 1);
         async Task ReadyAsync(Guid productId, CancellationToken token)

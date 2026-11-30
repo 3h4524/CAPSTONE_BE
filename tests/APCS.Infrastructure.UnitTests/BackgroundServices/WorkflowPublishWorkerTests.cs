@@ -22,6 +22,8 @@ public sealed class WorkflowPublishWorkerTests
     private readonly WorkflowPublishQueueChannel queue = new();
     private readonly Publishing publishing = new();
 
+    public TestContext TestContext { get; set; } = null!;
+
     private WorkflowPublishWorker Create()
     {
         var services = new ServiceCollection();
@@ -36,19 +38,19 @@ public sealed class WorkflowPublishWorkerTests
     {
         using var worker = Create();
         var steps = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
-        await worker.StartAsync(CancellationToken.None);
+        await worker.StartAsync(TestContext.CancellationToken);
         try
         {
             foreach (var step in steps) queue.Enqueue(step);
 
-            await publishing.WaitUntilAsync(() => publishing.Working.Count == WorkflowPublishWorker.MaxParallel);
-            await Task.Delay(200);
+            await Publishing.WaitUntilAsync(() => publishing.Working.Count == WorkflowPublishWorker.MaxParallel);
+            await Task.Delay(200, TestContext.CancellationToken);
             publishing.Working.Keys.Should().BeEquivalentTo(steps.Take(3), "a batch no longer waits for one product at a time");
 
             publishing.Finish(steps[0]);
-            await publishing.WaitUntilAsync(() => publishing.Working.ContainsKey(steps[3]));
+            await Publishing.WaitUntilAsync(() => publishing.Working.ContainsKey(steps[3]));
             foreach (var step in steps[1..]) publishing.Finish(step);
-            await publishing.WaitUntilAsync(() => publishing.Passes.Count == 4);
+            await Publishing.WaitUntilAsync(() => publishing.Passes.Count == 4);
             publishing.MostAtOnce.Should().Be(WorkflowPublishWorker.MaxParallel);
         }
         finally
@@ -63,19 +65,19 @@ public sealed class WorkflowPublishWorkerTests
     {
         using var worker = Create();
         var step = Guid.NewGuid();
-        await worker.StartAsync(CancellationToken.None);
+        await worker.StartAsync(TestContext.CancellationToken);
         try
         {
             queue.Enqueue(step);
-            await publishing.WaitUntilAsync(() => publishing.Working.ContainsKey(step));
+            await Publishing.WaitUntilAsync(() => publishing.Working.ContainsKey(step));
 
             // Retried by the seller, or found by recovery, while Printify is still making its product.
             queue.Enqueue(step);
-            await Task.Delay(300);
+            await Task.Delay(300, TestContext.CancellationToken);
             publishing.Passes.Should().ContainSingle("a second pass at once would make the product twice");
 
             publishing.Finish(step);
-            await publishing.WaitUntilAsync(() => publishing.Passes.Count == 2);
+            await Publishing.WaitUntilAsync(() => publishing.Passes.Count == 2);
             publishing.MostAtOnce.Should().Be(1);
         }
         finally
@@ -109,7 +111,7 @@ public sealed class WorkflowPublishWorkerTests
 
         public void Finish(Guid step) => finish.GetOrAdd(step, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
-        public async Task WaitUntilAsync(Func<bool> condition)
+        public static async Task WaitUntilAsync(Func<bool> condition)
         {
             var until = DateTime.UtcNow + Patience;
             while (!condition())
