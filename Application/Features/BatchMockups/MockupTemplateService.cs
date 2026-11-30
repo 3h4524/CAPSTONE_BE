@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Common;
 using APCS.Application.Common.Validation;
 using APCS.Application.Features.BatchMockups.Common;
 using APCS.Application.Features.BatchMockups.Dtos.Request;
@@ -42,6 +43,10 @@ public sealed class MockupTemplateService(
     IPlanEntitlementService entitlements,
     IRepository<PrintifyColorMap>? printifyColors = null) : IMockupTemplateService
 {
+    // The design worker, the run being made ready and the seller's screen may all ask for a job's mock-ups at once: each
+    // looks for the ones already made before making the rest, so one makes them at a time.
+    private static readonly KeyedTurns MakingMockups = new();
+
     public async Task<Result<IReadOnlyList<MockupTemplateResponseDto>>> ListAsync(string? productType, CancellationToken cancellationToken = default)
     {
         if (currentUser.TryGetUserId() is not Guid userId)
@@ -845,8 +850,54 @@ public sealed class MockupTemplateService(
         return await GenerateAllCoreAsync(batch, batch.UserId, cancellationToken);
     }
 
+    public async Task<bool> CanMakeAsDesignsFinishAsync(Guid batchJobId, int maximumProducts, CancellationToken cancellationToken = default)
+    {
+        var batch = await FindOwnedBatchAsync(batchJobId, cancellationToken);
+        if (batch is null || ReadRequireApproval(batch.Config) != false || ReadOverrides(batch.Config).Count > 0) return false;
+        var selectedIds = ReadSelection(batch.Config);
+        var productCount = await rows.Query().CountAsync(row => row.BatchJobId == batchJobId, cancellationToken);
+        if (selectedIds.Count == 0 || productCount == 0 || productCount > maximumProducts) return false;
+
+        var selected = await templates.Query()
+            .Where(template => selectedIds.Contains(template.Id) && template.IsActive == true && template.Kind != MockupRules.ModelKind
+                && (template.UserId == null || template.UserId == batch.UserId))
+            .ToListAsync(cancellationToken);
+        selected.AddRange(await SidesAsync(selected, batch.UserId, cancellationToken));
+        // The most the job can make: every product on every template in every color it may get.
+        var colors = ReadColors(batch.Config).Count;
+        var byTemplate = ReadTemplateColors(batch.Config);
+        var planned = productCount * selected.Sum(template =>
+        {
+            var mainId = MockupRules.MainTemplateId(template.PrintAreaConfig) ?? template.Id;
+            return Math.Max(1, byTemplate.TryGetValue(mainId, out var own) ? own.Count : colors);
+        });
+        var plan = await entitlements.GetAsync(batch.UserId, cancellationToken);
+        if (plan.MaxMockupsPerRun >= 0 && planned > plan.MaxMockupsPerRun) return false;
+        return (await entitlements.RequireAllowanceAsync(batch.UserId, UsageAllowances.Mockups, planned, cancellationToken)).IsSuccess;
+    }
+
+    public async Task<Result<GenerateAllMockupsResultDto>> GenerateForFinishedDesignsAsync(Guid batchJobId, CancellationToken cancellationToken = default)
+    {
+        var batch = await FindOwnedBatchAsync(batchJobId, cancellationToken);
+        if (batch is null)
+            return Result.Failure<GenerateAllMockupsResultDto>(MockupErrors.BatchNotFound());
+        if (ReadRequireApproval(batch.Config) != false)
+            return Result.Failure<GenerateAllMockupsResultDto>(MockupErrors.ApprovalPending());
+
+        return await GenerateAllCoreAsync(batch, batch.UserId, cancellationToken, onlyFinished: true);
+    }
+
+    private async Task<Result<GenerateAllMockupsResultDto>> GenerateAllCoreAsync(BatchJob batch, Guid userId, CancellationToken cancellationToken,
+        bool create = true, bool onlyFinished = false)
+    {
+        using var turn = create ? await MakingMockups.TakeAsync(batch.Id, cancellationToken) : null;
+        return await GenerateAllInTurnAsync(batch, userId, create, onlyFinished, cancellationToken);
+    }
+
     // With `create` off nothing is written: the result holds only the mock-ups that already exist and are up to date.
-    private async Task<Result<GenerateAllMockupsResultDto>> GenerateAllCoreAsync(BatchJob batch, Guid userId, CancellationToken cancellationToken, bool create = true)
+    // With `onlyFinished`, the products whose designs are still being made are left for later.
+    private async Task<Result<GenerateAllMockupsResultDto>> GenerateAllInTurnAsync(BatchJob batch, Guid userId, bool create, bool onlyFinished,
+        CancellationToken cancellationToken)
     {
         var batchJobId = batch.Id;
         var selectedIds = ReadSelection(batch.Config);
@@ -922,6 +973,16 @@ public sealed class MockupTemplateService(
             var rowsWithImages = candidateImages.Select(image => image.BatchJobProductId!.Value).Distinct().Count();
             noDesignImageCount = rowIds.Count - rowsWithImages;
             noApprovedImageCount = rowsWithImages - targetImages.Select(image => image.BatchJobProductId!.Value).Distinct().Count();
+        }
+
+        if (onlyFinished)
+        {
+            // A product being generated may have a design approved already that its next one replaces.
+            var finished = (await rows.Query()
+                .Where(row => row.BatchJobId == batchJobId && row.Status == BatchJobProductStatuses.Approved)
+                .Select(row => row.Id)
+                .ToListAsync(cancellationToken)).ToHashSet();
+            targetImages = targetImages.Where(image => finished.Contains(image.BatchJobProductId!.Value)).ToList();
         }
 
         // A print area may print another design of the job, chosen for the job or for one mock-up; it must still be one of the job's.

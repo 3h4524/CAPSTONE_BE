@@ -1,3 +1,4 @@
+using System.Text.Json;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.UnitTests.TestSupport;
 using APCS.Application.Abstractions.Authentication;
@@ -556,6 +557,102 @@ public sealed class MockupTemplateServiceTests
         result.IsSuccess.Should().BeFalse();
         result.Error.Code.Should().Be("BatchMockups.JobNotReady");
     }
+
+    [TestMethod]
+    public async Task GenerateForFinishedDesignsAsync_MakesOnlyTheProductsWhoseDesignIsDone()
+    {
+        var (userId, job, templateId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var (doneRow, doneProduct, doneImage) = MakeProductRow(userId, job, "tshirt");
+        var (row, product, image) = MakeProductRow(userId, job, "tshirt");
+        doneRow.Status = "approved";
+        row.Status = "generating_image";
+        doneImage.ApprovalStatus = image.ApprovalStatus = "approved";
+        var mockupImages = MockRepo<MockupImage>();
+        var added = CaptureAdded(mockupImages);
+
+        var result = await CreateService(userId, templates: TemplateRepository(MakeTemplate(templateId, "tshirt")),
+                batches: MockBatches(GeneratingJob(job, userId, templateId)), rows: MockRows(doneRow, row), products: MockProducts(doneProduct, product),
+                designImages: MockDesignImages(doneImage, image), mockupImages: mockupImages, compositor: StubCompositor())
+            .GenerateForFinishedDesignsAsync(job, TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        added.Should().ContainSingle().Which.DesignImageId.Should().Be(doneImage.Id);
+    }
+
+    [TestMethod]
+    public async Task GenerateForFinishedDesignsAsync_DesignsTheSellerReviews_LeavesTheMockupsToThem()
+    {
+        var (userId, job) = (Guid.NewGuid(), Guid.NewGuid());
+
+        var result = await CreateService(userId, batches: MockBatches(GeneratingJob(job, userId, Guid.NewGuid(), requireApproval: true)))
+            .GenerateForFinishedDesignsAsync(job, TestContext.CancellationToken);
+
+        result.IsFailure.Should().BeTrue();
+    }
+
+    [TestMethod]
+    [DataRow(false, 10, false, true)]
+    [DataRow(true, 10, false, false)]
+    [DataRow(false, 1, false, false)]
+    [DataRow(false, 10, true, false)]
+    public async Task CanMakeAsDesignsFinishAsync_NeedsAutomaticApprovalFewEnoughProductsAndAPlanForAllOfThem(
+        bool requireApproval, int maximumProducts, bool allowanceUsedUp, bool expected)
+    {
+        var (userId, job, templateId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var (first, _, _) = MakeProductRow(userId, job, "tshirt");
+        var (second, _, _) = MakeProductRow(userId, job, "tshirt");
+        var entitlements = TestSupport.TestEntitlements.AllowAll();
+        if (allowanceUsedUp) entitlements.AllowancesUsedUp.Add(APCS.Application.Features.Entitlements.UsageAllowances.Mockups);
+
+        var can = await CreateService(userId, templates: TemplateRepository(MakeTemplate(templateId, "tshirt")),
+                batches: MockBatches(GeneratingJob(job, userId, templateId, requireApproval)), rows: MockRows(first, second), entitlements: entitlements)
+            .CanMakeAsDesignsFinishAsync(job, maximumProducts, TestContext.CancellationToken);
+
+        can.Should().Be(expected);
+    }
+
+    [TestMethod]
+    public async Task GenerateAllAsync_AskedTwiceAtOnce_MakesEachMockupOnce()
+    {
+        var (userId, job, templateId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var (row, product, image) = MakeProductRow(userId, job, "tshirt");
+        var saved = new List<MockupImage>();
+        var waiting = new List<MockupImage>();
+        var mockupImages = new Mock<IRepository<MockupImage>>();
+        mockupImages.Setup(x => x.Query()).Returns(() => saved.ToArray().AsQueryable().BuildMock());
+        mockupImages.Setup(x => x.AddAsync(It.IsAny<MockupImage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback((MockupImage added, bool _, CancellationToken _) => waiting.Add(added)).Returns(Task.CompletedTask);
+        var saving = new TaskCompletionSource();
+        var letSave = new TaskCompletionSource();
+        var unitOfWork = new Mock<IUnitOfWork>();
+        unitOfWork.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).Returns(async () =>
+        {
+            saving.TrySetResult();
+            await letSave.Task;
+            saved.AddRange(waiting);
+            waiting.Clear();
+            return 1;
+        });
+        var service = CreateService(userId, templates: TemplateRepository(MakeTemplate(templateId, "tshirt")),
+            batches: MockBatches(GeneratingJob(job, userId, templateId, requireApproval: null)), rows: MockRows(row), products: MockProducts(product),
+            designImages: MockDesignImages(image), mockupImages: mockupImages, compositor: StubCompositor(), unitOfWork: unitOfWork);
+
+        var first = service.GenerateAllAsync(job, TestContext.CancellationToken);
+        await saving.Task;
+        var second = service.GenerateAllAsync(job, TestContext.CancellationToken);
+        letSave.SetResult();
+        await Task.WhenAll(first, second);
+
+        saved.Should().ContainSingle();
+    }
+
+    private static BatchJob GeneratingJob(Guid id, Guid userId, Guid templateId, bool? requireApproval = false) => new()
+    {
+        Id = id, UserId = userId, Name = "B", Status = "running",
+        Config = JsonSerializer.Serialize(requireApproval is { } required
+            ? new Dictionary<string, object> { ["mockupTemplateIds"] = new[] { templateId }, ["requireApproval"] = required }
+            : new Dictionary<string, object> { ["mockupTemplateIds"] = new[] { templateId } })
+    };
 
     [TestMethod]
     public async Task GenerateAllForJobAsync_WhenNoTemplatesSelected_ChangesNothing()

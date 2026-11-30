@@ -10,6 +10,7 @@ using APCS.Domain.Entities;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using MockQueryable.Moq;
 using Moq;
 
 namespace APCS.Application.UnitTests.Features.Shops;
@@ -43,6 +44,7 @@ public sealed class ShopServiceTests
         etsy.Setup(x => x.Unprotect(It.IsAny<string>())).Returns((string value) => value["enc:".Length..]);
         integrations.Setup(x => x.FindAsync(It.IsAny<Expression<Func<EtsyIntegration, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Expression<Func<EtsyIntegration, bool>> predicate, CancellationToken _) => rows.Where(predicate.Compile()).ToList());
+        integrations.Setup(x => x.Query()).Returns(() => rows.AsQueryable().BuildMock());
         integrations.Setup(x => x.AddAsync(It.IsAny<EtsyIntegration>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .Callback((EtsyIntegration row, bool _, CancellationToken _) => rows.Add(row));
         return new ShopService(current.Object, cache.Object, etsy.Object, integrations.Object, unitOfWork.Object, clock, NullLogger<ShopService>.Instance);
@@ -224,6 +226,39 @@ public sealed class ShopServiceTests
         row.EtsyRefreshTokenEncrypted.Should().Be("enc:new-refresh");
         row.OauthExpiresAt.Should().Be((clock.GetUtcNow() + ShopService.RefreshTokenLifetime).UtcDateTime);
     }
+
+    [TestMethod]
+    public async Task ConnectedAccessAsync_TwoStepsOfOneShopAtOnce_RenewTheTokenOnce()
+    {
+        var service = Create();
+        var row = Connected(clock.GetUtcNow().AddMinutes(-5));
+        // Each step reads the connection in its own scope, before either renewed it.
+        integrations.Setup(x => x.FindAsync(It.IsAny<Expression<Func<EtsyIntegration, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => [Copy(row)]);
+        integrations.Setup(x => x.UpdateAsync(It.IsAny<EtsyIntegration>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback((EtsyIntegration saved, bool _, CancellationToken _) => { rows.Clear(); rows.Add(Copy(saved)); })
+            .Returns(Task.CompletedTask);
+        var renewing = new TaskCompletionSource();
+        var answer = new TaskCompletionSource<EtsyTokenSet>();
+        etsy.Setup(x => x.RefreshAsync("old-refresh", It.IsAny<CancellationToken>()))
+            .Returns(() => { renewing.TrySetResult(); return answer.Task; });
+
+        var first = service.ConnectedAccessAsync(userId, default);
+        await renewing.Task;
+        var second = service.ConnectedAccessAsync(userId, default);
+        answer.SetResult(new EtsyTokenSet("new-access", "new-refresh", clock.GetUtcNow().AddHours(1)));
+        var results = await Task.WhenAll(first, second);
+
+        results.Select(result => result!.Value.AccessToken).Should().Equal("new-access", "new-access");
+        etsy.Verify(x => x.RefreshAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once, "Etsy retires a refresh token once it is used");
+        rows.Single().EtsyRefreshTokenEncrypted.Should().Be("enc:new-refresh");
+    }
+
+    private static EtsyIntegration Copy(EtsyIntegration row) => new()
+    {
+        Id = row.Id, UserId = row.UserId, EtsyShopId = row.EtsyShopId, ShopName = row.ShopName, IsActive = row.IsActive, IsDefault = row.IsDefault,
+        EtsyOauthTokenEncrypted = row.EtsyOauthTokenEncrypted, EtsyRefreshTokenEncrypted = row.EtsyRefreshTokenEncrypted, OauthExpiresAt = row.OauthExpiresAt,
+    };
 
     [TestMethod]
     public async Task GetMyShopAsync_RevokedGrant_AsksToReconnectAndMarksTheConnectionExpired()

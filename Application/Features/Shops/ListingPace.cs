@@ -37,6 +37,12 @@ public interface IListingPace
 {
     /// <summary>Counts the listings APCS added for the seller in the last day (direct and through Printify).</summary>
     Task<ListingPaceDecision> CheckAsync(Guid userId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The same, counting <paramref name="alsoGoing"/> listings on their way to the shop that are not sent yet. When
+    /// only those are in the way, the answer is to look again in a minute: they may still not be sent.
+    /// </summary>
+    Task<ListingPaceDecision> CheckAsync(Guid userId, int alsoGoing, CancellationToken cancellationToken);
 }
 
 public sealed class ListingPace(
@@ -52,7 +58,12 @@ public sealed class ListingPace(
 
     internal static string OpenedKey(Guid userId) => $"etsy:shop-opened:v1:{userId}";
 
-    public async Task<ListingPaceDecision> CheckAsync(Guid userId, CancellationToken cancellationToken)
+    /// <summary>How long a listing kept back only by others on their way waits before asking again.</summary>
+    internal static readonly TimeSpan AskAgainAfter = TimeSpan.FromMinutes(1);
+
+    public Task<ListingPaceDecision> CheckAsync(Guid userId, CancellationToken cancellationToken) => CheckAsync(userId, 0, cancellationToken);
+
+    public async Task<ListingPaceDecision> CheckAsync(Guid userId, int alsoGoing, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
         var limit = ListingPaceRules.For(await OpenedAtAsync(userId, cancellationToken), now);
@@ -76,16 +87,24 @@ public sealed class ListingPace(
             .Where(at => at >= since)
             .ToList();
         var added = direct.Concat(throughPrintify).Order().ToList();
-        var lastHour = added.Where(at => at >= now.UtcDateTime.AddHours(-1)).ToList();
-
-        DateTime? retryAt = added.Count >= limit.PerDay ? added[^limit.PerDay].AddDays(1)
-            : lastHour.Count >= limit.PerHour ? lastHour[^limit.PerHour].AddHours(1)
-            : null;
+        var retryAt = RetryAt(added, limit, now.UtcDateTime);
+        // Listings on their way count as sent now; a step kept back by them alone asks again soon, as they may fail.
+        if (retryAt is null && alsoGoing > 0 && RetryAt([.. added, .. Enumerable.Repeat(now.UtcDateTime, alsoGoing)], limit, now.UtcDateTime) is not null)
+            retryAt = now.UtcDateTime + AskAgainAfter;
         return retryAt is not { } at
             ? ListingPaceDecision.Go
             : new ListingPaceDecision(false, at,
                 $"Etsy watches shops that add many listings at once. While your shop is {limit.Stage}, APCS adds at most {limit.PerHour} listings an hour " +
                 $"and {limit.PerDay} a day; the next one can go at {at:yyyy-MM-dd HH:mm} UTC.");
+    }
+
+    /// <summary>When one more listing may go, after <paramref name="added"/> (in time order); null for now.</summary>
+    private static DateTime? RetryAt(List<DateTime> added, ListingPaceLimit limit, DateTime now)
+    {
+        var lastHour = added.Where(at => at >= now.AddHours(-1)).ToList();
+        return added.Count >= limit.PerDay ? added[^limit.PerDay].AddDays(1)
+            : lastHour.Count >= limit.PerHour ? lastHour[^limit.PerHour].AddHours(1)
+            : null;
     }
 
     /// <summary>When the seller's connected shop opened; null when it is not connected or Etsy cannot say.</summary>

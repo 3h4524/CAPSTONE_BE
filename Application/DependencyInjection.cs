@@ -65,6 +65,7 @@ public static class DependencyInjection
         services.AddScoped<Features.Shops.IShopService>(provider => provider.GetRequiredService<Features.Shops.ShopService>());
         services.AddScoped<Features.Shops.IEtsyPublishingService, Features.Shops.EtsyPublishingService>();
         services.AddScoped<Features.Shops.IListingPace, Features.Shops.ListingPace>();
+        services.AddSingleton<Features.Shops.ListingPaceReservations>();
         services.AddScoped<Features.Shops.IPrintifyService, Features.Shops.PrintifyService>();
         services.AddScoped<IProfileService, ProfileService>();
         services.AddScoped<Features.Onboarding.IOnboardingProgressService, Features.Onboarding.OnboardingProgressService>();
