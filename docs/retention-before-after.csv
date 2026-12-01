@@ -1,0 +1,20 @@
+metric,table,before_value,after_value,delta,unit,retention_action,notes
+Total rows,market_listing_snapshots,251407,251407,0,rows,Compact payload only,Snapshot history is preserved
+Old full-payload rows,market_listing_snapshots,53038,0,-53038,rows,Compact,Observed before run and verified after final pass
+Old description rows,market_listing_snapshots,53038,0,-53038,rows,Set description to NULL,Rows older than 7 days and non-synthetic
+Old raw-payload size,market_listing_snapshots,167375884,30645034,-136730850,bytes,Keep only required metadata,Approximately 81.7% reduction
+Old description size,market_listing_snapshots,101845103,0,-101845103,bytes,Remove description,Description is not required for historical radar snapshots
+Relation size,market_listing_snapshots,1324695552,1325686784,991232,bytes,Update in batches,Physical table size needs VACUUM/autovacuum to reclaim dead tuples
+Total rows,media_job_outbox,118,28,-90,rows,Delete published rows older than 7 days,Concurrent application writes may affect the observed delta
+Retention deleted,media_job_outbox,,97,97,rows,Delete published rows older than 7 days,Worker log total across two passes
+Eligible rows after run,media_job_outbox,,0,0,rows,No eligible rows remain,Verified after final pass
+Relation size,media_job_outbox,122880,122880,0,bytes,Delete in batches,Physical size may not shrink immediately
+Total rows,auth_tokens,503,158,-345,rows,Delete expired or revoked tokens older than 7 days,Concurrent token creation may affect the observed delta
+Retention deleted,auth_tokens,,372,372,rows,Delete expired or revoked tokens older than 7 days,Worker log total across two passes
+Eligible rows after run,auth_tokens,,0,0,rows,No eligible rows remain,Verified after final pass
+Relation size,auth_tokens,327680,352256,24576,bytes,Delete in batches,Physical size needs VACUUM/autovacuum to reclaim dead tuples
+Total rows,test_report_runs,12,12,0,rows,Delete finished reports older than 90 days,No eligible rows existed
+Eligible rows after run,test_report_runs,,0,0,rows,No eligible rows remain,Verified after final pass
+Relation size,test_report_runs,229376,229376,0,bytes,Delete in batches,No deletion was required
+Total compacted,all retention targets,,56428,56428,rows,Retention worker,50000 in first pass and 6428 in second pass
+Total deleted,all retention targets,,469,469,rows,Retention worker,97 outbox rows and 372 auth token rows

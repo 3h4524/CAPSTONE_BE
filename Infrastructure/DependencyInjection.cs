@@ -93,6 +93,9 @@ public static class DependencyInjection
         // never runs the suite still boots.
         services.AddOptions<TestReportOptions>()
             .Bind(configuration.GetSection(TestReportOptions.SectionName));
+        services.AddOptions<RetentionOptions>()
+            .Bind(configuration.GetSection(RetentionOptions.SectionName))
+            .ValidateDataAnnotations();
         services.AddScoped<ITestReportStore, DatabaseTestReportStore>();
         services.AddSingleton<ITestReportRunner, ProcessTestReportRunner>();
 
@@ -307,6 +310,7 @@ public static class DependencyInjection
         services.AddHostedService<APCS.Infrastructure.BackgroundServices.StyleArtPresetTranslationWorker>();
         services.AddHostedService<APCS.Infrastructure.BackgroundServices.SystemDataTranslationWorker>();
         services.AddHostedService<APCS.Infrastructure.BackgroundServices.AssistantConversationPurgeWorker>();
+        services.AddHostedService<APCS.Infrastructure.BackgroundServices.RetentionWorker>();
         services.AddHostedService<APCS.Infrastructure.BackgroundServices.AssistantTurnWorker>();
         services.AddHostedService<APCS.Infrastructure.BackgroundServices.MarketResearchSyncWorker>();
         services.AddHostedService<APCS.Infrastructure.BackgroundServices.VideoQualityWorker>();

@@ -70,6 +70,20 @@ Printify__CatalogToken=${PRINTIFY_CATALOG_TOKEN}
 
 TestReports__IngestApiKey=${TEST_REPORTS_INGEST_KEY}
 
+# Retention only removes technical data: published media outbox rows and old finished test reports;
+# old market payloads are compacted. Metrics are emitted as APCS.Retention instruments and logs.
+Retention__Enabled=true
+Retention__IntervalMinutes=1440
+Retention__BatchSize=1000
+Retention__MarketSnapshotBatchSize=5000
+Retention__MediaOutboxDays=7
+Retention__TestReportDays=90
+Retention__AuthTokenGraceDays=7
+Retention__MarketSnapshotFullTextDays=7
+Retention__MaxMarketSnapshotBatchesPerRun=10
+Retention__AuditLogDays=730
+Retention__WorkflowRunDays=365
+
 # The platform Ideogram and MiniMax keys are kept by an Admin at /admin/system-api-keys (in the database), not here.
 
 # The API makes the AI scenes of a render job before the media worker gets it (docs/VIDEO_WORKFLOWS.md, "AI scenes made by the API").
