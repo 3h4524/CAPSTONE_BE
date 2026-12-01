@@ -87,6 +87,8 @@ public sealed class GenerateVideoConfigValidator : AbstractValidator<GenerateVid
             .WithMessage("P1 prompt rules require a start state, one primary action, and an end state of 1–240 characters.");
         RuleFor(x => x.AiGlobalInstructions).Must(x => x is null or { Length: <= 500 })
             .WithMessage("Keep shared AI scene directions under 500 characters.");
+        RuleFor(x => x.AiBackgroundCode).Must(x => AiVideoBackgrounds.Resolve(x) is not null)
+            .WithMessage("Choose one of the offered AI video backgrounds.");
         RuleFor(x => x).Must(x => x.Mode != "ai_shot" || x.AiScenes is not { Count: > 0 } || x.DurationSeconds == x.AiScenes.Sum(scene => scene.DurationSeconds))
             .WithMessage("Overall video duration must equal the sum of AI scene durations.");
         RuleFor(x => x).Must(x => x.Mode != "ai_shot" || x.AiScenes is not { Count: > 0 } || x.AiShotOptions == null)

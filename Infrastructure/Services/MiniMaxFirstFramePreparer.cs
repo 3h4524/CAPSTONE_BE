@@ -43,6 +43,40 @@ public sealed class MiniMaxFirstFramePreparer(IHttpClientFactory clients) : IVid
         return prepared.ToArray();
     }
 
+    /// <summary>The longest side a reference image is sent at: enough to show the product, well within MiniMax's limits.</summary>
+    internal const int ReferenceLongestSide = 2048;
+
+    /// <summary>
+    /// The approved PNG as a reference image for reference-to-video: whole (no crop, not cut to the video's ratio),
+    /// scaled down to <see cref="ReferenceLongestSide"/> when larger, and within MiniMax's 0.4 to 2.5 width/height range.
+    /// </summary>
+    public async Task<byte[]> PrepareReferenceAsync(string sourceImageUrl, CancellationToken ct)
+    {
+        using var response = await clients.CreateClient("PrivateMedia")
+            .GetAsync(sourceImageUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+        await using var sourceStream = await response.Content.ReadAsStreamAsync(ct);
+        var source = await ReadLimitedAsync(sourceStream, MaxSourceBytes, "AI video source exceeds 20 MB.", ct);
+        if (source.Length < 24 || !source.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+            throw new InvalidOperationException("AI video source must be a valid approved PNG under 20 MB.");
+
+        using var image = Image.Load(source);
+        var ratio = (double)image.Width / image.Height;
+        if (ratio < 0.4 || ratio > 2.5)
+            throw new InvalidOperationException("The approved source image is too narrow or too wide for a MiniMax reference image.");
+        var scale = Math.Min(1d, (double)ReferenceLongestSide / Math.Max(image.Width, image.Height));
+        if (Math.Min(image.Width, image.Height) * scale < 256)
+            throw new InvalidOperationException("The approved source image is too small for a MiniMax reference image.");
+        if (scale < 1)
+            image.Mutate(x => x.Resize(Math.Max(1, (int)Math.Round(image.Width * scale)), Math.Max(1, (int)Math.Round(image.Height * scale))));
+
+        await using var prepared = new MemoryStream();
+        await image.SaveAsPngAsync(prepared, ct);
+        if (prepared.Length > MaxPreparedBytes)
+            throw new InvalidOperationException("The prepared MiniMax reference image exceeds 30 MB.");
+        return prepared.ToArray();
+    }
+
     private static Rectangle ToPixelCrop(Region crop, int width, int height)
     {
         var x = Math.Clamp((int)Math.Floor(crop.X * width), 0, width - 1);

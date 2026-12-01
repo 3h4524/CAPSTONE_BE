@@ -33,14 +33,36 @@ public sealed class MiniMaxVideoProvider(IHttpClientFactory clients, ILogger<Min
     /// MiniMax first sends it a <c>challenge</c> to echo back within three seconds, then posts the task's state each time it
     /// changes, in the shape of the task query. Null asks for no calls: the task is then followed by asking about it only.
     /// </param>
+    public Task<string> StartAsync(string apiKey, string sourceImageUrl, string prompt, string aspectRatio,
+        int durationSeconds, bool people, Region? sourceCrop, string? callbackUrl, CancellationToken ct) =>
+        StartAsync(apiKey, sourceImageUrl, prompt, aspectRatio, durationSeconds, people, sourceCrop, callbackUrl, false, ct);
+
+    /// <param name="referenceImage">
+    /// Sends the whole approved image as a <c>reference_image</c> (reference-to-video) instead of the cropped
+    /// <c>first_frame</c>. MiniMax refuses the two together, and Lite needs a concrete ratio for it.
+    /// </param>
+    public Task<string> StartAsync(string apiKey, string sourceImageUrl, string prompt, string aspectRatio,
+        int durationSeconds, bool people, Region? sourceCrop, string? callbackUrl, bool referenceImage, CancellationToken ct) =>
+        StartAsync(apiKey, sourceImageUrl, prompt, aspectRatio, durationSeconds, people, sourceCrop, callbackUrl, referenceImage, null, ct);
+
+    /// <param name="backgroundImageUrl">
+    /// The location's public Cloudinary image, sent after the product as a second <c>reference_image</c> ("reference image
+    /// 2" in the prompt). MiniMax fetches it itself; only a reference shot can have one.
+    /// </param>
     public async Task<string> StartAsync(string apiKey, string sourceImageUrl, string prompt, string aspectRatio,
-        int durationSeconds, bool people, Region? sourceCrop, string? callbackUrl, CancellationToken ct)
+        int durationSeconds, bool people, Region? sourceCrop, string? callbackUrl, bool referenceImage,
+        string? backgroundImageUrl, CancellationToken ct)
     {
         byte[] firstFrame;
         try
         {
             ValidateSettings(prompt, aspectRatio, durationSeconds);
-            firstFrame = await new MiniMaxFirstFramePreparer(clients).PrepareAsync(sourceImageUrl, aspectRatio, sourceCrop, ct);
+            if (backgroundImageUrl is not null && (!referenceImage || !IsBackgroundImageUrl(backgroundImageUrl)))
+                throw new AiVideoNotSubmittedException("The background image must be a public Cloudinary image sent with a reference image.");
+            var preparer = new MiniMaxFirstFramePreparer(clients);
+            firstFrame = referenceImage
+                ? await preparer.PrepareReferenceAsync(sourceImageUrl, ct)
+                : await preparer.PrepareAsync(sourceImageUrl, aspectRatio, sourceCrop, ct);
         }
         catch (Exception ex) when (ex is not AiVideoNotSubmittedException)
         {
@@ -54,24 +76,28 @@ public sealed class MiniMaxVideoProvider(IHttpClientFactory clients, ILogger<Min
 
         using var request = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/v2/video_generation");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        var content = new List<object>
+        {
+            new { type = "text", text = prompt },
+            new
+            {
+                type = "image_url",
+                image_url = new { url = "data:image/png;base64," + Convert.ToBase64String(firstFrame) },
+                role = referenceImage ? AiShotImageRoles.Reference : "first_frame"
+            }
+        };
+        // The reference images are numbered in the order they are sent: the product is 1, the location 2.
+        if (backgroundImageUrl is not null)
+            content.Add(new { type = "image_url", image_url = new { url = backgroundImageUrl }, role = AiShotImageRoles.Reference });
         var payload = new Dictionary<string, object>
         {
             ["model"] = ModelName,
-            ["content"] = new object[]
-            {
-                new { type = "text", text = prompt },
-                new
-                {
-                    type = "image_url",
-                    image_url = new { url = "data:image/png;base64," + Convert.ToBase64String(firstFrame) },
-                    role = "first_frame"
-                }
-            },
+            ["content"] = content,
             ["resolution"] = AiVideoModel.Resolution,
             ["duration"] = durationSeconds,
             // H3 derives image-to-video ratio from the prepared first frame, which is already cut to `aspectRatio`;
-            // Lite cannot derive it and is told.
-            ["ratio"] = lite ? aspectRatio : "adaptive"
+            // Lite cannot derive it and is told. A reference image is not cut to the video, so its ratio is always told.
+            ["ratio"] = lite || referenceImage ? aspectRatio : "adaptive"
         };
         if (!string.IsNullOrWhiteSpace(callbackUrl)) payload["callback_url"] = callbackUrl;
         request.Content = JsonContent.Create(payload);
@@ -219,6 +245,10 @@ public sealed class MiniMaxVideoProvider(IHttpClientFactory clients, ILogger<Min
         if (durationSeconds is < 4 or > 15 || !VideoOutputFormats.SupportsAiAspect(aspectRatio))
             throw new ArgumentException("Unsupported MiniMax video settings.");
     }
+
+    private static bool IsBackgroundImageUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
+        string.Equals(uri.Host, "res.cloudinary.com", StringComparison.OrdinalIgnoreCase);
 
     private static void EnsureTrustedVideoUri(Uri uri)
     {
