@@ -192,7 +192,8 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
             ? null
             : await experiences.RetrieveForScenesAsync(run.UserId, product, config, ct);
         var garments = await AiOpeningCrop.LocateGarmentsAsync(garmentLocator, product, config, approved, ct);
-        var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap, garments);
+        var artworks = await AiOpeningCrop.LocateArtworksAsync(garmentLocator, product, config, approved, ct);
+        var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap, garments, artworks);
         if (planned.IsFailure) return planned;
         var prepared = promptPreparation is null
             ? planned.Value

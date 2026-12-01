@@ -130,8 +130,15 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
             var source = (await assets.GetByIdAsync(shot.MockupId, ct))!;
             var sourceUrl = storage.SignRead(source.StorageKey, "image", source.StorageVersion);
             var aspect = ReadAspect(job.Payload, shot);
-            var people = shot.Preset is "lifestyle_motion" or "product_in_use" or "lifestyle_in_use" or "creator_pov_ugc" or "everyday_story_moment";
-            operation = callbackUrl is null
+            var people = shot.Preset is "lifestyle_motion" or "product_in_use" or "lifestyle_in_use" or "creator_pov_ugc" or "everyday_story_moment" or
+                AiVideoPromptCompiler.ProductOnModelReferenceCode;
+            // A reference shot sends the approved image as a reference to the product, not as its opening frame, and its
+            // background image after it as the location.
+            operation = shot.ImageRole == AiShotImageRoles.Reference
+                ? shot.BackgroundImageUrl is { } backgroundUrl
+                    ? await ProviderFor(shot).StartAsync(key, sourceUrl, shot.Prompt, aspect, shot.DurationSeconds, people, null, callbackUrl, true, backgroundUrl, ct)
+                    : await ProviderFor(shot).StartAsync(key, sourceUrl, shot.Prompt, aspect, shot.DurationSeconds, people, null, callbackUrl, true, ct)
+                : callbackUrl is null
                 ? await ProviderFor(shot).StartAsync(key, sourceUrl, shot.Prompt, aspect, shot.DurationSeconds, people, shot.SourceCrop, ct)
                 : await ProviderFor(shot).StartAsync(key, sourceUrl, shot.Prompt, aspect, shot.DurationSeconds, people, shot.SourceCrop, callbackUrl, ct);
         }

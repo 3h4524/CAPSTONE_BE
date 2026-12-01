@@ -41,7 +41,8 @@ public sealed class VideoStoryboardPlanner
     public Result<Storyboard> Plan(Product product, IReadOnlyList<MockupImage> assets, GenerateVideoConfig config,
         IReadOnlyList<VideoTemplate>? aiVideoTemplates = null,
         IReadOnlyDictionary<int, IReadOnlyList<VideoPromptExperience>>? experiences = null,
-        IReadOnlyDictionary<Guid, Region>? garments = null)
+        IReadOnlyDictionary<Guid, Region>? garments = null,
+        IReadOnlyDictionary<Guid, Region>? artworks = null)
     {
         if (!AiVideoModel.IsSupported(config.AiVideoModelKey)) return Result.Failure<Storyboard>(Error.Validation("Choose a supported AI video option."));
         if (!ProductTypes.Contains(product.ProductType.ToLowerInvariant())) return Result.Failure<Storyboard>(Error.Validation("Unsupported product type."));
@@ -63,7 +64,7 @@ public sealed class VideoStoryboardPlanner
         // Standard scene has a source image; its initial blank scene is a UI draft
         // and must not prevent the approved mockups from continuing automatically.
         if (hasSceneTimeline)
-            return PlanAiScenes(product, eligible, config, aiVideoTemplates, experiences, garments);
+            return PlanAiScenes(product, eligible, config, aiVideoTemplates, experiences, garments, artworks);
         var templateVersion = config.TemplateVersion ?? 1;
         var output = VideoOutputFormats.Resolve(config.OutputFormat);
         var template = config.Mode == "ai_shot" && config.AiShotOptions?.Coverage == "full_video"
@@ -131,7 +132,8 @@ public sealed class VideoStoryboardPlanner
     private Result<Storyboard> PlanAiScenes(Product product, IReadOnlyList<MockupImage> eligible, GenerateVideoConfig config,
         IReadOnlyList<VideoTemplate>? aiVideoTemplates,
         IReadOnlyDictionary<int, IReadOnlyList<VideoPromptExperience>>? experiences,
-        IReadOnlyDictionary<Guid, Region>? garments)
+        IReadOnlyDictionary<Guid, Region>? garments,
+        IReadOnlyDictionary<Guid, Region>? artworks)
     {
         var requestedScenes = config.AiScenes!;
         if (requestedScenes.Count is < 1 or > 4)
@@ -260,7 +262,17 @@ public sealed class VideoStoryboardPlanner
             // Fabric Detail and Brand Focus open closer than the approved image: on a crop of it around the garment.
             var sourceCrop = useStudioFrame ? null
                 : definition.RequiresDetail
-                    ? detailRegions.FirstOrDefault(region => Math.Min(region.Width * source.MockupWidthPx, region.Height * source.MockupHeightPx) >= AiOpeningCrop.MinimumSidePx)
+                    // A garment detail shot opens zoomed in on the logo and the fabric around it, with room to push in;
+                    // otherwise, or when no such crop stays sharp, on the marked detail itself.
+                    ? (AiOpeningCrop.DetailShotApplies(definition, settings, product.ProductType)
+                        ? AiOpeningCrop.ForDetailShot(source, regions, garments?.GetValueOrDefault(source.Id), artworks?.GetValueOrDefault(source.Id),
+                            VideoOutputFormats.AiSourceAspect(config.OutputFormat, AiVideoModel.ProviderKey))
+                        : null)
+                      ?? detailRegions.FirstOrDefault(region => Math.Min(region.Width * source.MockupWidthPx, region.Height * source.MockupHeightPx) >= AiOpeningCrop.MinimumSidePx)
+                    // A garment fabric glide opens close on the collar and one shoulder, for its curved glide.
+                    : AiOpeningCrop.GlideShotApplies(definition, settings, product.ProductType)
+                        ? AiOpeningCrop.ForGlideShot(source, regions, garments?.GetValueOrDefault(source.Id), artworks?.GetValueOrDefault(source.Id),
+                            VideoOutputFormats.AiSourceAspect(config.OutputFormat, AiVideoModel.ProviderKey))
                     : AiOpeningCrop.PlannerApplies(definition, settings, useStudioFrame) && garments?.GetValueOrDefault(source.Id) is { } garment
                         ? AiOpeningCrop.For(settings.SubtemplateCode, garment, source.MockupWidthPx, source.MockupHeightPx,
                             VideoOutputFormats.AiSourceAspect(config.OutputFormat, AiVideoModel.ProviderKey))
@@ -309,8 +321,16 @@ public sealed class VideoStoryboardPlanner
             IReadOnlyList<VideoPromptExperience>? sceneExperiences = null;
             if (experiences is not null)
                 sceneExperiences = experiences.TryGetValue(index, out var retrieved) ? retrieved : [];
+            // A reference shot is filmed in the video's background: the chosen one, or the white cyclorama.
+            AiVideoBackgroundDefinition? background = null;
+            if (AiVideoPromptCompiler.UsesReferenceImage(definition.Code))
+            {
+                background = AiVideoBackgrounds.Resolve(config.AiBackgroundCode);
+                if (background is null)
+                    return Result.Failure<Storyboard>(Error.Validation("The chosen AI video background is no longer offered. Choose another background."));
+            }
             var promptTrace = AiVideoPromptCompiler.CompileTrace(definition, settings, productContext, requested.DurationSeconds,
-                sharedInstructions, useStudioFrame, ruleApplication, sceneExperiences, modelKey);
+                sharedInstructions, useStudioFrame, ruleApplication, sceneExperiences, modelKey, background);
             var prompt = promptTrace.FinalPrompt;
             var sceneTransition = ResolveSceneTransition(requested, index, config.StandardOptions?.Transition);
             var trimStart = requested.TrimStartFrames ?? 0;
@@ -334,7 +354,7 @@ public sealed class VideoStoryboardPlanner
                 AiPromptTrace = promptTrace,
                 AiCropPosition = requested.AiCropPosition
             };
-            var fingerprint = WorkflowJson.Hash(WorkflowJson.Write(new
+            var fingerprintSource = WorkflowJson.Write(new
             {
                 sceneSource.Id,
                 sceneSource.MetadataRevision,
@@ -353,11 +373,17 @@ public sealed class VideoStoryboardPlanner
                 Duration = requested.DurationSeconds,
                 Aspect = VideoOutputFormats.AiSourceAspect(config.OutputFormat),
                 index
-            }));
+            });
+            // The background image is part of what the clip is made from; it is added only when there is one, so the
+            // fingerprints of every other shot, and the clips stored under them, stay as they were.
+            var fingerprint = WorkflowJson.Hash(background is null
+                ? fingerprintSource
+                : fingerprintSource + "\nbackground:" + background.ImageUrl);
             plannedScenes.Add(scene);
             shots.Add(new(index, sceneSource.Id, sceneSource.ContentHash!, modelName, definition.Code,
                 prompt, requested.DurationSeconds, fingerprint, AiVideoModel.ProviderKey, modelKey, definition.PromptVersion,
-                sourceCrop, AiVideoModel.Resolution, modelPrice));
+                sourceCrop, AiVideoModel.Resolution, modelPrice,
+                AiVideoPromptCompiler.UsesReferenceImage(definition.Code) ? AiShotImageRoles.Reference : null, background?.ImageUrl));
         }
 
         var outputFrames = plannedScenes.Sum(scene => scene.DurationFrames);

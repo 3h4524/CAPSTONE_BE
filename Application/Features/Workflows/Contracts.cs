@@ -148,7 +148,10 @@ public sealed record GenerateVideoConfig(
     // Before a batch run, some products' own settings, set in Generate Video: every design of such a product renders
     // with them instead of the shared ones (see ForProduct).
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyDictionary<Guid, GenerateVideoConfig>? ProductConfigs = null)
+    IReadOnlyDictionary<Guid, GenerateVideoConfig>? ProductConfigs = null,
+    // The location every reference-to-video scene is filmed in (AiVideoBackgrounds); null uses the white cyclorama.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? AiBackgroundCode = null)
 {
     /// <summary>The settings one product's videos use: its own when it has them, else these, without the other products'.</summary>
     public GenerateVideoConfig ForProduct(Guid productId) =>
@@ -219,7 +222,21 @@ public sealed record ScenePlan(Guid MockupId, long SourceRevision, string Source
     Point? AiCropPosition = null);
 public sealed record AiShotPlan(int SceneOrder, Guid MockupId, string SourceHash, string Model, string Preset, string Prompt, int DurationSeconds, string Fingerprint,
     string ProviderKey = VeoVideoModel.ProviderKey, string ModelKey = VeoVideoModel.ModelKey, int PromptVersion = 1, Region? SourceCrop = null,
-    string Resolution = VeoVideoModel.Resolution, decimal PricePerSecondUsd = VeoVideoModel.PricePerSecondUsd);
+    string Resolution = VeoVideoModel.Resolution, decimal PricePerSecondUsd = VeoVideoModel.PricePerSecondUsd,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? ImageRole = null,
+    // A reference shot's location: a public image sent after the product as reference image 2 (AiVideoBackgrounds).
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? BackgroundImageUrl = null);
+
+/// <summary>
+/// How an AI shot gives the provider its approved image. Absent (null) means the opening frame, as every shot did before;
+/// <see cref="Reference"/> sends it as a reference to the product instead, with no opening frame and no crop.
+/// </summary>
+public static class AiShotImageRoles
+{
+    public const string Reference = "reference_image";
+}
 public sealed record Storyboard(string Template, int TemplateVersion, int DurationSeconds, string ProductType, IReadOnlyList<ScenePlan> Scenes, string Fingerprint,
     string OutputFormat = VideoOutputFormats.Default, int Width = 1080, int Height = 1920, string AspectRatio = "9:16",
     string Mode = "standard", int TransitionOverlapFrames = 0, IReadOnlyList<AiShotPlan>? AiShots = null, int? OutputDurationFrames = null,

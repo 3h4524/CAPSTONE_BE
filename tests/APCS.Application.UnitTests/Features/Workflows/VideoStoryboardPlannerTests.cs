@@ -1176,6 +1176,246 @@ public sealed class VideoStoryboardPlannerTests
         result.Value.Scenes.Single().SourceCrop.Should().BeNull();
     }
 
+    [TestMethod]
+    public void Plan_MacroDetailOfAShirt_OpensAroundTheLogoInVideoRatio()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        var logo = new Region(0.3, 0.3, 0.4, 0.2);
+        source.Regions = WorkflowJson.Write(new MockupRegions(new(.5, .5), new(.25, .2, .5, .6), Artwork: logo));
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 5, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: "macro_detail_reveal")]);
+
+        var result = _planner.Plan(product, [source], config);
+
+        result.IsSuccess.Should().BeTrue();
+        var scene = result.Value.Scenes.Single();
+        var crop = scene.SourceCrop;
+        crop.Should().NotBeNull();
+        result.Value.AiShots!.Single().SourceCrop.Should().Be(crop);
+        // Zoomed in around the logo, never smaller than the 768P video, in its ratio so nothing is trimmed afterwards.
+        (crop!.X + crop.Width / 2).Should().BeApproximately(logo.X + logo.Width / 2, 0.002);
+        (crop.Y + crop.Height / 2).Should().BeApproximately(logo.Y + logo.Height / 2, 0.002);
+        Math.Min(crop.Width * source.MockupWidthPx, crop.Height * source.MockupHeightPx).Should().BeGreaterThanOrEqualTo(AiOpeningCrop.SharpSidePx - 1);
+        var aspect = VideoOutputFormats.AiSourceAspect(config.OutputFormat).Split(':').Select(double.Parse).ToArray();
+        (crop.Width * source.MockupWidthPx / (crop.Height * source.MockupHeightPx)).Should().BeApproximately(aspect[0] / aspect[1], 0.002);
+        scene.CompiledPrompt.Should().Contain("Fabric ripple, visible in every frame").And.Contain("a push-in with very small amplitude at very slow speed");
+    }
+
+    [TestMethod]
+    public void Plan_MacroDetailWithLocatedPrint_CentresTheOpeningOnTheLogo()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product, "ArtworkDetail");
+        source.Regions = "{}";
+        var garments = new Dictionary<Guid, Region> { [source.Id] = new(0.1, 0.05, 0.8, 0.6) };
+        var logo = new Region(0.3, 0.45, 0.4, 0.12);
+        var artworks = new Dictionary<Guid, Region> { [source.Id] = logo };
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 5, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: "macro_detail_reveal")]);
+
+        var result = _planner.Plan(product, [source], config, garments: garments, artworks: artworks);
+
+        result.IsSuccess.Should().BeTrue();
+        var crop = result.Value.Scenes.Single().SourceCrop;
+        crop.Should().NotBeNull();
+        (crop!.X + crop.Width / 2).Should().BeApproximately(logo.X + logo.Width / 2, 0.002);
+        (crop.Y + crop.Height / 2).Should().BeApproximately(logo.Y + logo.Height / 2, 0.002);
+    }
+
+    [TestMethod]
+    public void Plan_FabricGlideOfAShirt_OpensOnTheCollarForACurvedGlide()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        source.Regions = "{}";
+        var garment = new Region(0.1, 0.1, 0.8, 0.6);
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 6, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: AiVideoPromptCompiler.FabricGlideCode)]);
+
+        var result = _planner.Plan(product, [source], config, garments: new Dictionary<Guid, Region> { [source.Id] = garment });
+
+        result.IsSuccess.Should().BeTrue();
+        var scene = result.Value.Scenes.Single();
+        var crop = scene.SourceCrop;
+        crop.Should().NotBeNull();
+        result.Value.AiShots!.Single().SourceCrop.Should().Be(crop);
+        crop!.Y.Should().BeLessThan(garment.Y);
+        // Never smaller than the 768P video, so the opening frame is not upscaled into a soft clip.
+        Math.Min(crop.Width * source.MockupWidthPx, crop.Height * source.MockupHeightPx).Should().BeGreaterThanOrEqualTo(AiOpeningCrop.SharpSidePx - 1);
+        scene.CompiledPrompt.Should().Contain("an arc to the right with small amplitude at slow speed");
+    }
+
+    [TestMethod]
+    public void Plan_ReferenceGlide_SendsTheWholeImageAsAReferenceWithoutACrop()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        source.Regions = "{}";
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 6, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: AiVideoPromptCompiler.FabricGlideReferenceCode)]);
+
+        var result = _planner.Plan(product, [source], config,
+            garments: new Dictionary<Guid, Region> { [source.Id] = new(0.1, 0.1, 0.8, 0.8) });
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Scenes.Single().SourceCrop.Should().BeNull();
+        var shot = result.Value.AiShots!.Single();
+        shot.ImageRole.Should().Be(AiShotImageRoles.Reference);
+        shot.SourceCrop.Should().BeNull();
+        shot.Prompt.Should().Contain("Reference image 1 shows the exact shirt to feature");
+    }
+
+    [TestMethod]
+    public void Plan_ReferenceMacro_SendsTheWholeImageAsAReferenceWithoutACrop()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        // A marked logo would crop the opening-frame macro; the reference version sends the whole image regardless.
+        source.Regions = WorkflowJson.Write(new MockupRegions(new(.5, .5), new(.25, .2, .5, .6), Artwork: new(0.3, 0.3, 0.4, 0.2)));
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 6, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: AiVideoPromptCompiler.MacroDetailReferenceCode)]);
+
+        var result = _planner.Plan(product, [source], config);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Scenes.Single().SourceCrop.Should().BeNull();
+        var shot = result.Value.AiShots!.Single();
+        shot.ImageRole.Should().Be(AiShotImageRoles.Reference);
+        shot.Prompt.Should().Contain("Reference image 1 shows the exact shirt to feature, with its printed logo");
+    }
+
+    [TestMethod]
+    public void Plan_ReferenceShowcase_SendsTheWholeImageAsAReferenceWithoutACrop()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 6, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: AiVideoPromptCompiler.ShowcaseReferenceCode)]);
+
+        var result = _planner.Plan(product, [source], config);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Scenes.Single().SourceCrop.Should().BeNull();
+        var shot = result.Value.AiShots!.Single();
+        shot.ImageRole.Should().Be(AiShotImageRoles.Reference);
+        shot.Prompt.Should().Contain("Reference image 1 shows the exact shirt to feature").And.Contain("about 6 degrees per second");
+        // No background chosen: the white cyclorama is sent as reference image 2.
+        shot.BackgroundImageUrl.Should().Be(AiVideoBackgrounds.Default.ImageUrl);
+        shot.Prompt.Should().Contain(AiVideoBackgrounds.Default.Location);
+    }
+
+    [TestMethod]
+    public void Plan_ReferenceShot_IsFilmedInTheNodesChosenBackground()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        var seaside = AiVideoBackgrounds.Resolve("seaside_boardwalk")!;
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 6, AiBackgroundCode: seaside.Code, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: AiVideoPromptCompiler.ShowcaseReferenceCode)]);
+
+        var chosen = _planner.Plan(product, [source], config);
+        var byDefault = _planner.Plan(product, [source], config with { AiBackgroundCode = null });
+
+        chosen.IsSuccess.Should().BeTrue();
+        var shot = chosen.Value.AiShots!.Single();
+        shot.BackgroundImageUrl.Should().Be(seaside.ImageUrl);
+        shot.Prompt.Should().Contain(seaside.Location).And.Contain(seaside.Lighting).And.NotContain(AiVideoBackgrounds.Default.Location);
+        // Another background is another clip.
+        shot.Fingerprint.Should().NotBe(byDefault.Value.AiShots!.Single().Fingerprint);
+    }
+
+    [TestMethod]
+    public void Plan_ProductOnModelReference_SendsTheModelPhotoAsAReferenceInTheBackground()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product, "Lifestyle");
+        var cafe = AiVideoBackgrounds.Resolve("minimal_cafe")!;
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 6, AiBackgroundCode: cafe.Code, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: AiVideoPromptCompiler.ProductOnModelReferenceCode, DurationSeconds: 6, RightsConfirmed: true)]);
+
+        var result = _planner.Plan(product, [source], config);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Scenes.Single().SourceCrop.Should().BeNull();
+        var shot = result.Value.AiShots!.Single();
+        shot.ImageRole.Should().Be(AiShotImageRoles.Reference);
+        shot.BackgroundImageUrl.Should().Be(cafe.ImageUrl);
+        shot.Prompt.Should().Contain("Reference image 1 shows the exact person and T-shirt to feature").And.Contain(cafe.Location);
+    }
+
+    [TestMethod]
+    public void Plan_BackgroundNoLongerOffered_IsRefusedForAReferenceShot()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 6, AiBackgroundCode: "moon_base", AiScenes:
+            [new(MockupId: source.Id, TemplateCode: AiVideoPromptCompiler.MacroDetailReferenceCode)]);
+
+        var result = _planner.Plan(product, [source], config);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Message.Should().Contain("background is no longer offered");
+    }
+
+    [TestMethod]
+    public void Plan_OpeningFrameShot_HasNoBackgroundWhicheverIsChosen()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 6, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: "cinematic_product_showcase")]);
+
+        var without = _planner.Plan(product, [source], config).Value.AiShots!.Single();
+        var with = _planner.Plan(product, [source], config with { AiBackgroundCode = "brick_alley" }).Value.AiShots!.Single();
+
+        with.BackgroundImageUrl.Should().BeNull();
+        with.Prompt.Should().Be(without.Prompt);
+        with.Fingerprint.Should().Be(without.Fingerprint);
+    }
+
+    [TestMethod]
+    public void Plan_OpeningFrameGlide_HasNoImageRoleSoItsFingerprintIsUnchanged()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 6, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: AiVideoPromptCompiler.FabricGlideCode)]);
+
+        var shot = _planner.Plan(product, [source], config).Value.AiShots!.Single();
+
+        shot.ImageRole.Should().BeNull();
+        WorkflowJson.Write(shot).Should().NotContain("imageRole");
+    }
+
+    [TestMethod]
+    public void Plan_MacroDetailWithTheSellersOwnPrompt_KeepsTheMarkedDetailCrop()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct("tshirt");
+        var source = fixture.AddAsset(product);
+        // Too small to send on its own, so without the detail-shot crop the scene opens on the whole image, as before.
+        source.Regions = WorkflowJson.Write(new MockupRegions(new(.5, .5), new(.25, .2, .5, .6), Artwork: new(0.3, 0.3, 0.4, 0.2)));
+        var config = new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 5, AiScenes:
+            [new(MockupId: source.Id, TemplateCode: "macro_detail_reveal", CustomPrompt: "Pan across the logo.")]);
+
+        var result = _planner.Plan(product, [source], config);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Scenes.Single().SourceCrop.Should().BeNull();
+    }
+
     private static MockupImage CreateStudioFrame(MockupImage source, string layout = AiStudioFrameIdentity.HangingWindow,
         string templateCode = "cinematic_product_showcase")
     {

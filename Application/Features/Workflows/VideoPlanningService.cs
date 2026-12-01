@@ -87,7 +87,8 @@ public sealed class VideoPlanningService(ICurrentUser user, IRepository<Product>
             : await experiences.RetrieveForScenesAsync(user.UserId!.Value, product, request.Config, ct);
         var sources = selected.DistinctBy(x => x.Id).ToArray();
         var garments = await AiOpeningCrop.LocateGarmentsAsync(garmentLocator, product, request.Config, sources, ct);
-        var planned = planner.Plan(product, sources, request.Config, aiTemplates, experienceMap, garments);
+        var artworks = await AiOpeningCrop.LocateArtworksAsync(garmentLocator, product, request.Config, sources, ct);
+        var planned = planner.Plan(product, sources, request.Config, aiTemplates, experienceMap, garments, artworks);
         if (planned.IsFailure) return planned;
         var prepared = promptPreparation is null
             ? planned.Value
@@ -138,7 +139,8 @@ public sealed class VideoPlanningService(ICurrentUser user, IRepository<Product>
     public async Task<Result<IReadOnlyList<AiVideoTemplateDefinition>>> ListAiTemplatesAsync(CancellationToken ct)
     {
         var rows = await LoadAiTemplatesAsync(ct);
-        var catalog = AiVideoPromptCompiler.Catalog(rows);
+        // Hidden templates are not offered for new scenes; scenes already saved with one still plan from the full catalog.
+        var catalog = AiVideoPromptCompiler.OfferedCatalog(rows);
         if (cultureAccessor is null)
             return Result.Success(catalog);
 

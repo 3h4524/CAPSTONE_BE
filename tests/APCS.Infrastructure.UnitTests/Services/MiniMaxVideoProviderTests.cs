@@ -50,6 +50,72 @@ public sealed class MiniMaxVideoProviderTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task StartAsync_ReferenceImage_SendsTheWholeImageAsAReferenceWithAConcreteRatio(bool lite)
+    {
+        var png = Png(2400, 2400);
+        var provider = Provider(request => request.RequestUri!.Host == "signed.example"
+            ? Bytes(png)
+            : Json(HttpStatusCode.OK, """{"task_id":"task_123"}"""), lite);
+
+        var taskId = await provider.StartAsync("mini-key", "https://signed.example/source.png",
+            "A close-up of the collar.", "3:4", 6, false, new Region(0.4, 0.1, 0.2, 0.2), null, true, default);
+
+        taskId.Should().Be("task_123");
+        using var body = JsonDocument.Parse(requests.Single(x => x.Method == HttpMethod.Post).Body);
+        // MiniMax refuses a reference image next to a first frame, and Lite needs the ratio told.
+        body.RootElement.GetProperty("ratio").GetString().Should().Be("3:4");
+        var content = body.RootElement.GetProperty("content");
+        content.GetArrayLength().Should().Be(2);
+        content[1].GetProperty("role").GetString().Should().Be("reference_image");
+        var uri = content[1].GetProperty("image_url").GetProperty("url").GetString()!;
+        using var reference = Image.Load(Convert.FromBase64String(uri["data:image/png;base64,".Length..]));
+        // The whole image, neither cropped nor cut to the video's ratio, scaled to the reference size.
+        reference.Width.Should().Be(MiniMaxFirstFramePreparer.ReferenceLongestSide);
+        reference.Height.Should().Be(MiniMaxFirstFramePreparer.ReferenceLongestSide);
+    }
+
+    [TestMethod]
+    public async Task StartAsync_WithABackground_SendsItAfterTheProductAsReferenceImage2()
+    {
+        var png = Png(1200, 1600);
+        var provider = Provider(request => request.RequestUri!.Host == "signed.example"
+            ? Bytes(png)
+            : Json(HttpStatusCode.OK, """{"task_id":"task_123"}"""), lite: true);
+        var background = AiVideoBackgrounds.Resolve("brick_alley")!.ImageUrl;
+
+        await provider.StartAsync("mini-key", "https://signed.example/source.png", "A shirt in an alley.", "9:16", 6, false,
+            null, null, true, background, default);
+
+        using var body = JsonDocument.Parse(requests.Single(x => x.Method == HttpMethod.Post).Body);
+        var content = body.RootElement.GetProperty("content");
+        content.GetArrayLength().Should().Be(3);
+        // The product is reference image 1 and the location reference image 2, in the order they are sent.
+        content[1].GetProperty("role").GetString().Should().Be("reference_image");
+        content[1].GetProperty("image_url").GetProperty("url").GetString().Should().StartWith("data:image/png;base64,");
+        content[2].GetProperty("role").GetString().Should().Be("reference_image");
+        content[2].GetProperty("image_url").GetProperty("url").GetString().Should().Be(background);
+        // MiniMax fetches the public background itself; only the product is downloaded here.
+        requests.Should().NotContain(x => x.Url.Contains("res.cloudinary.com"));
+    }
+
+    [TestMethod]
+    [DataRow("https://evil.example/background.jpg", true)]
+    [DataRow("http://res.cloudinary.com/v05yzogx/image/upload/video-backgrounds/brick_alley.jpg", true)]
+    [DataRow("https://res.cloudinary.com/v05yzogx/image/upload/video-backgrounds/brick_alley.jpg", false)]
+    public async Task StartAsync_WithAnUntrustedOrFirstFrameBackground_SendsNothing(string background, bool referenceImage)
+    {
+        var provider = Provider(_ => Json(HttpStatusCode.OK, """{"task_id":"task_123"}"""));
+
+        var start = () => provider.StartAsync("mini-key", "https://signed.example/source.png", "A shirt.", "9:16", 6, false,
+            null, null, referenceImage, background, default);
+
+        await start.Should().ThrowAsync<AiVideoNotSubmittedException>();
+        requests.Should().BeEmpty();
+    }
+
+    [TestMethod]
     public async Task StartAsync_WithACallbackUrl_AsksMiniMaxToCallBackThere()
     {
         var png = Png(1200, 1200);

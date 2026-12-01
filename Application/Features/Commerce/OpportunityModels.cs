@@ -1,3 +1,4 @@
+using APCS.Common.Models;
 using APCS.Domain.Entities;
 
 namespace APCS.Application.Features.Commerce;
@@ -186,7 +187,8 @@ public sealed record MarketRadarAccessResponse(bool Full, int? VisibleOpportunit
 public interface IOpportunityService
 {
     Task<SellerResearchProfileResponse> GetProfileAsync(CancellationToken cancellationToken = default);
-    Task<SellerResearchProfileResponse> SaveProfileAsync(SellerResearchProfileRequest request, CancellationToken cancellationToken = default);
+    /// <summary>Saves the Seller's research profile; an empty profile or an invalid price range is a validation failure.</summary>
+    Task<Result<SellerResearchProfileResponse>> SaveProfileAsync(SellerResearchProfileRequest request, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SellerNicheMarketInsightResponse>> GetMarketInsightsAsync(int limit = 12, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SellerOpportunityResponse>> RefreshRankingAsync(CancellationToken cancellationToken = default);
 
