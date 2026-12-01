@@ -67,4 +67,7 @@ public static class ConfigurationSections
 
     /// <summary>Printify API settings; each seller brings their own access token.</summary>
     public const string Printify = "Printify";
+
+    /// <summary>Database retention and cleanup settings.</summary>
+    public const string Retention = "Retention";
 }

@@ -12,7 +12,7 @@ public sealed class MarketListingQueriesTests(TestContext testContext)
     [TestMethod]
     [DataRow(DateTimeKind.Unspecified)]
     [DataRow(DateTimeKind.Utc)]
-    public async Task CompactSupersededSnapshotsAsync_PostgreSql_SlimsOnlySupersededRowsBeforeTheCutoff(DateTimeKind kind)
+    public async Task CompactSupersededSnapshotsAsync_PostgreSql_SlimsAllOldRowsBeforeTheCutoff(DateTimeKind kind)
     {
         var connectionString = Environment.GetEnvironmentVariable("APCS_TEST_CONNECTION_STRING");
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -53,11 +53,11 @@ public sealed class MarketListingQueriesTests(TestContext testContext)
             db.ChangeTracker.Clear();
             var descriptions = await db.MarketListingSnapshots.ToDictionaryAsync(row => row.Id, row => row.Description,
                 testContext.CancellationToken);
-            Assert.AreEqual(1, changed);
+            Assert.AreEqual(2, changed);
             Assert.IsNull(descriptions[superseded.Id]);
             Assert.IsNotNull(descriptions[atCutoff.Id]);
             Assert.IsNotNull(descriptions[afterCutoff.Id]);
-            Assert.IsNotNull(descriptions[latest.Id]);
+            Assert.IsNull(descriptions[latest.Id]);
         }
         finally
         {
