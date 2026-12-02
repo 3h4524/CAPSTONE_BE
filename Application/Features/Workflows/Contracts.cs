@@ -93,8 +93,20 @@ public sealed record AiVideoSceneOptions(
 /// (the image of scene <see cref="RefScene"/>, an earlier scene).
 /// </summary>
 public sealed record SceneSource(string Kind, Guid? TemplateId = null, string? VariantKey = null, string? Role = null, int? RefScene = null);
+/// <param name="Animation">
+/// How the text comes in, lives and goes (one of <see cref="VideoOverlay.Animations"/>); null for the plain fade every overlay
+/// had before text animations, left out of the JSON so the snapshots of those videos do not change.
+/// </param>
 public sealed record VideoOverlay(string Id, string Type, string Text, int StartFrame, int EndFrame, double X, double Y,
-    string Align, string Preset, double FontScale, string TextColor, string BackgroundColor);
+    string Align, string Preset, double FontScale, string TextColor, string BackgroundColor,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Animation = null)
+{
+    /// <summary>The text animations the composition draws (OVERLAY_ANIMATIONS in media-worker/src/video-composition.tsx).</summary>
+    public static readonly IReadOnlySet<string> Animations = new HashSet<string>(
+        ["fade", "pop", "slide_up", "bounce", "typewriter", "word_pop", "highlight", "neon", "stamp", "pulse", "shine", "glitch"],
+        StringComparer.Ordinal);
+}
 public sealed record VideoMusicConfig(Guid TrackId, int StartFrame = 0, int SourceOffsetFrames = 0, double Volume = .25,
     int FadeInFrames = 15, int FadeOutFrames = 15, bool Loop = true, bool Muted = false);
 public sealed record VideoEditConfig(int Version = 1, VideoMusicConfig? Music = null, IReadOnlyList<VideoOverlay>? Overlays = null);

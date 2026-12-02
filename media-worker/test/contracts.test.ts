@@ -108,3 +108,11 @@ test("an export without the final video names the video in its manifest and leav
   assert.equal(exportPayloadSchema.safeParse(payload).success, true);
   assert.equal(exportPayloadSchema.safeParse({ ...payload, manifest: { ...manifest, video: "other.mp4" } }).success, false);
 });
+test("a text overlay keeps its animation, and an overlay saved before animations still parses", () => {
+  const board = fixtureBoard();
+  const overlay = { id: "title", type: "headline", text: "New drop", startFrame: 0, endFrame: 60, x: .5, y: .2, align: "center", preset: "bold", fontScale: .06, textColor: "#FFFFFF", backgroundColor: "#FF3D7F" };
+  const edit = (item: Record<string, unknown>) => ({ ...board, videoEdit: { version: 1, music: null, overlays: [item] } });
+  assert.equal(storyboardSchema.parse(edit({ ...overlay, animation: "pop" })).videoEdit?.overlays[0]?.animation, "pop");
+  assert.equal(storyboardSchema.parse(edit(overlay)).videoEdit?.overlays[0]?.animation, undefined);
+  assert.equal(storyboardSchema.safeParse(edit({ ...overlay, animation: "explode" })).success, false);
+});
