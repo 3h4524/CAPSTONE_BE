@@ -96,18 +96,32 @@ public sealed class CloudinaryMockupCompositor(IOptions<CloudinaryOptions> optio
         }
 
         foreach (var placement in placements)
-            AddDesign(placement);
+        {
+            if (placement.OnPrint is { } box && layers is { Wrap: { } wrap, Curve: { } round, DisplacementMapKey: { } roundKey })
+                components.AddRange(Wrapped(placement, box, wrap, round, LayerToken(roundKey), layers));
+            else
+                AddDesign(placement);
+        }
 
         void AddDesign(MockupPlacement placement)
         {
         var overlayToken = LayerToken(placement.OverlayStorageKey);
-        var position = placement.Area;
+        // On a round product the design is fitted on the unrolled print, then bent in a layer with room for the bow.
+        var curve = CurveFor(placement.Area, layers);
+        // Fitted at its true height there, then drawn as low as the photo shows it.
+        var position = curve?.Unroll(placement.Area) ?? placement.Area;
         var fit = FitDesign(position, placement.DesignWidthPx, placement.DesignHeightPx);
         // A turned design is warped onto its fitted rectangle's turned corners, the same way a design is laid on a
         // print area marked by its corners.
         var corners = placement.Corners is { Count: 4 } given ? given
             : fit is not null && placement.Rotation != 0 ? MockupGeometry.RotateCorners(fit, placement.Rotation)
             : null;
+        if (curve is not null && curve.HeightScale is var low and not 1)
+        {
+            corners = corners?.Select(point => point with { Y = point.Y * low }).ToList();
+            fit = fit is null ? null
+                : fit with { Y = (int)Math.Round(fit.Y * low), Height = Math.Max(1, (int)Math.Round(fit.Height * low)) };
+        }
         if ((corners is not null ? CornerBounds(corners) : fit) is { } fitted)
         {
             // Scaled to its exact fitted size so the displacement map, cropped to the same
@@ -125,7 +139,15 @@ public sealed class CloudinaryMockupCompositor(IOptions<CloudinaryOptions> optio
                 })));
                 components.Add($"c_crop,g_north_west,x_0,y_0,w_{fitted.Width},h_{fitted.Height}");
             }
-            if (layers?.DisplacementMapKey is { } displacementKey)
+            if (curve is not null && layers?.DisplacementMapKey is { } curveKey)
+            {
+                fitted = curve.LayerOf(fitted);
+                components.Add($"c_pad,w_{fitted.Width},h_{fitted.Height},b_transparent");
+                components.Add($"l_{LayerToken(curveKey)}");
+                components.Add($"c_crop,g_north_west,x_{fitted.X},y_{fitted.Y},w_{fitted.Width},h_{fitted.Height}");
+                components.Add($"e_displace,fl_layer_apply,x_{curve.StrengthX},y_{curve.StrengthY}");
+            }
+            else if (layers?.DisplacementMapKey is { } displacementKey && layers.Curve is null)
             {
                 components.Add($"l_{LayerToken(displacementKey)}");
                 components.Add($"c_crop,g_north_west,x_{fitted.X},y_{fitted.Y},w_{fitted.Width},h_{fitted.Height}");
@@ -154,10 +176,10 @@ public sealed class CloudinaryMockupCompositor(IOptions<CloudinaryOptions> optio
             [
                 $"l_{overlayToken}",
                 "g_north_west",
-                $"x_{position.X}",
-                $"y_{position.Y}",
-                $"w_{position.Width}",
-                $"h_{position.Height}",
+                $"x_{placement.Area.X}",
+                $"y_{placement.Area.Y}",
+                $"w_{placement.Area.Width}",
+                $"h_{placement.Area.Height}",
                 "c_fit",
                 "fl_layer_apply"
             ]));
@@ -191,10 +213,166 @@ public sealed class CloudinaryMockupCompositor(IOptions<CloudinaryOptions> optio
         return baseImageUrl.Insert(markerIndex + UploadMarker.Length, string.Join('/', components) + "/");
     }
 
-    /// <summary>
-    /// The design's rectangle after fitting it inside the print area and centering it, or
-    /// <see langword="null"/> when its size is unknown.
-    /// </summary>
+    // A design arranged on a round product's print, as far as the photo shows it: the part on the reference area, bent by
+    // the photo's map, and what is seen beside it on either side, drawn narrowed and shifted by the rim's map.
+    private List<string> Wrapped(MockupPlacement placement, MockupPrintBox box, MockupWrap wrap, MockupCurve curve, string curveToken, MockupLayers layers)
+    {
+        if (placement is not { DesignWidthPx: > 0 and var designWidth, DesignHeightPx: > 0 and var designHeight })
+            return [];
+        var center = curve.X + curve.Width / 2.0;
+        var halfFlat = curve.Radius * curve.Angle / 2 * Math.PI / 180;
+        // The whole print on the photo, unrolled around the part of it the reference area shows.
+        var printWidth = 2 * halfFlat / wrap.Part.Width;
+        var printHeight = curve.Height / curve.HeightScale / wrap.Part.Height;
+        var middleX = center - halfFlat + (box.X + box.Width / 2 - wrap.Part.X) * printWidth;
+        var middleY = curve.Y / curve.HeightScale + (box.Y + box.Height / 2 - wrap.Part.Y) * printHeight;
+        var scale = Math.Min(box.Width * printWidth / designWidth, box.Height * printHeight / designHeight);
+        // Drawn as low as the photo shows it.
+        var corners = CornersAround(middleX, middleY, designWidth * scale, designHeight * scale, placement.Rotation)
+            .Select(point => point with { Y = point.Y * curve.HeightScale }).ToList();
+        var pieces = new WrapPieces(this, placement, layers, curve);
+
+        var rims = new List<WrapPiece>();
+        if (wrap is { Rim: { } rim, RimMapKey: { } rimKey })
+        {
+            var (start, end) = rim.Extent;
+            foreach (var side in new[] { 1, -1 })
+            {
+                var narrowed = corners
+                    .Select(point => point with { X = center + side * rim.LayerOffsetOf(side * (point.X - center) / curve.Radius) }).ToList();
+                var (from, to) = side > 0 ? (center + start, center + end) : (center - end, center - start);
+                if (pieces.Draw(narrowed, from, to, rim.LayerOf, LayerToken(rimKey), rim.StrengthX, rim.StrengthY) is { } seen)
+                    rims.Add(seen);
+            }
+        }
+
+        WrapPiece? Middle(int beyond) => pieces.Draw(corners, center - halfFlat - beyond, center + halfFlat + beyond, curve.LayerOf, curveToken,
+            curve.StrengthX, curve.StrengthY);
+
+        if (Middle(0) is not { } middle)
+            return rims.SelectMany(pieces.Apply).ToList();
+        // A design that goes on past the area is put together before it is laid on the photo: blended in on its own, each
+        // piece's soft end would leave a line where they meet. The middle reaches a little under the pieces beside it.
+        return rims.Count > 0 && pieces.Joined(Middle(JoinOverlap)!, rims) is { } joined
+            ? joined
+            : rims.Prepend(middle).SelectMany(pieces.Apply).ToList();
+    }
+
+    private const int JoinOverlap = 2;
+
+    /// <summary>A piece of a design as its own layer of the photo, bent, and the steps that draw it.</summary>
+    private sealed record WrapPiece(MockupPosition Layer, IReadOnlyList<string> Steps);
+
+    /// <summary>Draws the pieces of one design on a round product: what of it lies between two lines of the photo.</summary>
+    private sealed class WrapPieces(CloudinaryMockupCompositor compositor, MockupPlacement placement, MockupLayers layers, MockupCurve curve)
+    {
+        public WrapPiece? Draw(List<MockupPoint> corners, double from, double to, Func<MockupPosition, MockupPosition> layerOf,
+            string mapToken, int strengthX, int strengthY)
+        {
+            var turned = placement.Rotation != 0;
+            var bounds = CornerBounds(turned ? corners : corners.Select(point => new MockupPoint(Math.Round(point.X), Math.Round(point.Y))).ToList());
+            // Past the print's edges nothing is printed.
+            var (left, right) = ((int)Math.Round(from), (int)Math.Round(to));
+            if (Intersection(bounds, new MockupPosition(left, curve.Y, right - left, curve.Height)) is not { } piece)
+                return null;
+            var layer = layerOf(piece);
+            if (!IsOnPhoto(layer))
+                return null;
+
+            var steps = new List<string>
+            {
+                $"l_{compositor.LayerToken(placement.OverlayStorageKey)}",
+                $"c_scale,w_{bounds.Width},h_{bounds.Height}",
+            };
+            if (turned)
+            {
+                steps.Add("e_distort:" + string.Join(':', corners.SelectMany(point => new[]
+                {
+                    (int)Math.Round(point.X - bounds.X),
+                    (int)Math.Round(point.Y - bounds.Y),
+                })));
+                // The warp can leave the layer larger than the box around its corners.
+                steps.Add($"c_crop,g_north_west,x_0,y_0,w_{bounds.Width},h_{bounds.Height}");
+            }
+            if (piece != bounds)
+                steps.Add($"c_crop,g_north_west,x_{piece.X - bounds.X},y_{piece.Y - bounds.Y},w_{piece.Width},h_{piece.Height}");
+            steps.Add(Room(layer));
+            steps.Add($"l_{mapToken}");
+            steps.Add(Crop(layer));
+            steps.Add($"e_displace,fl_layer_apply,x_{strengthX},y_{strengthY}");
+            return new WrapPiece(layer, steps);
+        }
+
+        /// <summary>The steps that draw a piece and lay it on the photo.</summary>
+        public IEnumerable<string> Apply(WrapPiece piece) => [.. piece.Steps, .. Laid(piece.Layer)];
+
+        /// <summary>The pieces put together on one layer, the first below the others, and laid on the photo. Null when that layer reaches past it.</summary>
+        public List<string>? Joined(WrapPiece first, IReadOnlyList<WrapPiece> others)
+        {
+            // Room is added around the first one alike on all sides, so it stays in the middle.
+            var (x, y, width, height) = first.Layer;
+            var sideways = others.Max(other => Math.Max(x - other.Layer.X, other.Layer.X + other.Layer.Width - x - width));
+            var upDown = others.Max(other => Math.Max(y - other.Layer.Y, other.Layer.Y + other.Layer.Height - y - height));
+            var (addX, addY) = (Math.Max(0, sideways), Math.Max(0, upDown));
+            var layer = new MockupPosition(x - addX, y - addY, width + 2 * addX, height + 2 * addY);
+            if (!IsOnPhoto(layer))
+                return null;
+
+            return
+            [
+                .. first.Steps,
+                Room(layer),
+                .. others.SelectMany(other => other.Steps.Append($"fl_layer_apply,g_north_west,x_{other.Layer.X - layer.X},y_{other.Layer.Y - layer.Y}")),
+                .. Laid(layer),
+            ];
+        }
+
+        // Cut to the product and laid on the photo.
+        private IEnumerable<string> Laid(MockupPosition layer)
+        {
+            if (layers.GarmentMaskKey is { } cutKey)
+            {
+                yield return $"l_{compositor.LayerToken(cutKey)}";
+                yield return Crop(layer);
+                yield return "fl_cutter,fl_layer_apply,g_north_west";
+            }
+            yield return $"fl_layer_apply,{(layers.MultiplyDesign ? "e_multiply," : "")}g_north_west,x_{layer.X},y_{layer.Y}";
+        }
+
+        // Not c_pad, which first enlarges what has room on all four sides to the size asked for.
+        private static string Room(MockupPosition layer) => $"c_lpad,w_{layer.Width},h_{layer.Height},b_transparent";
+
+        private static string Crop(MockupPosition layer) => $"c_crop,g_north_west,x_{layer.X},y_{layer.Y},w_{layer.Width},h_{layer.Height}";
+
+        private bool IsOnPhoto(MockupPosition layer) =>
+            MockupCurve.IsWithin(layer, layers.BasePhotoWidthPx ?? 0, layers.BasePhotoHeightPx ?? 0);
+    }
+
+    private static MockupPosition? Intersection(MockupPosition first, MockupPosition second)
+    {
+        var (left, top) = (Math.Max(first.X, second.X), Math.Max(first.Y, second.Y));
+        var (right, bottom) = (Math.Min(first.X + first.Width, second.X + second.Width), Math.Min(first.Y + first.Height, second.Y + second.Height));
+        return right > left && bottom > top ? new MockupPosition(left, top, right - left, bottom - top) : null;
+    }
+
+    // As MockupGeometry.RotateCorners, of a rectangle that is not in whole pixels.
+    private static List<MockupPoint> CornersAround(double x, double y, double width, double height, double degrees)
+    {
+        var (sin, cos) = Math.SinCos(degrees * Math.PI / 180);
+        return new (double X, double Y)[] { (-1, -1), (1, -1), (1, 1), (-1, 1) }
+            .Select(corner => (X: corner.X * width / 2, Y: corner.Y * height / 2))
+            .Select(point => new MockupPoint(x + point.X * cos - point.Y * sin, y + point.X * sin + point.Y * cos))
+            .ToList();
+    }
+
+    // The curve a design in this area is bent around, when its map is there and the bent design stays on the photo: the
+    // map is cropped to the layer, and a crop reaching past the photo would not line up with it.
+    private static MockupCurve? CurveFor(MockupPosition area, MockupLayers? layers) =>
+        layers is { Curve: { } curve, DisplacementMapKey: not null, BasePhotoWidthPx: > 0 and var width, BasePhotoHeightPx: > 0 and var height }
+            && curve.Fits(area, width, height)
+                ? curve
+                : null;
+
     /// <summary>The pixel box around a design's four corners, at least one pixel wide and high.</summary>
     internal static MockupPosition CornerBounds(IReadOnlyList<MockupPoint> corners)
     {
@@ -205,6 +383,10 @@ public sealed class CloudinaryMockupCompositor(IOptions<CloudinaryOptions> optio
         return new MockupPosition(left, top, Math.Max(1, right - left), Math.Max(1, bottom - top));
     }
 
+    /// <summary>
+    /// The design's rectangle after fitting it inside the print area and centering it, or
+    /// <see langword="null"/> when its size is unknown.
+    /// </summary>
     internal static MockupPosition? FitDesign(MockupPosition area, MockupLayers? layers) =>
         FitDesign(area, layers?.DesignWidthPx, layers?.DesignHeightPx);
 

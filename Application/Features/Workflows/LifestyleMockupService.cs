@@ -3,6 +3,7 @@ using APCS.Application.Abstractions.AI;
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Features.Batches;
 using APCS.Application.Features.BatchMockups.Common;
 using APCS.Application.Features.Entitlements;
 using APCS.Application.Features.UsageStatistics;
@@ -61,6 +62,23 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         Change only the tops the people are wearing. Dress every person in the garment from the reference photo of the product laid flat, the same on each of them: the same garment type, cut, fit, sleeve shape, length and colour, now worn naturally on their body and sized to it. Each neckline sits naturally around the neck; do not copy any neck label, tag or the inside of the collar from that photo.
         """;
 
+    // A bag is added to the photo rather than worn: what the person wears is kept.
+    private const string BagPrompt = """
+        Add the bag from the reference photo of the product to the photo, carried by the person: the same shape, proportions, handles, material and colour. If the person already carries a bag, put this one in its place. It hangs naturally by its handles from their shoulder or hand, at a true-to-life size, with its printed front facing the camera. The whole printed front is inside the frame: no arm, hand, hair or clothing covers it.
+        """;
+
+    private const string GroupBagPrompt = """
+        Add the bag from the reference photo of the product to the photo, the same bag carried by each person: the same shape, proportions, handles, material and colour. A bag a person already carries is replaced by this one. Each bag hangs naturally by its handles from their shoulder or hand, at a true-to-life size, with its printed front facing the camera. Each printed front is whole and inside the frame: no arm, hand, hair, clothing or other person covers it.
+        """;
+
+    private const string KeepWithBagPrompt = """
+        The bag is photorealistic, with natural folds and soft shadows, and the print follows its folds. Keep the person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; change their pose only as far as holding the bag needs. No other text, logos, labels, watermarks, bags or people.
+        """;
+
+    private const string GroupKeepWithBagPrompt = """
+        Each bag is photorealistic, with natural folds and soft shadows, and the print follows its folds. Keep every person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; change each pose only as far as holding the bag needs. No other text, logos, labels, watermarks, bags or people.
+        """;
+
     private const string KeepPrompt = """
         The fabric is photorealistic, with natural folds and soft shadows that follow the body, and the print follows the folds. Keep the person's face, identity, hair, skin, body, pose, other clothing, background, lighting and framing exactly as they are. No other text, logos, labels, watermarks or people.
         """;
@@ -71,17 +89,25 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
 
     /// <summary>
     /// The edit instruction: the print comes from the design when the mock-up has one, otherwise from the mock-up; on
-    /// a photo of several people, everyone wears it.
+    /// a photo of several people, everyone wears it. A product that is carried (a bag) is put in the person's hand or on
+    /// their shoulder and leaves their clothes as they are.
     /// </summary>
-    public static string Prompt(bool withDesign, string? designText, bool group = false)
+    public static string Prompt(bool withDesign, string? designText, bool group = false, PersonUse use = PersonUse.Worn)
     {
+        var carried = use == PersonUse.Carried;
+        var item = $"{(group ? "each" : "the")} {(carried ? "bag" : "garment")}";
         var print = withDesign
-            ? $"Print the artwork from the other reference image (the artwork alone, on a transparent background) on {(group ? "each garment" : "the garment")}, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size as on the product photo."
+            ? $"Print the artwork from the other reference image (the artwork alone, on a transparent background) on {item}, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size as on the product photo."
             : "Keep the artwork printed on the product photo, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size.";
         var text = string.IsNullOrWhiteSpace(designText) ? "" : $" The printed lettering reads exactly \"{designText.Trim().Replace('"', '\'')}\".";
-        return group
-            ? $"{GroupGarmentPrompt.Trim()} {print}{text} {GroupKeepPrompt.Trim()}"
-            : $"{GarmentPrompt.Trim()} {print}{text} {KeepPrompt.Trim()}";
+        var (change, keep) = (carried, group) switch
+        {
+            (true, true) => (GroupBagPrompt, GroupKeepWithBagPrompt),
+            (true, false) => (BagPrompt, KeepWithBagPrompt),
+            (false, true) => (GroupGarmentPrompt, GroupKeepPrompt),
+            (false, false) => (GarmentPrompt, KeepPrompt)
+        };
+        return $"{change.Trim()} {print}{text} {keep.Trim()}";
     }
 
     public async Task<Result<MockupResponse>> GenerateAsync(Guid productId, Guid garmentMockupId, Stream person, long length, CancellationToken ct)
@@ -132,6 +158,9 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
     {
         if (user.UserId is not Guid userId || await products.GetByIdAsync(productId, ct) is not { DeletedAt: null } product || product.UserId != userId)
             return Result.Failure<(Guid, Product, MockupImage)>(Missing());
+        // Refused before anything is paid for: the prompt would put the design on the person's shirt instead.
+        if (!ProductTraits.GoesOnAPerson(product.ProductType))
+            return Result.Failure<(Guid, Product, MockupImage)>(Error.Validation($"{product.Name}: {ProductTraits.NotOnAPersonMessage(product.ProductType)}"));
         var planCheck = await entitlements.RequireFeatureAsync(userId, PlanFeatures.LifestyleMockup, ct);
         if (planCheck.IsFailure) return Result.Failure<(Guid, Product, MockupImage)>(planCheck.Error);
         var garment = await assets.GetByIdAsync(garmentMockupId, ct);
@@ -179,7 +208,8 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         var linked = images as IImageLinkProvider;
         List<ImageReference> sent = [new(inputs.Value.Person, MimeType(inputs.Value.Person)), new(inputs.Value.Garment, MimeType(inputs.Value.Garment))];
         if (inputs.Value.Design is { } artwork) sent.Add(new(artwork, "image/png"));
-        var prompt = Prompt(design is not null, design is null ? null : product.DesiredDesignText, group);
+        var prompt = Prompt(design is not null, design is null ? null : product.DesiredDesignText, group,
+            ProductTraits.PersonUseOf(product.ProductType));
         Task<ImageGenerationResult> Compose(string apiKey) => linked is not null
             ? linked.ComposeLinkAsync(apiKey, prompt, sent, ct)
             : images.ComposeAsync(apiKey, prompt, sent, ct);

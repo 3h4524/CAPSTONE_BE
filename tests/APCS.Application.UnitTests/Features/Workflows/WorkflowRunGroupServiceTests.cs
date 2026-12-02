@@ -1028,6 +1028,37 @@ public sealed class WorkflowRunGroupServiceTests
     }
 
     [TestMethod]
+    public async Task StartAsync_ModelPhotoChosenForAMug_MakesNoneAndSaysNothing()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var mine = data.AddOwnModel();
+        data.ModelPhotosSucceed();
+        data.Preview.ProductType = "mug";
+        var workflow = data.AddWorkflow();
+        RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["mug"] = mine.Id });
+
+        var started = (await data.Service.StartAsync(workflow.Id, new(4, "mug-photo"), TestContext.CancellationToken)).Value;
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        started.Targets.Should().ContainSingle().Which.ModelPhoto.Should().BeNull();
+        started.Notice.Should().BeNull();
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ScenesWithAPersonOfAToteBag_DressesTheSystemsTshirtModel()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var model = data.AddSystemModel();
+        data.ModelPhotosSucceed();
+        data.Preview.ProductType = "tote_bag";
+        var workflow = data.AddWorkflow(data.PersonConfig());
+
+        (await data.Service.StartAsync(workflow.Id, new(4, "tote-person"), TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(data.Preview.Id, data.PreviewMockups[0].Id, model.Id, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
     public async Task StartAsync_ModelPhotoChosenWithoutAVideo_IsMadeForTheMockupApproval()
     {
         var data = new RunGroupTestData(previewApproved: false, background: true);

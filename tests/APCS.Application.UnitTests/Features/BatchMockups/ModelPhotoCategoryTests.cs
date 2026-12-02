@@ -84,8 +84,8 @@ public sealed class ModelPhotoCategoryTests
     }
 
     [TestMethod]
-    public void DefaultModel_ToteBagWithOnlyApparelModels_HasNone() =>
-        PersonModelPhotos.DefaultModel([Model("tshirt", "A"), Model("hoodie", "B")], "tote_bag").Should().BeNull();
+    public void DefaultModel_PhoneCaseWithOnlyApparelModels_HasNone() =>
+        PersonModelPhotos.DefaultModel([Model("tshirt", "A"), Model("hoodie", "B")], "phone_case").Should().BeNull();
 
     private static MockupTemplate Model(string productType, string name) => new()
     {

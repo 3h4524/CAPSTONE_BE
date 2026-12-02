@@ -15,6 +15,55 @@ public interface IMockupMapService
     Task<PreparedBasePhoto> PrepareAsync(byte[] photo, bool preview = false, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Like <see cref="PrepareAsync"/>, for the photo of a round product: without the fabric's displacement map, as
+    /// <see cref="CurveMap"/> takes its place.
+    /// </summary>
+    Task<PreparedBasePhoto> PrepareRoundAsync(byte[] photo, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Prepares a photo that is likely to be saved soon. <see cref="PrepareAsync"/> (or <see cref="PrepareRoundAsync"/>) of the
+    /// same photo then takes what was made, or waits for what is still being made. Kept for an hour, in this process.
+    /// </summary>
+    /// <param name="photo">The photo's bytes.</param>
+    /// <param name="round">For <see cref="PrepareRoundAsync"/> rather than <see cref="PrepareAsync"/>.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    Task PrepareAheadAsync(byte[] photo, bool round, CancellationToken cancellationToken = default);
+
+    /// <summary>Keeps a photo just stored for an hour, so that <see cref="DownloadAsync"/> need not fetch it.</summary>
+    void KeepPhoto(string photoUrl, byte[] photo);
+
+    /// <summary>
+    /// The displacement map of a round product: how its curve shifts a print at each pixel of a photo of this size. R
+    /// holds the sideways shift and G the vertical one, 127.5 is none and 0 and 255 the curve's strengths. It takes the
+    /// place of the fabric's map, as a mug has no folds.
+    /// </summary>
+    byte[] CurveMap(MockupCurve curve, int width, int height);
+
+    /// <summary>
+    /// Measures how far a round product's outline is from its middle in its stored garment mask, makes the map of what is
+    /// printed between the photo's reference area and that outline, and stores it. <see langword="null"/> when the mask
+    /// does not show the outline of such a product.
+    /// </summary>
+    /// <param name="maskUrl">Delivery URL of the stored garment mask, as large as the photo.</param>
+    /// <param name="curve">The round product on the photo.</param>
+    /// <param name="rimMapKey">Storage key to store the map under.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    Task<MockupRim?> MakeRimAsync(string maskUrl, MockupCurve curve, string rimMapKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Makes the picture of a whole print out of copies of a design and stores it, unless it is stored already.
+    /// </summary>
+    /// <param name="designUrl">Delivery URL of the design.</param>
+    /// <param name="sheetUrl">Delivery URL the picture has once stored.</param>
+    /// <param name="sheetKey">Storage key to store it under.</param>
+    /// <param name="width">The print's width in pixels.</param>
+    /// <param name="height">The print's height.</param>
+    /// <param name="copiesOf">The copies, for a design of the given width and height.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    Task EnsureWrapSheetAsync(string designUrl, string sheetUrl, string sheetKey, int width, int height,
+        Func<int, int, IEnumerable<(double X, double Y, double Width, double Height, double Rotation)>> copiesOf, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Derives the helper images of a photo of a person wearing the garment. The garment is the part
     /// of the person in <paramref name="garmentSelection"/>, so nothing else of them is recolored.
     /// </summary>

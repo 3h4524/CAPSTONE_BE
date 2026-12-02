@@ -16,6 +16,9 @@ public static class PrintifyTemplateErrors
     public static Error JobNotFound() =>
         Error.NotFound("PrintifyTemplates.JobNotFound", "This measuring job is over or was never started. Start it again.");
 
+    public static Error JobStillRunning() =>
+        Error.Conflict("PrintifyTemplates.JobStillRunning", "This measuring job is still at work. Wait until it has finished.");
+
     public static Error JobNotDone() =>
         Error.Conflict("PrintifyTemplates.JobNotDone", "The measuring job has not finished yet.");
 
@@ -41,7 +44,16 @@ public static class PrintifyTemplateErrors
         Error.Validation($"{color} is not a color this provider makes.");
 
     public static Error NoWhite() =>
-        Error.Validation("This provider makes no White, which colors are measured against. Choose another provider.");
+        Error.Validation("This provider makes no White. Choose the light color to photograph instead, or another provider.");
+
+    public static Error BaseColorNotMeasured(string color) =>
+        Error.Conflict("PrintifyTemplates.BaseColorNotMeasured", $"{color} was not measured, so the color of the template's photos is unknown. Start the measuring again.");
+
+    public static Error CurvedFrontOnly() =>
+        Error.Validation("A round product is measured on its front only: its print goes all the way around it.");
+
+    public static Error PlaceRequired() =>
+        Error.Validation("Choose a photo of at least one place: left, center or right.");
 
     public static Error CameraNotMeasured(string view) =>
         Error.Validation($"Choose one of the measured photos for the {view}.");

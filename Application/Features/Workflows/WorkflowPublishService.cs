@@ -218,6 +218,7 @@ public sealed class WorkflowPublishService(
         var config = WorkflowJson.Read<PrintifyPublishConfig>(input);
         var fromMockup = false;
         string? madeAs = null;
+        Guid? shownBy = null;
         IReadOnlyList<string> matchWarnings = [];
         if (source is { HasProducts: true })
         {
@@ -239,6 +240,7 @@ public sealed class WorkflowPublishService(
                 config = config.WithSetup(matched.Setup);
                 fromMockup = true;
                 madeAs = matched.Summary;
+                shownBy = matched.MockupId;
                 matchWarnings = matched.Warnings;
             }
             else if (config.BlueprintId is not > 0)
@@ -262,7 +264,7 @@ public sealed class WorkflowPublishService(
         var catalog = await printify.GetCatalogAsync(config.BlueprintId!.Value, config.PrintProviderId!.Value, cancellationToken);
         if (catalog.IsFailure)
             return Outcome.Fail(catalog.Error.Message);
-        var colors = config.Colors!.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var colors = (config.Colors ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var sizes = config.Sizes!.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var variantIds = catalog.Value.Variants
             .Where(variant => (variant.Color is null || colors.Contains(variant.Color)) && (variant.Size is null || sizes.Contains(variant.Size)))
@@ -275,12 +277,12 @@ public sealed class WorkflowPublishService(
 
         // Set on Apply mock-up, the print follows the mock-ups: where and how large the design sits on the garment's front,
         // and on each other side (back, sleeves) the approved mock-ups show it on.
-        var placementMockup = fromMockup ? draft.Value.Mockups.FirstOrDefault() : null;
+        var placementMockup = fromMockup ? shownBy ?? draft.Value.Mockups.Select(mockup => (Guid?)mockup.Id).FirstOrDefault() : null;
         var created = await printify.CreateProductAsync(productId, new CreatePrintifyProductRequestDto(
             design.Id, config.BlueprintId.Value, config.BlueprintTitle, config.PrintProviderId.Value, config.PrintProviderTitle,
             variantIds, draft.Value.Title, string.IsNullOrWhiteSpace(draft.Value.Description) ? draft.Value.ProductName : draft.Value.Description,
             draft.Value.Tags, PrintifyService.DefaultPrice, Position: config.Position,
-            PlacementMockupId: placementMockup?.Id, PrintMockupSides: fromMockup, KeepExistingText: noListing), cancellationToken);
+            PlacementMockupId: placementMockup, PrintMockupSides: fromMockup, KeepExistingText: noListing), cancellationToken);
         if (created.IsFailure)
             return Outcome.Fail(created.Error.Message);
         var product = created.Value;

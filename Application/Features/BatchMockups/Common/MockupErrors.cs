@@ -35,6 +35,12 @@ public static class MockupErrors
     public static Error InvalidPrintArea() =>
         Error.Validation("The print area must fit inside the uploaded image.");
 
+    public static Error CurveNotOnPhoto() =>
+        Error.Validation("A round product needs some room around its print area: keep it away from the photo's edges, and its curve gentle.");
+
+    public static Error CurveNotPrepared() =>
+        Error.Failure("Mockups.CurveNotPrepared", "The photo could not be prepared for a round product. Try again.");
+
     public static Error DesignImageNotFound() =>
         Error.NotFound("BatchMockups.DesignImageNotFound", "The generated design image was not found.");
 

@@ -27,15 +27,219 @@ public sealed class MockupMapService(
     public bool IsAvailable => generator.IsAvailable;
 
     public Task<PreparedBasePhoto> PrepareAsync(byte[] photo, bool preview = false, CancellationToken cancellationToken = default) =>
-        Task.Run(() =>
+        preview ? Task.Run(() => Prepare(photo, preview: true, fabric: false), cancellationToken) : PrepareFullAsync(photo, round: false, cancellationToken);
+
+    public Task<PreparedBasePhoto> PrepareRoundAsync(byte[] photo, CancellationToken cancellationToken = default) =>
+        PrepareFullAsync(photo, round: true, cancellationToken);
+
+    // How long what was made ahead is kept: as long as a Printify template job is.
+    private static readonly TimeSpan AheadLifetime = TimeSpan.FromHours(1);
+
+    public async Task PrepareAheadAsync(byte[] photo, bool round, CancellationToken cancellationToken = default)
+    {
+        var key = AheadKey(photo, round);
+        // Not cancelled with its caller: another one may be waiting for it.
+        var ahead = cache.GetOrCreate(key, entry =>
         {
-            var garment = generator.GenerateGarmentMask(photo, preview ? PreviewMaxSide : null);
-            var displacement = preview ? null : generator.GenerateDisplacementMap(photo);
-            return new PreparedBasePhoto(
-                garment.MaskPng, displacement,
-                new GarmentMaskStats(garment.GarmentCoverage, garment.GarmentLuminance), garment.WidthPx, garment.HeightPx,
-                preview ? null : generator.GenerateCutMask(garment.MaskPng));
+            entry.AbsoluteExpirationRelativeToNow = AheadLifetime;
+            return new Lazy<Task<PreparedBasePhoto>>(() => Task.Run(() => Prepare(photo, preview: false, fabric: !round), CancellationToken.None));
+        })!;
+        try
+        {
+            await ahead.Value.WaitAsync(cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            cache.Remove(key);
+            throw;
+        }
+    }
+
+    private async Task<PreparedBasePhoto> PrepareFullAsync(byte[] photo, bool round, CancellationToken cancellationToken)
+    {
+        if (cache.TryGetValue(AheadKey(photo, round), out Lazy<Task<PreparedBasePhoto>>? ahead) && ahead is not null)
+        {
+            try
+            {
+                return await ahead.Value.WaitAsync(cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                cache.Remove(AheadKey(photo, round));
+            }
+        }
+        return await Task.Run(() => Prepare(photo, preview: false, fabric: !round), cancellationToken);
+    }
+
+    private static string AheadKey(byte[] photo, bool round) =>
+        $"prepared-photo:{(round ? "round" : "flat")}:{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(photo))}";
+
+    private static string KeptPhotoKey(string photoUrl) => $"kept-photo:{photoUrl}";
+
+    public void KeepPhoto(string photoUrl, byte[] photo) => cache.Set(KeptPhotoKey(photoUrl), photo, AheadLifetime);
+
+    private PreparedBasePhoto Prepare(byte[] photo, bool preview, bool fabric)
+    {
+        var garment = generator.GenerateGarmentMask(photo, preview ? PreviewMaxSide : null);
+        var displacement = fabric ? generator.GenerateDisplacementMap(photo) : null;
+        return new PreparedBasePhoto(
+            garment.MaskPng, displacement,
+            new GarmentMaskStats(garment.GarmentCoverage, garment.GarmentLuminance), garment.WidthPx, garment.HeightPx,
+            preview ? null : generator.GenerateCutMask(garment.MaskPng));
+    }
+
+    public byte[] CurveMap(MockupCurve curve, int width, int height)
+    {
+        using var map = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgb24>(width, height);
+        var (strengthX, strengthY) = (curve.StrengthX, curve.StrengthY);
+        // Pixel centers. The sideways shift and the shape of a line's bow are the same all the way down the photo.
+        var sideways = new byte[width];
+        var bows = new double[width];
+        for (var x = 0; x < width; x++)
+            (sideways[x], bows[x]) = (Level(curve.ShiftX(x + 0.5) / strengthX), curve.BowAt(x + 0.5));
+        map.ProcessPixelRows(accessor =>
+        {
+            for (var y = 0; y < accessor.Height; y++)
+            {
+                var row = accessor.GetRowSpan(y);
+                var bow = curve.LineBowAt(y + 0.5);
+                // What the bend moves down is looked up from higher up.
+                for (var x = 0; x < row.Length; x++)
+                    row[x] = new SixLabors.ImageSharp.PixelFormats.Rgb24(sideways[x], Level(-(bow * bows[x]) / strengthY), 128);
+            }
+        });
+        using var stream = new MemoryStream();
+        map.Save(stream, new SixLabors.ImageSharp.Formats.Png.PngEncoder());
+        return stream.ToArray();
+    }
+
+    public async Task<MockupRim?> MakeRimAsync(string maskUrl, MockupCurve curve, string rimMapKey, CancellationToken cancellationToken = default)
+    {
+        var png = await clients.CreateClient(HttpClientName).GetByteArrayAsync(maskUrl, cancellationToken);
+        var (rim, map) = await Task.Run(() =>
+        {
+            using var mask = ImageMaskOps.LoadPhoto(png);
+            var alpha = ImageMaskOps.Pixels(mask).Select(pixel => pixel.A).ToArray();
+            var measured = MeasureRim(alpha, mask.Width, mask.Height, curve);
+            return (measured, measured is null ? [] : RimMap(measured, mask.Width, mask.Height));
         }, cancellationToken);
+        if (rim is not null)
+            await UploadAsync(map, rimMapKey, cancellationToken);
+        return rim;
+    }
+
+    /// <summary>
+    /// The rim of a round product, from where its mask ends on either side. The nearer side counts: the other one may
+    /// have the handle.
+    /// </summary>
+    internal static MockupRim? MeasureRim(byte[] alpha, int width, int height, MockupCurve curve)
+    {
+        const int rows = 25;
+        var center = (int)Math.Round(curve.X + curve.Width / 2.0);
+        if (center <= 0 || center >= width || curve.Y < 0 || curve.Y + curve.Height > height)
+            return null;
+        // Measured away from the area's two ends, where a mug may be rounded, and carried on to them in a straight line.
+        var measured = Enumerable.Range(0, rows)
+            .Select(row => 0.05 + 0.9 * row / (rows - 1))
+            .Select(down => (Down: down, Reach: (double)Math.Min(Reach(down, -1), Reach(down, 1))))
+            .ToList();
+        var (meanDown, meanReach) = (measured.Average(item => item.Down), measured.Average(item => item.Reach));
+        var slope = measured.Sum(item => (item.Down - meanDown) * (item.Reach - meanReach))
+            / measured.Sum(item => (item.Down - meanDown) * (item.Down - meanDown));
+        var rim = new MockupRim(curve, Math.Round(meanReach - slope * meanDown, 1), Math.Round(meanReach + slope * (1 - meanDown), 1));
+        return rim.IsValid ? rim : null;
+
+        int Reach(double down, int step)
+        {
+            var row = (curve.Y + (int)(curve.Height * down)) * width;
+            var x = center;
+            while (x > 0 && x < width - 1 && alpha[row + x] >= 128)
+                x += step;
+            return Math.Abs(x - center);
+        }
+    }
+
+    internal static byte[] RimMap(MockupRim rim, int width, int height)
+    {
+        using var map = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgb24>(width, height);
+        map.ProcessPixelRows(accessor =>
+        {
+            for (var y = 0; y < accessor.Height; y++)
+            {
+                var row = accessor.GetRowSpan(y);
+                for (var x = 0; x < row.Length; x++)
+                {
+                    var (right, down) = rim.ReadAt(x + 0.5, y + 0.5);
+                    row[x] = new SixLabors.ImageSharp.PixelFormats.Rgb24(Level(right), Level(down), 128);
+                }
+            }
+        });
+        using var stream = new MemoryStream();
+        map.Save(stream, new SixLabors.ImageSharp.Formats.Png.PngEncoder());
+        return stream.ToArray();
+    }
+
+    // A sheet's URL names all it is made of, so one that is there is never made again.
+    public async Task EnsureWrapSheetAsync(string designUrl, string sheetUrl, string sheetKey, int width, int height,
+        Func<int, int, IEnumerable<(double X, double Y, double Width, double Height, double Rotation)>> copiesOf, CancellationToken cancellationToken = default)
+    {
+        var known = $"wrap-sheet:{sheetKey}";
+        if (cache.TryGetValue(known, out bool _))
+            return;
+
+        var client = clients.CreateClient(HttpClientName);
+        using (var request = new HttpRequestMessage(HttpMethod.Head, sheetUrl))
+        using (var response = await client.SendAsync(request, cancellationToken))
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                var design = await client.GetByteArrayAsync(designUrl, cancellationToken);
+                var png = await Task.Run(() => DrawSheet(design, width, height, copiesOf), cancellationToken);
+                await UploadAsync(png, sheetKey, cancellationToken);
+            }
+        }
+        cache.Set(known, true, TimeSpan.FromHours(12));
+    }
+
+    internal static byte[] DrawSheet(byte[] designPng, int width, int height,
+        Func<int, int, IEnumerable<(double X, double Y, double Width, double Height, double Rotation)>> copiesOf)
+    {
+        using var design = ImageMaskOps.LoadPhoto(designPng);
+        using var sheet = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(width, height);
+        // The copies of a pattern are all alike: each size and turn is drawn once.
+        var drawn = new Dictionary<(int, int, double), SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgba32>>();
+        try
+        {
+            foreach (var copy in copiesOf(design.Width, design.Height))
+            {
+                var (copyWidth, copyHeight) = (Math.Max(1, (int)Math.Round(copy.Width)), Math.Max(1, (int)Math.Round(copy.Height)));
+                var key = (copyWidth, copyHeight, copy.Rotation);
+                if (!drawn.TryGetValue(key, out var picture))
+                {
+                    drawn[key] = picture = design.Clone(context =>
+                    {
+                        context.Resize(copyWidth, copyHeight, KnownResamplers.Lanczos3);
+                        if (copy.Rotation != 0)
+                            context.Rotate((float)copy.Rotation);
+                    });
+                }
+                var at = new SixLabors.ImageSharp.Point((int)Math.Round(copy.X - picture.Width / 2.0), (int)Math.Round(copy.Y - picture.Height / 2.0));
+                // A copy that only its corners' room brought here has nothing on the print.
+                if (at.X < width && at.Y < height && at.X + picture.Width > 0 && at.Y + picture.Height > 0)
+                    sheet.Mutate(context => context.DrawImage(picture, at, 1f));
+            }
+        }
+        finally
+        {
+            foreach (var picture in drawn.Values)
+                picture.Dispose();
+        }
+        using var stream = new MemoryStream();
+        sheet.Save(stream, new SixLabors.ImageSharp.Formats.Png.PngEncoder { CompressionLevel = SixLabors.ImageSharp.Formats.Png.PngCompressionLevel.BestCompression });
+        return stream.ToArray();
+    }
+
+    private static byte Level(double share) => (byte)Math.Clamp(Math.Round(127.5 + 127.5 * share), 0, 255);
 
     // A model photo keeps the photo's own background (the person stands in it), so it has no cut mask.
     public Task<PreparedBasePhoto?> PrepareModelPhotoAsync(byte[] photo, byte[]? garmentSelection, GarmentSearch? search = null,
@@ -148,7 +352,9 @@ public sealed class MockupMapService(
     }
 
     public Task<byte[]> DownloadAsync(string baseImageUrl, CancellationToken cancellationToken = default) =>
-        clients.CreateClient(HttpClientName).GetByteArrayAsync(AsJpeg(baseImageUrl), cancellationToken);
+        cache.TryGetValue(KeptPhotoKey(baseImageUrl), out byte[]? kept) && kept is not null
+            ? Task.FromResult(kept)
+            : clients.CreateClient(HttpClientName).GetByteArrayAsync(AsJpeg(baseImageUrl), cancellationToken);
 
     // Quality high enough that the garment's edge and folds come out as in the original.
     internal const int PhotoJpegQuality = 92;

@@ -77,7 +77,7 @@ public sealed class ReviewMockupsTool(
                 return Result.Failure<AssistantPendingActionDraft>(assets.Error);
             var keys = productGroup.Select(scope => scope.ArtworkGroupKey).ToHashSet();
             items.AddRange(assets.Value
-                .Where(asset => asset.ApprovalStatus == Pending && (keys.Contains(null) || keys.Contains(asset.ArtworkGroupKey)))
+                .Where(asset => asset.ApprovalStatus == Pending && !asset.Outdated && (keys.Contains(null) || keys.Contains(asset.ArtworkGroupKey)))
                 .Select(asset => new ReviewMockupItem(asset.Id, asset.Revision)));
         }
 

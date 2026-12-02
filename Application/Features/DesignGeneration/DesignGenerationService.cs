@@ -56,19 +56,19 @@ public sealed class DesignGenerationService(
     ISystemApiKeyPool? systemKeys = null,
     IDesignJobNotifier? notifier = null) : IDesignGenerationService
 {
-    // Products whose designs are printed as a standalone graphic on the item, not edge to edge.
-    private static readonly HashSet<string> GraphicPrintTypes = new(StringComparer.OrdinalIgnoreCase) { "tshirt", "hoodie", "tote_bag" };
+    // Products whose designs are printed as a standalone graphic on the item, not edge to edge. A mug's is on one side of it.
+    private static readonly HashSet<string> GraphicPrintTypes = new(StringComparer.OrdinalIgnoreCase) { "tshirt", "hoodie", "tote_bag", "mug" };
 
     // Sent with the prompt (not stored in it) so the result has a plain backdrop that can be removed.
     private const string GraphicPrintInstruction =
         "Output only the print-ready artwork, centered, on a plain solid white background. "
-        + "No t-shirt, mockup, fabric, paper or photo backdrop, and no drop shadow around the artwork.";
+        + "No t-shirt, mug, mockup, fabric, paper or photo backdrop, and no drop shadow around the artwork.";
 
     // The same, for a provider that leaves the background transparent itself: no backdrop is asked for.
     private const string TransparentGraphicPrintInstruction =
-        "Output only the print-ready artwork, centered. No t-shirt, mockup, fabric, paper or photo backdrop.";
+        "Output only the print-ready artwork, centered. No t-shirt, mug, mockup, fabric, paper or photo backdrop.";
 
-    // Printed edge to edge (a mug, a poster, a phone case) from no template: nothing else says the image is the print
+    // Printed edge to edge (a poster, a phone case) from no template: nothing else says the image is the print
     // itself, and without this line Ideogram made photos of a vase on a table (test of 31/10/2026). A template, or the
     // Seller's own prompt, says what the image is.
     private const string FullBleedArtworkInstruction =

@@ -40,7 +40,8 @@ public sealed class EtsyPublishingService(
     TimeProvider timeProvider,
     IValidator<PublishEtsyDraftRequestDto> validator,
     ILogger<EtsyPublishingService> logger,
-    IListingPace? pace = null) : IEtsyPublishingService
+    IListingPace? pace = null,
+    BatchMockups.Common.ICurrentMockups? current = null) : IEtsyPublishingService
 {
     private const string TaxonomyCacheKey = "etsy:seller-taxonomy:v1";
     private static readonly TimeSpan TaxonomyLifetime = TimeSpan.FromDays(1);
@@ -353,14 +354,17 @@ public sealed class EtsyPublishingService(
             .SingleOrDefaultAsync(cancellationToken);
 
     /// <summary>Mock-ups approved at their current revision, as the workflow counts them.</summary>
-    private async Task<IReadOnlyList<MockupImage>> ApprovedMockupsAsync(Guid productId, CancellationToken cancellationToken) =>
-        await mockups.Query()
+    private async Task<IReadOnlyList<MockupImage>> ApprovedMockupsAsync(Guid productId, CancellationToken cancellationToken)
+    {
+        var approved = await mockups.Query()
             .Include(mockup => mockup.MockupTemplate)
             .Where(mockup => mockup.ProductId == productId && mockup.DeletedAt == null && mockup.ApprovalStatus == "approved"
                 && mockup.ApprovedRevision == mockup.MetadataRevision)
             .OrderBy(mockup => mockup.CreatedAt)
-            .Take(Validators.PublishEtsyDraftValidator.MaxImages)
             .ToListAsync(cancellationToken);
+        return (await BatchMockups.Common.CurrentMockupsExtensions.SellableAsync(current, approved, cancellationToken))
+            .Take(Validators.PublishEtsyDraftValidator.MaxImages).ToArray();
+    }
 
     /// <summary>The newest approved, stored promo video of the product.</summary>
     private Task<PromoVideo?> ApprovedVideoAsync(Guid productId, CancellationToken cancellationToken) =>

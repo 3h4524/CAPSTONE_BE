@@ -5,6 +5,7 @@ using APCS.Application.Abstractions.BackgroundJobs;
 using APCS.Application.Abstractions.Moderation;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Features.Batches;
 using APCS.Application.Features.BatchMockups;
 using APCS.Application.Features.BatchMockups.Common;
 using APCS.Application.Features.Entitlements;
@@ -111,7 +112,8 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     ILifestyleMockupService? lifestyle = null, IRepository<MockupTemplate>? mockupTemplates = null,
     IRunGroupStartQueue? startQueue = null, IRepository<PromoVideo>? videos = null,
     IContentModerationService? moderation = null, IGeneratedMockupSourceService? generatedMockups = null,
-    IOwnerScopes? ownerScopes = null, ILogger<WorkflowRunGroupService>? logger = null) : IWorkflowRunGroupService
+    IOwnerScopes? ownerScopes = null, ILogger<WorkflowRunGroupService>? logger = null,
+    ICurrentMockups? currentMockups = null) : IWorkflowRunGroupService
 {
     /// <summary>Videos one group makes at most.</summary>
     public const int MaximumTargets = 10;
@@ -634,7 +636,8 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     {
         var scope = (await ScopeAsync(group, ct)).Where(id => onlyProduct is null || id == onlyProduct).ToArray();
         var stored = await assets.FindAsync(x => scope.Contains(x.ProductId) && x.DeletedAt == null && x.ContentHash != null, ct);
-        if (MockupAutoApproval.Approve(stored, group.UserId, time.GetUtcNow().UtcDateTime) > 0) await uow.SaveChangesAsync(ct);
+        var replaced = await currentMockups.ReplacedAsync(stored.ToArray(), ct);
+        if (MockupAutoApproval.Approve(stored, group.UserId, time.GetUtcNow().UtcDateTime, replaced) > 0) await uow.SaveChangesAsync(ct);
     }
 
     /// <summary>
@@ -683,17 +686,23 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         var overrides = RunTargetConfigResolver.ReadOverrides(group.TargetOverrides);
         bool ShowsPerson(Target target) =>
             shared is not null && PersonModelPhotos.Needs(ConfigFor(shared, overrides.GetValueOrDefault(target.Key), target.Product.Id));
-        var needing = (await TargetsAsync(group, includeUnstored, ct))
+        var targets = (await TargetsAsync(group, includeUnstored, ct))
             .Where(target => onlyProduct is null || target.Product.Id == onlyProduct)
-            .Where(target => (chosen.For(target.Product.ProductType) is not null || ShowsPerson(target)) && !PersonModelPhotos.Has(target.Mockups))
             .ToArray();
-        if (needing.Length == 0) return ModelPhotoPlan.None;
+        // A scene with a person cannot be filmed for a product nobody wears or carries: said, as nothing else would.
+        var problems = targets
+            .Where(target => !ProductTraits.GoesOnAPerson(target.Product.ProductType) && ShowsPerson(target) && !PersonModelPhotos.Has(target.Mockups))
+            .Select(target => $"{Label(target)}: {ProductTraits.NotOnAPersonMessage(target.Product.ProductType)}")
+            .ToList();
+        var needing = targets
+            .Where(target => PersonModelPhotos.Wanted(target.Product.ProductType, chosen, ShowsPerson(target)) && !PersonModelPhotos.Has(target.Mockups))
+            .ToArray();
+        if (needing.Length == 0) return problems.Count == 0 ? ModelPhotoPlan.None : new([], problems);
 
         // The shared library and the seller's own: a photo chosen on Apply mock-up may be either.
         var models = await mockupTemplates.FindAsync(x => (x.UserId == null || x.UserId == group.UserId) && x.Kind == MockupRules.ModelKind
             && x.IsActive == true, ct);
         var photos = new List<PlannedModelPhoto>();
-        var problems = new List<string>();
         foreach (var target in needing)
         {
             var model = chosen.For(target.Product.ProductType) is Guid chosenId ? models.FirstOrDefault(x => x.Id == chosenId) : null;
@@ -1302,9 +1311,9 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         var scope = (await ScopeAsync(group, ct)).ToArray();
         if (scope.Length == 0) return [];
         var owned = (await products.FindAsync(x => scope.Contains(x.Id) && x.UserId == group.UserId && x.DeletedAt == null, ct)).ToDictionary(x => x.Id);
-        // A composite made again after its template changed is listed instead of the one it replaces.
-        var stored = MockupSources.Current(await assets.FindAsync(x => scope.Contains(x.ProductId) && x.DeletedAt == null
-            && (x.ContentHash != null || (includeUnstored && x.SourceType == MockupSources.Generated && x.MockupImageUrl != null)), ct));
+        // A composite made again after its template changed, or on another template, is listed instead of the one it replaces.
+        var stored = await currentMockups.CurrentAsync((await assets.FindAsync(x => scope.Contains(x.ProductId) && x.DeletedAt == null
+            && (x.ContentHash != null || (includeUnstored && x.SourceType == MockupSources.Generated && x.MockupImageUrl != null)), ct)).ToArray(), ct);
         var groupedAssets = stored.Where(x => owned.ContainsKey(x.ProductId))
             .GroupBy(x => (x.ProductId, Key: x.ArtworkGroupKey ?? x.ProductId.ToString())).ToArray();
         var designIds = groupedAssets.Select(x => Guid.TryParse(x.Key.Key, out var id) ? id : Guid.Empty).Where(id => id != Guid.Empty).Distinct().ToArray();
@@ -1378,8 +1387,8 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
             var printifyStep = childSteps.FirstOrDefault(x => x.NodeType == WorkflowCapabilityRegistry.PrintifyStep);
             // Only a design given a model photo on Apply mock-up, or whose scenes show a person, has one to wait for; the
             // others never show a placeholder.
-            var modelPhoto = waiting && (chosenPhotos.For(target.Product.ProductType) is not null
-                    || (config is not null && PersonModelPhotos.Needs(ConfigFor(config, picked, target.Product.Id))))
+            var modelPhoto = waiting && PersonModelPhotos.Wanted(target.Product.ProductType, chosenPhotos,
+                    config is not null && PersonModelPhotos.Needs(ConfigFor(config, picked, target.Product.Id)))
                 ? PersonModelPhotos.Has(target.Mockups) ? ModelPhotoStates.Ready : preparing ? ModelPhotoStates.Pending : ModelPhotoStates.Missing
                 : null;
             rows.Add(new(target.Key, target.Product.Id, target.Product.Name, target.Product.ProductType, target.ArtworkGroupKey,

@@ -10,6 +10,12 @@ public sealed class PrintPlacementTests
     private static readonly MockupPosition Frame = new(100, 100, 400, 500);
 
     [TestMethod]
+    public void Within_PlacesADesignOnOneSideOfAPrintThatWrapsAround() =>
+        // Half the width of the left third of the print area, in its middle.
+        new PrintPlacement(0.5, 0.5, 0.5).Within(new APCS.Application.Abstractions.Storage.MockupPrintBox(0, 0, 0.3, 1))
+            .Should().Be(new PrintPlacement(0.15, 0.5, 0.15));
+
+    [TestMethod]
     public void FromMockup_ATurnedBox_KeepsItsPlaceAndSizeAndSendsTheAngleInWholeDegrees()
     {
         var placement = PrintPlacement.FromMockup(Frame, new MockupPosition(200, 125, 200, 250), 1000, 1000, 4500, 5100, rotation: 14.6);

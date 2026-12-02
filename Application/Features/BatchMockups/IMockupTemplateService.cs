@@ -103,6 +103,12 @@ public interface IMockupTemplateService
     /// </summary>
     Task<Result<GenerateAllMockupsResultDto>> SaveOverridesAsync(Guid batchJobId, SaveMockupOverridesRequestDto request, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Arranges one design of a job on the print of a round product, apart from the job's arrangement, and returns the
+    /// job's mock-ups made again. The arrangement is kept with the job.
+    /// </summary>
+    Task<Result<GenerateAllMockupsResultDto>> SaveDesignWrapAsync(Guid batchJobId, SaveDesignWrapRequestDto request, CancellationToken cancellationToken = default);
+
     /// <summary>Puts one of the job's mock-ups back on the job's shared settings and returns the job's mock-ups made again.</summary>
     Task<Result<GenerateAllMockupsResultDto>> ResetOverrideAsync(Guid batchJobId, string slotKey, Guid? replacedMockupImageId, CancellationToken cancellationToken = default);
 }

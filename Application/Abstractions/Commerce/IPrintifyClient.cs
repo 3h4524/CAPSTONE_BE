@@ -4,7 +4,9 @@ namespace APCS.Application.Abstractions.Commerce;
 public sealed record PrintifyShop(long Id, string Title, string SalesChannel);
 
 /// <summary>A product type of the Printify catalog, such as a Gildan 64000 T-shirt.</summary>
-public sealed record PrintifyBlueprint(long Id, string Title, string Brand, string Model, string? ImageUrl);
+/// <param name="ImageUrl">Its first picture.</param>
+/// <param name="ImageUrls">Its first pictures, to look closer at it before choosing it.</param>
+public sealed record PrintifyBlueprint(long Id, string Title, string Brand, string Model, string? ImageUrl, IReadOnlyList<string>? ImageUrls = null);
 
 /// <summary>A print provider (a print shop) with where it ships from.</summary>
 public sealed record PrintifyProvider(long Id, string Title, string? Country, string? Region);
@@ -60,7 +62,9 @@ public sealed record PrintifyProbeProduct(
     long PrintProviderId,
     IReadOnlyList<long> VariantIds,
     string ImageId,
-    IReadOnlyList<string> Positions);
+    IReadOnlyList<string> Positions,
+    double X = 0.5,
+    double Scale = 1);
 
 /// <summary>
 /// A mock-up photo of a product: <c>Src</c> is its URL, <c>VariantIds</c> the product variants it shows and
