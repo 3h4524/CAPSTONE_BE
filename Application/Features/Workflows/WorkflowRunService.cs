@@ -182,10 +182,15 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
         }
         if (onlyPrintify)
         {
-            // The video part may still be working or waiting for review: only a run that failed because of Printify
-            // goes back to running.
-            if (run.Status == "failed") { run.Status = "running"; run.ErrorMessage = null; }
-            await runtime.AdvanceAsync(run, ct, listingStream);
+            // Only a run that failed because of Printify goes back to running: its video part had finished, and the run
+            // ends with Printify. Otherwise the video part is still working or waits for the seller (a review, a scene to
+            // fix), and is left as it is: advancing it here would plan and queue the video without the seller's go-ahead.
+            if (run.Status == "failed")
+            {
+                run.Status = "running"; run.ErrorMessage = null;
+                await runtime.AdvanceAsync(run, ct, listingStream);
+            }
+            else runtime.RestartPrintify(checkpoints);
         }
         else if (request.Action == "cancel")
         {

@@ -1348,6 +1348,32 @@ public sealed class WorkflowRunGroupServiceTests
     }
 
     [TestMethod]
+    [DataRow("waiting_for_review")]
+    [DataRow("waiting_for_input")]
+    public async Task PlannerWriteListingAsync_RunWaitsForTheSeller_StartsPrintifyWithoutAdvancingTheVideo(string waiting)
+    {
+        var data = new RunGroupTestData();
+        data.Base.ListingSucceeds();
+        var group = await data.StartAsync();
+        await data.Service.ConfirmAsync(group.Id, new(1), default);
+        var run = data.Base.RunRows.Single();
+        data.Base.AddListingStep(run);
+        var printify = AddPrintifyStep(data, run);
+        var claim = (await data.GroupPlanner.ClaimNextAsync(_ => { }, default))!;
+        // The video went on to wait for the seller before the listing was written: with the final render deferred (the
+        // default), Standard scenes end Generate Video at once.
+        run.Status = waiting;
+        var review = Step(data, run, "review-video");
+        var reviewStatus = review.Status;
+
+        await data.GroupPlanner.WriteListingAsync(claim, _ => { }, default);
+
+        printify.Status.Should().Be("running", "Push to Printify waited only for the listing, not for the video");
+        run.Status.Should().Be(waiting);
+        review.Status.Should().Be(reviewStatus);
+    }
+
+    [TestMethod]
     public async Task PlannerAdvanceNextAsync_AiScenesAndAListing_DoesEveryPartInOneGo()
     {
         var (data, run) = await QueuedAiRunAsync();

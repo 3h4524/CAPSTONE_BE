@@ -13,7 +13,7 @@ public sealed class WorkflowGraphValidator(WorkflowCapabilityRegistry registry, 
     public Error? Validate(WorkflowDefinition definition, bool requireProduct = true)
     {
         if (definition.Version != 2 || definition.Edges.Count != definition.Nodes.Count - 1)
-            return Error.Validation("A video run needs Product Input → Apply Mockup → Mockup Approval → Generate Video → Review Video → Export ZIP in one line. The design steps may come before Apply Mockup.");
+            return Error.Validation("Connect the steps in one line: Product Input → Apply Mockup → Mockup Approval, then Generate Video → Review Video (Export ZIP optional) for a video, or the publish steps. The design steps may come before Apply Mockup; Listing Content and Push to Printify branch off the line.");
         if (definition.Nodes.Select(x => x.Id).Distinct().Count() != definition.Nodes.Count || definition.Nodes.Any(x => string.IsNullOrWhiteSpace(x.Id) || x.Id.Length > 100))
             return Error.Validation("Node IDs must be unique and non-empty.");
         var enabled = registry.Get().Nodes.Where(x => x.Enabled).Select(x => x.Type).ToHashSet();
@@ -87,7 +87,7 @@ public sealed class WorkflowGraphValidator(WorkflowCapabilityRegistry registry, 
             if (hasVideo)
             {
                 var config = WorkflowJson.Config<GenerateVideoConfig>(definition.Nodes.Single(x => x.Type == "generate-video"));
-                if (!registry.IsModeEnabled(config.Mode)) return new("UnsupportedVideoMode", "Only Standard Showcase is enabled.", ErrorType.Validation);
+                if (!registry.IsModeEnabled(config.Mode)) return new("UnsupportedVideoMode", "This video mode is unavailable.", ErrorType.Validation);
                 // A batch run chooses each design's images itself, so its scenes may leave them open.
                 var validation = requireProduct ? videoValidator.Validate(config) : videoValidator.ValidateForBatch(config);
                 if (!validation.IsValid) return Error.Validation(string.Join(" ", validation.Errors.Select(x => x.ErrorMessage)));
@@ -130,7 +130,7 @@ public sealed class WorkflowGraphValidator(WorkflowCapabilityRegistry registry, 
         {
             if (own is null || own.ProductConfigs is { Count: > 0 } || !SupportsBatchVideos(own))
                 return Error.Validation("A product's own video settings have to be a scene list, without the Product on Model pack.");
-            if (!registry.IsModeEnabled(own.Mode)) return new("UnsupportedVideoMode", "Only Standard Showcase is enabled.", ErrorType.Validation);
+            if (!registry.IsModeEnabled(own.Mode)) return new("UnsupportedVideoMode", "This video mode is unavailable.", ErrorType.Validation);
             var validation = videoValidator.ValidateForBatch(own);
             if (!validation.IsValid)
                 return Error.Validation("A product's own video settings: " + string.Join(" ", validation.Errors.Select(x => x.ErrorMessage)));
