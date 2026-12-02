@@ -94,6 +94,33 @@ public sealed class VideoStoryboardPlannerTests
     }
 
     [TestMethod]
+    [DataRow(null, true)]
+    [DataRow("pop", true)]
+    [DataRow("typewriter", true)]
+    [DataRow("glitch", true)]
+    [DataRow("explode", false)]
+    public void Plan_TextOverlay_AcceptsTheCompositionsAnimationsOnly(string? animation, bool accepted)
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct();
+        var asset = fixture.AddAsset(product);
+        var overlay = new VideoOverlay("title", "headline", "New drop", 0, 60, .5, .2, "center", "bold", .06, "#FFFFFF", "#FF3D7F", animation);
+
+        var result = _planner.Plan(product, [asset], new(VideoEdit: new VideoEditConfig(Overlays: [overlay])));
+
+        result.IsSuccess.Should().Be(accepted);
+        if (accepted) result.Value.VideoEdit!.Overlays![0].Animation.Should().Be(animation);
+    }
+
+    [TestMethod]
+    public void VideoOverlay_WithoutAnimation_SerializesAsBefore()
+    {
+        var overlay = new VideoOverlay("title", "headline", "New drop", 0, 60, .5, .2, "center", "bold", .06, "#FFFFFF", "#111827");
+
+        System.Text.Json.JsonSerializer.Serialize(overlay).Should().NotContain("Animation");
+    }
+
+    [TestMethod]
     public void Plan_StandardAutoTemplate_UsesNeutralInternalTemplate()
     {
         var fixture = new WorkflowTestData();

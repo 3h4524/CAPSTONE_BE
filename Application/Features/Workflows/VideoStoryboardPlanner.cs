@@ -448,7 +448,8 @@ public sealed class VideoStoryboardPlanner
         if (edit.Version != 1 || edit.Music is { StartFrame: < 0 or > VideoDurationPolicy.MaximumVideoFrames } || edit.Overlays is { Count: > 12 }) return false;
         return (edit.Overlays ?? []).All(overlay => overlay.Type is "headline" or "cta" && overlay.Text.Length is > 0 and <= 120 &&
             (overlay.Type != "cta" || overlay.Text.Length <= 40) && overlay.EndFrame - overlay.StartFrame >= 15 &&
-            overlay.StartFrame >= 0 && overlay.EndFrame <= VideoDurationPolicy.MaximumVideoFrames && overlay.X is >= -1 and <= 2 && overlay.Y is >= -1 and <= 2 && overlay.FontScale is >= .02 and <= .2);
+            overlay.StartFrame >= 0 && overlay.EndFrame <= VideoDurationPolicy.MaximumVideoFrames && overlay.X is >= -1 and <= 2 && overlay.Y is >= -1 and <= 2 && overlay.FontScale is >= .02 and <= .2 &&
+            (overlay.Animation is null || VideoOverlay.Animations.Contains(overlay.Animation)));
     }
 
     private static bool SettingsAreSupported(AiVideoTemplateDefinition definition, AiVideoSceneOptions settings) =>

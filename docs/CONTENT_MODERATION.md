@@ -31,7 +31,7 @@ Text verdicts are cached for `Moderation:CacheMinutes`, keyed by the policy vers
 
 | Point | Text or image |
 |---|---|
-| Saving a product (add, edit, CSV import) | Name, niche, keywords, description, design text, custom prompt. The import runs the blocklist only: 500 rows would otherwise wait on 500 Gemini calls |
+| Saving a product (add, edit, CSV/Excel import) | Name, niche, keywords, description, design text, custom prompt. Every path runs the full check (blocklist and Gemini); the import checks up to 8 rows at a time and reports a blocked row in its errors without importing it |
 | Saving a row's prompt edits | Subject, art style, mood, instructions, custom prompt. Negative terms are not checked: they name what must not appear |
 | Starting a job, regenerating a product | Job instructions; product instructions, custom prompt and design text |
 | Saving a personal design template or art style | Name, art style or modifiers, base prompt, examples |

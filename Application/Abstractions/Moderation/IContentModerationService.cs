@@ -10,8 +10,8 @@ public interface IContentModerationService
     /// <summary>
     /// Checks the untrusted text of one request together (one Gemini call at most). Empty fields are ignored, and a
     /// request with no text left is allowed without any check. <paramref name="blocklistOnly"/> skips the Gemini
-    /// check, for a bulk import that would otherwise wait on hundreds of calls; the text is checked in full again before
-    /// it reaches a provider.
+    /// check; only for text that is checked in full again before it reaches a provider. Seller input that is saved (a
+    /// product added, edited or imported from a file) is always checked in full.
     /// </summary>
     Task<ModerationVerdict> CheckTextAsync(
         IReadOnlyList<ModerationText> texts,

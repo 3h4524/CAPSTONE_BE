@@ -660,8 +660,9 @@ public sealed class MiniMaxH3PromptTests
         var trace = AiVideoPromptCompiler.CompileTrace(template, template.Defaults, new("tshirt", "Lifestyle"), 4,
             modelKey: AiVideoModel.LiteModelKey, background: AiVideoBackgrounds.Resolve("brick_alley"));
 
+        // The opening-frame version is hidden from sellers, but a scene saved with it still plans.
         AiVideoPromptCompiler.OfferedCatalog().Select(item => item.Code).Should()
-            .Contain("lifestyle_in_use").And.Contain(AiVideoPromptCompiler.ProductOnModelReferenceCode);
+            .NotContain("lifestyle_in_use").And.Contain(AiVideoPromptCompiler.ProductOnModelReferenceCode);
         trace.FinalPrompt.Should().StartWith(FirstFrame);
         trace.Parts.Should().NotContain(part => part.Key == "background");
     }
@@ -808,7 +809,10 @@ public sealed class MiniMaxH3PromptTests
             .And.Contain(AiVideoPromptCompiler.MacroDetailReferenceCode).And.Contain(AiVideoPromptCompiler.FabricGlideReferenceCode);
         offered.Single(item => item.Code == AiVideoPromptCompiler.MacroDetailReferenceCode).Name.Should().Be("Macro Detail Reveal");
         offered.Single(item => item.Code == AiVideoPromptCompiler.FabricGlideReferenceCode).Name.Should().Be("Fabric Glide Detail");
-        offered.Where(item => item.Code is AiVideoPromptCompiler.MacroDetailReferenceCode or AiVideoPromptCompiler.FabricGlideReferenceCode)
+        offered.Single(item => item.Code == AiVideoPromptCompiler.ProductOnModelReferenceCode).Name.Should().Be("Product On Model");
+        offered.Should().ContainSingle(item => item.Name == "Product On Model");
+        offered.Where(item => item.Code is AiVideoPromptCompiler.MacroDetailReferenceCode or AiVideoPromptCompiler.FabricGlideReferenceCode
+                or AiVideoPromptCompiler.ProductOnModelReferenceCode)
             .Should().OnlyContain(item => !item.Name.Contains("Reference") && !item.Description.Contains("Experimental"));
         // Scenes saved with the hidden opening-frame versions still plan.
         AiVideoPromptCompiler.Resolve("macro_detail_reveal").Should().NotBeNull();
