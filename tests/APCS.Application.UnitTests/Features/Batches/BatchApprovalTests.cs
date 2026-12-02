@@ -1,5 +1,6 @@
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Authentication.Dtos;
+using APCS.Application.Abstractions.Moderation;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Features.Batches;
 using APCS.Application.Features.Batches.Dtos;
@@ -323,6 +324,59 @@ public sealed class BatchApprovalTests
     }
 
     [TestMethod]
+    public async Task ImportProductsAsync_ChecksEachProductInFullAsAddingOneDoes_AndLeavesOutTheBlockedOnes()
+    {
+        var userId = Guid.NewGuid();
+        var batch = new Batch { Id = Guid.NewGuid(), UserId = userId, Name = "Tees", Status = "draft", DefaultProductType = "tshirt" };
+        var productRepo = MockRepository(Array.Empty<Product>());
+        var moderation = new Mock<IContentModerationService>();
+        moderation.Setup(x => x.CheckTextAsync(It.IsAny<IReadOnlyList<ModerationText>>(), It.IsAny<ModerationContext>(),
+                It.IsAny<CancellationToken>(), It.IsAny<bool>()))
+            .ReturnsAsync((IReadOnlyList<ModerationText> texts, ModerationContext _, CancellationToken _, bool _) =>
+                texts.Any(text => text.Value == "Hateful tee")
+                    ? new ModerationVerdict(ModerationDecision.Block,
+                        [new ModerationFinding(ModerationCategories.Hate, ModerationSeverity.High, "the product name")], ModerationDeciders.Gemini)
+                    : ModerationVerdict.Allowed(ModerationDeciders.Gemini));
+        var service = CreateService(userId, MockRepository(new[] { batch }), productRepo, moderation: moderation.Object);
+
+        var result = await service.ImportProductsAsync(batch.Id, new ImportBatchProductsDto([
+            new(2, new SaveProductDto("Cat tee", "tshirt", "cats", ["cat"], null, null)),
+            new(3, new SaveProductDto("Hateful tee", "tshirt", "hate", ["hate"], null, null)),
+            new(4, new SaveProductDto("Dog tee", "tshirt", "dogs", ["dog"], null, null))
+        ]));
+
+        result.Value.ImportedCount.Should().Be(2);
+        result.Value.Errors.Should().ContainSingle().Which.Row.Should().Be(3);
+        // The Gemini check too, not the keyword filter alone.
+        moderation.Verify(x => x.CheckTextAsync(It.IsAny<IReadOnlyList<ModerationText>>(), It.IsAny<ModerationContext>(),
+            It.IsAny<CancellationToken>(), true), Times.Never);
+        moderation.Verify(x => x.CheckTextAsync(It.IsAny<IReadOnlyList<ModerationText>>(), It.IsAny<ModerationContext>(),
+            It.IsAny<CancellationToken>(), false), Times.Exactly(3));
+        productRepo.Verify(x => x.AddAsync(It.Is<Product>(product => product.Name == "Hateful tee"), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task ImportProductsAsync_ReportsRowsInFileOrder_WhateverCheckFoundThem()
+    {
+        var userId = Guid.NewGuid();
+        var batch = new Batch { Id = Guid.NewGuid(), UserId = userId, Name = "Tees", Status = "draft", DefaultProductType = "tshirt" };
+        var moderation = new Mock<IContentModerationService>();
+        moderation.Setup(x => x.CheckTextAsync(It.IsAny<IReadOnlyList<ModerationText>>(), It.IsAny<ModerationContext>(),
+                It.IsAny<CancellationToken>(), It.IsAny<bool>()))
+            .ReturnsAsync(new ModerationVerdict(ModerationDecision.Block,
+                [new ModerationFinding(ModerationCategories.Hate, ModerationSeverity.High, "the product name")], ModerationDeciders.Gemini));
+        var service = CreateService(userId, MockRepository(new[] { batch }), MockRepository(Array.Empty<Product>()), moderation: moderation.Object);
+
+        var result = await service.ImportProductsAsync(batch.Id, new ImportBatchProductsDto([
+            new(2, new SaveProductDto("Blocked tee", "tshirt", "x", ["x"], null, null)),
+            new(3, new SaveProductDto("Mug", "mug", "x", ["x"], null, null))
+        ]));
+
+        result.Value.ImportedCount.Should().Be(0);
+        result.Value.Errors.Select(error => error.Row).Should().Equal(2, 3);
+    }
+
+    [TestMethod]
     public async Task UpdateAsync_ToAnotherLineWithPendingProductsOfTheOldOne_ReturnsConflict()
     {
         var userId = Guid.NewGuid();
@@ -397,7 +451,8 @@ public sealed class BatchApprovalTests
         Mock<IRepository<Product>> productRepo,
         Mock<IRepository<BatchJob>>? jobRepo = null,
         Mock<IRepository<BatchJobProduct>>? itemRepo = null,
-        Mock<IUnitOfWork>? unitOfWork = null)
+        Mock<IUnitOfWork>? unitOfWork = null,
+        IContentModerationService? moderation = null)
     {
         var currentUser = new Mock<ICurrentUser>();
         currentUser.SetupGet(x => x.IsAuthenticated).Returns(true);
@@ -414,6 +469,6 @@ public sealed class BatchApprovalTests
             (itemRepo ?? new Mock<IRepository<BatchJobProduct>>()).Object,
             productRepo.Object, unitOfWork?.Object ?? new Mock<IUnitOfWork>().Object,
             new FakeTimeProvider(DateTimeOffset.Parse("2026-09-18T00:00:00Z")),
-            new SaveBatchValidator(), new SaveProductValidator());
+            new SaveBatchValidator(), new SaveProductValidator(), moderation);
     }
 }
