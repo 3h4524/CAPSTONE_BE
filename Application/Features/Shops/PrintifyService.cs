@@ -991,8 +991,11 @@ public sealed class PrintifyService(
         public bool MakesSameProductAs(CreatePayload other) =>
             DesignId == other.DesignId && BlueprintId == other.BlueprintId && PrintProviderId == other.PrintProviderId
             && VariantIds.SequenceEqual(other.VariantIds) && Price == other.Price && Position == other.Position
-            && SheetUrl == other.SheetUrl && Scale.Equals(other.Scale) && X.Equals(other.X) && Y.Equals(other.Y) && Angle == other.Angle
+            && SheetUrl == other.SheetUrl && Same(Scale, other.Scale) && Same(X, other.X) && Same(Y, other.Y) && Angle == other.Angle
             && (MorePlacements ?? []).SequenceEqual(other.MorePlacements ?? []);
+
+        // A share of the print area read back from the last push: equal within rounding.
+        private static bool Same(double a, double b) => Math.Abs(a - b) < 1e-9;
 
         public bool HasSameTextAs(CreatePayload other) =>
             Title == other.Title && Description == other.Description && Tags.SequenceEqual(other.Tags);
