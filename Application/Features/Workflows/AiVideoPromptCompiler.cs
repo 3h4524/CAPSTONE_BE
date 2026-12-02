@@ -170,9 +170,9 @@ public static class AiVideoPromptCompiler
 
 
     /// <summary>
-    /// The code of the experimental Product On Model (Reference) template: the four Product On Model shots (Natural Motion,
+    /// The code of the Product On Model template sellers choose: the four Product On Model shots (Natural Motion,
     /// Fabric Detail Close-Up, Brand Focus, Profile Tracking), made by reference-to-video from the whole model photo and
-    /// filmed in the video's background, offered beside the opening-frame Product On Model for comparison.
+    /// filmed in the video's background (the opening-frame <c>lifestyle_in_use</c> is hidden).
     /// </summary>
     public const string ProductOnModelReferenceCode = "product_on_model_reference";
 
@@ -551,15 +551,15 @@ public static class AiVideoPromptCompiler
         new HashSet<string>(["creator_pov_ugc", "everyday_story_moment", "signature_product_reveal"], StringComparer.Ordinal);
 
     /// <summary>
-    /// Templates temporarily not offered to sellers: the opening-frame Cinematic Product Showcase, Fabric Glide Detail and
-    /// Macro Detail Reveal, while their reference-image versions (<see cref="ShowcaseReferenceCode"/>,
-    /// <see cref="FabricGlideReferenceCode"/>, <see cref="MacroDetailReferenceCode"/>), which carry the same names, are the
-    /// ones in use. Unlike <see cref="RetiredTemplateCodes"/> they stay
+    /// Templates temporarily not offered to sellers: the opening-frame Cinematic Product Showcase, Fabric Glide Detail,
+    /// Macro Detail Reveal and Product On Model (<c>lifestyle_in_use</c>), while their reference-image versions
+    /// (<see cref="ShowcaseReferenceCode"/>, <see cref="FabricGlideReferenceCode"/>, <see cref="MacroDetailReferenceCode"/>,
+    /// <see cref="ProductOnModelReferenceCode"/>), which carry the same names, are the ones in use. Unlike <see cref="RetiredTemplateCodes"/> they stay
     /// in the <see cref="Catalog"/>, so a scene already saved with one still plans and runs; they are only left out of
     /// <see cref="OfferedCatalog"/>, the list the scene editor chooses from, which moves such a scene to its replacement.
     /// </summary>
     public static readonly IReadOnlySet<string> HiddenTemplateCodes =
-        new HashSet<string>(["cinematic_product_showcase", FabricGlideCode, "macro_detail_reveal"], StringComparer.Ordinal);
+        new HashSet<string>(["cinematic_product_showcase", FabricGlideCode, "macro_detail_reveal", "lifestyle_in_use"], StringComparer.Ordinal);
 
     /// <summary>The templates a seller can choose for a new scene: the <see cref="Catalog"/> without the hidden ones.</summary>
     public static IReadOnlyList<AiVideoTemplateDefinition> OfferedCatalog(IEnumerable<VideoTemplate>? persisted = null) =>
@@ -1358,8 +1358,8 @@ public static class AiVideoPromptCompiler
         const string onModelBrandPrompt = "Create one continuous {{DURATION}}-second brand-focused fashion video of the person and product shown in reference image 1, which is a photo and not the first frame. The person gently lifts their gaze and chin while the camera performs {{CAMERA_MOVEMENT}} at {{CAMERA_ANGLE}}, keeping the head and the product's design in frame together. Match the person's identity and the product's printed design to the reference image. {{LIGHTING}}";
         const string onModelProfilePrompt = "Create one continuous {{DURATION}}-second orbit shot of the person and product shown in reference image 1, which is a photo and not the first frame. The person holds one natural pose in one place while the camera performs {{CAMERA_MOVEMENT}} around them, from an angled three-quarter view of their right side to close to a side profile. Match the person's identity and the product's color, fit and printed design to the reference image. {{LIGHTING}}";
         var onModelNaturalDefaults = new AiVideoSceneOptions(TemplateCode: ProductOnModelReferenceCode, SubtemplateCode: "natural_motion", DurationSeconds: 6, Framing: "medium", CameraAngle: "eye_level", CameraMovement: "push_in", SubjectMotion: "natural", MotionIntensity: "subtle", Lighting: "soft_studio");
-        var onModelReference = new AiVideoTemplateDefinition(ProductOnModelReferenceCode, "Product On Model (Reference)",
-            "Experimental: the Product On Model shots made from the model photo as a reference image and filmed in the shared background.", 1,
+        var onModelReference = new AiVideoTemplateDefinition(ProductOnModelReferenceCode, "Product On Model",
+            "Product-on-model shots made from the model photo as a reference image and filmed in the shared background.", 1,
             onModelNaturalPrompt,
             true, false, Settings(["wide", "medium", "medium_close", "close_up"], ["eye_level", "three_quarter"], ["push_in", "locked", "gentle_tracking", "orbit_right"], ["minimal", "natural"], ["soft_studio", "bright_clean", "warm_natural"]),
             onModelNaturalDefaults,
