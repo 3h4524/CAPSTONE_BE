@@ -34,6 +34,16 @@ internal sealed class FakeSystemApiKeyPool(string provider, params (string Key, 
 
     public string? AnyKey(string name) => HasKeys(name) ? left.Keys.First() : null;
 
+    /// <summary>Requests each key may have running at once; null for no limit.</summary>
+    public int? PerKey { get; set; }
+
+    public Task<int?> RequestsAtOnceTodayAsync(string name, CancellationToken cancellationToken = default)
+    {
+        if (!HasKeys(name)) return Task.FromResult<int?>(0);
+        var usable = left.Count(pair => pair.Value > 0 && Disabled.All(off => off.Key != pair.Key));
+        return Task.FromResult(usable == 0 ? 0 : PerKey is int perKey ? usable * perKey : (int?)null);
+    }
+
     /// <summary>How many times an Admin's change asked for the keys to be read again.</summary>
     public int Invalidations { get; private set; }
 

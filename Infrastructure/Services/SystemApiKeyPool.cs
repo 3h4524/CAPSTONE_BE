@@ -130,6 +130,18 @@ public sealed class SystemApiKeyPool : ISystemApiKeyPool
     public Task ClearRefusedTodayAsync(string provider, string keyId, CancellationToken cancellationToken = default) =>
         usage.ClearDisabledAsync(provider.ToLowerInvariant(), keyId, Today(), cancellationToken);
 
+    public async Task<int?> RequestsAtOnceTodayAsync(string provider, CancellationToken cancellationToken = default)
+    {
+        if (current is null) await RefreshOnceAsync(cancellationToken);
+        if (Find(provider) is not { Active.Length: > 0 } pool) return 0;
+        var today = await usage.GetAsync(pool.Name, pool.Active.Select(key => key.Id).ToArray(), Today(), cancellationToken);
+        // A key refused or used up for today takes no request, so its places do not count.
+        var usable = pool.Active.Where(key => !today.TryGetValue(key.Id, out var used)
+            || used.RefusedReason is null && (pool.DailyLimit is not int limit || used.Used < limit)).ToArray();
+        if (usable.Any(key => key.Slots is null)) return null;
+        return usable.Sum(key => key.Slots!.Capacity);
+    }
+
     // Reads the keys the first time they are needed, when the refresher has not read them yet (a server just starting).
     private async Task RefreshOnceAsync(CancellationToken cancellationToken)
     {

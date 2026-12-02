@@ -605,6 +605,67 @@ public sealed class WorkflowRunGroupServiceTests
     }
 
     [TestMethod]
+    [DataRow(true, 6, DisplayName = "Platform keys: as many as the key page allows")]
+    [DataRow(false, WorkflowRunGroupService.ModelPhotoConcurrency, DisplayName = "The Seller's own key: four")]
+    public async Task PrepareAsync_ManyModelPhotos_MakesAsManyAtOnceAsTheKeysAllow(bool platformKeys, int expected)
+    {
+        // Six products, one design each, every one needing its model photo; the platform's one key takes six at a time.
+        var pool = new FakeSystemApiKeyPool("ideogram", ("key-a", 100)) { PerKey = 6 };
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true, systemKeys: platformKeys ? pool : null);
+        data.AddSystemModel();
+        data.QuotesCost(3.20m);
+        for (var i = 1; i <= 5; i++) data.AddDesign(data.AddProduct($"Tee {i}"), 1, approved: false);
+        var (inFlight, most) = (0, 0);
+        var sync = new object();
+        var crowded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        data.Lifestyle.Setup(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Guid productId, Guid garmentId, Guid _, CancellationToken token) =>
+            {
+                lock (sync)
+                {
+                    most = Math.Max(most, ++inFlight);
+                    if (inFlight >= 6) crowded.TrySetResult();
+                }
+                // Each photo waits until all six are being made, or a moment: one held to fewer never gets there.
+                await Task.WhenAny(crowded.Task, Task.Delay(TimeSpan.FromMilliseconds(300), token));
+                lock (sync) inFlight--;
+                return data.MakePhoto(productId, garmentId);
+            });
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.PersonConfig(), gateMode: "auto").Id, new(4, "photos-at-once"),
+            TestContext.CancellationToken)).Value;
+
+        await data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken).WaitAsync(Soon * 2, TestContext.CancellationToken);
+
+        most.Should().Be(expected);
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Exactly(6));
+    }
+
+    [TestMethod]
+    public async Task PrepareAsync_AutoWithAModelPhotoThatFails_StartsTheRunAndSaysWhy()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        data.AddSystemModel();
+        data.QuotesCost(3.20m);
+        var kids = data.AddProduct("Kids Tee");
+        data.AddDesign(kids, 1, approved: false);
+        data.Lifestyle.Setup(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid productId, Guid garmentId, Guid _, CancellationToken _) => productId == kids.Id
+                ? Result.Failure<MockupResponse>(Error.Failure("LifestyleGenerationFailed", "Ideogram could not generate the lifestyle image. Try again."))
+                : data.MakePhoto(productId, garmentId));
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.PersonConfig(), gateMode: "auto").Id, new(4, "photo-fails"),
+            TestContext.CancellationToken)).Value;
+
+        await data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken).WaitAsync(Soon * 2, TestContext.CancellationToken);
+
+        var finished = data.GroupRows.Single();
+        finished.Status.Should().Be("running");
+        // Its scenes show a person, so the kids tee is left out; the seller is also told why its model photo is missing.
+        data.Base.RunRows.Should().ContainSingle().Which.ProductId.Should().Be(data.Preview.Id);
+        finished.ErrorMessage.Should().StartWith("Left out of the run: Kids Tee")
+            .And.Contain("Kids Tee · Design 1: its model photo could not be made. Ideogram could not generate");
+    }
+
+    [TestMethod]
     public async Task PrepareAsync_AutoWithScopes_StartsAProductsRunWhileAnotherProductIsStillBeingMadeReady()
     {
         var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
@@ -1961,7 +2022,7 @@ public sealed class WorkflowRunGroupServiceTests
 
         public RunGroupTestData(bool previewApproved = true, bool background = false,
             APCS.Application.Abstractions.Moderation.IContentModerationService? moderation = null, bool scopes = false,
-            TestEntitlements? entitlements = null)
+            TestEntitlements? entitlements = null, APCS.Application.Abstractions.AI.ISystemApiKeyPool? systemKeys = null)
         {
             Entitlements = entitlements ?? TestEntitlements.AllowAll();
             Scopes = scopes ? new FakeOwnerScopes() : null;
@@ -1984,7 +2045,7 @@ public sealed class WorkflowRunGroupServiceTests
                 Entitlements, Base.Storage.Object, Base.Time, Planner.Object, Notifier.Object, quotes: Base.Quotes.Object,
                 lifestyle: Lifestyle.Object, mockupTemplates: WorkflowTestData.Repository(TemplateRows, x => x.Id).Object,
                 startQueue: StartQueue, videos: Base.Videos.Object, moderation: moderation,
-                generatedMockups: Imports.Object, ownerScopes: Scopes);
+                generatedMockups: Imports.Object, ownerScopes: Scopes, systemKeys: systemKeys);
             if (Scopes is not null)
             {
                 Scopes.Services[typeof(IGeneratedMockupSourceService)] = Imports.Object;
