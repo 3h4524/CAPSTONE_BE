@@ -36,6 +36,7 @@
     "cross-spawn": "7.1.2",
     "css-loader": {
       "@rspack/core": "2.3.0"
-    }
+    },
+    "ws": "8.23.1"
   }
 }
