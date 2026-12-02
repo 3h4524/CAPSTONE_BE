@@ -1399,7 +1399,9 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
                 picked?.Config is not null, child is null ? null : VideoStatusOf(child, childSteps),
                 printifyStep is null ? null : new RunGroupStepResponse(printifyStep.Status, printifyStep.Stage, printifyStep.Progress, printifyStep.ErrorMessage,
                     PublishNodeState.WarningsIn(printifyStep.OutputSnapshot)),
-                StepOf(childSteps, "generate-video"), StepOf(childSteps, "review-video"), StepOf(childSteps, "export-zip"), modelPhoto));
+                StepOf(childSteps, "generate-video"), StepOf(childSteps, "review-video"), StepOf(childSteps, "export-zip"), modelPhoto,
+                // Listing Content is written beside the video once the design's run starts: the canvas shows it from here.
+                StepOf(childSteps, "generate-listing")));
         }
         var progress = new RunGroupProgress(children.Count, children.Count(x => x.Status == "queued"), children.Count(x => x.Status == "running"),
             children.Count(x => x.Status == "waiting_for_review"), children.Count(x => x.Status == "completed"),

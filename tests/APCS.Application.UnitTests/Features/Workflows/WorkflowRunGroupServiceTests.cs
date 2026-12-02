@@ -1299,6 +1299,26 @@ public sealed class WorkflowRunGroupServiceTests
     }
 
     [TestMethod]
+    public async Task GetAsync_DesignWritingItsListing_ReportsTheListingStepForTheCanvas()
+    {
+        var data = new RunGroupTestData();
+        data.Base.ListingSucceeds();
+        var group = await data.StartAsync();
+        await data.Service.ConfirmAsync(group.Id, new(1), default);
+        var run = data.Base.RunRows.Single();
+        data.Base.AddListingStep(run);
+        var claim = (await data.GroupPlanner.ClaimNextAsync(_ => { }, default))!;
+
+        var writing = (await data.Service.GetAsync(group.Id, default)).Value.Targets.Single().Listing;
+        await data.GroupPlanner.WriteListingAsync(claim, _ => { }, default);
+        var written = (await data.Service.GetAsync(group.Id, default)).Value.Targets.Single().Listing;
+
+        writing.Should().NotBeNull();
+        (writing!.Status, writing.Stage).Should().Be(("running", WorkflowRuntime.WritingListingStage));
+        written!.Status.Should().Be("succeeded");
+    }
+
+    [TestMethod]
     public async Task PlannerWriteListingAsync_RunWithAVideo_SendsTheVideoFirstAndHoldsPrintifyUntilTheListingIsWritten()
     {
         var data = new RunGroupTestData();
