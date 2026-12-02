@@ -17,6 +17,8 @@ namespace APCS.Application.UnitTests.Features.Batches;
 [TestClass]
 public sealed class BatchApprovalTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     [TestMethod]
     public async Task ApproveAsync_WithPendingProducts_CreatesDraftDesignJobAndItems()
     {
@@ -343,7 +345,7 @@ public sealed class BatchApprovalTests
             new(2, new SaveProductDto("Cat tee", "tshirt", "cats", ["cat"], null, null)),
             new(3, new SaveProductDto("Hateful tee", "tshirt", "hate", ["hate"], null, null)),
             new(4, new SaveProductDto("Dog tee", "tshirt", "dogs", ["dog"], null, null))
-        ]));
+        ]), TestContext.CancellationToken);
 
         result.Value.ImportedCount.Should().Be(2);
         result.Value.Errors.Should().ContainSingle().Which.Row.Should().Be(3);
@@ -370,7 +372,7 @@ public sealed class BatchApprovalTests
         var result = await service.ImportProductsAsync(batch.Id, new ImportBatchProductsDto([
             new(2, new SaveProductDto("Blocked tee", "tshirt", "x", ["x"], null, null)),
             new(3, new SaveProductDto("Mug", "mug", "x", ["x"], null, null))
-        ]));
+        ]), TestContext.CancellationToken);
 
         result.Value.ImportedCount.Should().Be(0);
         result.Value.Errors.Select(error => error.Row).Should().Equal(2, 3);
