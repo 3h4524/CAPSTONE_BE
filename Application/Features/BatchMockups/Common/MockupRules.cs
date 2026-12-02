@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Features.Batches;
 using APCS.Application.Features.BatchMockups.Dtos.Response;
 using APCS.Domain.Entities;
 
@@ -220,6 +221,143 @@ public static class MockupRules
             ["height"] = frame.Height,
         };
         return root.ToJsonString();
+    }
+
+    // ---- A round product (a mug): the cylinder its photo shows, and the side of the print it shows ----
+
+    private const string CurveKey = "curve";
+    private const string PrintifyBoxKey = "printifyBox";
+
+    /// <summary>The cylinder a template's photo shows, or null for a flat product.</summary>
+    public static MockupCurve? CurveOf(string? json)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(json) || JsonNode.Parse(json)?[CurveKey] is not JsonObject node
+                || ReadInt(node, "x") is not int x || ReadInt(node, "y") is not int y
+                || ReadInt(node, "width") is not int width || ReadInt(node, "height") is not int height
+                || ReadDouble(node, "angle") is not double angle || ReadDouble(node, "topBow") is not double topBow
+                || ReadDouble(node, "bottomBow") is not double bottomBow)
+                return null;
+            var curve = new MockupCurve(x, y, width, height, angle, topBow, bottomBow, ReadDouble(node, "aspect") ?? 0);
+            return curve.IsValid ? curve : null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The part of Printify's print area a template shows; the whole of it unless one is kept.</summary>
+    public static MockupPrintBox? PrintifyBoxOf(string? json)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(json) || JsonNode.Parse(json)?[PrintifyBoxKey] is not JsonObject node
+                || ReadDouble(node, "x") is not double x || ReadDouble(node, "y") is not double y
+                || ReadDouble(node, "width") is not double width || ReadDouble(node, "height") is not double height)
+                return null;
+            var box = new MockupPrintBox(x, y, width, height);
+            return box.IsValid ? box : null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The config with the cylinder and the part of Printify's print area its photo shows; null takes one off.</summary>
+    public static string WithCurve(string json, MockupCurve? curve, MockupPrintBox? printifyBox)
+    {
+        JsonObject root;
+        try
+        {
+            root = JsonNode.Parse(json) as JsonObject ?? new JsonObject();
+        }
+        catch (JsonException)
+        {
+            root = new JsonObject();
+        }
+        root.Remove(CurveKey);
+        root.Remove(PrintifyBoxKey);
+        if (curve is not null)
+            root[CurveKey] = new JsonObject
+            {
+                ["x"] = curve.X,
+                ["y"] = curve.Y,
+                ["width"] = curve.Width,
+                ["height"] = curve.Height,
+                ["angle"] = curve.Angle,
+                ["topBow"] = curve.TopBow,
+                ["bottomBow"] = curve.BottomBow,
+                ["aspect"] = curve.Aspect,
+            };
+        if (printifyBox is not null)
+            root[PrintifyBoxKey] = new JsonObject
+            {
+                ["x"] = printifyBox.X,
+                ["y"] = printifyBox.Y,
+                ["width"] = printifyBox.Width,
+                ["height"] = printifyBox.Height,
+            };
+        return root.ToJsonString();
+    }
+
+    private const string RimKey = "rim";
+
+    /// <summary>What is seen beside the reference area of a round product's photo, once it was measured for its current maps.</summary>
+    public static MockupRim? RimOf(MockupTemplate template)
+    {
+        if (CurveOf(template.PrintAreaConfig) is not { } curve || !HasCurrentMaps(template))
+            return null;
+        try
+        {
+            return JsonNode.Parse(template.PrintAreaConfig)?[RimKey] is JsonObject node
+                && node["maps"] is JsonValue maps && maps.TryGetValue<long>(out var version) && version == template.PrintMapsVersion
+                && ReadDouble(node, "top") is double top && ReadDouble(node, "bottom") is double bottom
+                && new MockupRim(curve, top, bottom) is { IsValid: true } rim ? rim : null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The config with the rim measured for these maps of its photo.</summary>
+    public static string WithRim(string json, MockupRim rim, long mapsVersion)
+    {
+        var root = JsonNode.Parse(json) as JsonObject ?? [];
+        root[RimKey] = new JsonObject { ["top"] = rim.Top, ["bottom"] = rim.Bottom, ["maps"] = mapsVersion };
+        return root.ToJsonString();
+    }
+
+    private static double? ReadDouble(JsonObject node, string name) =>
+        node[name] is JsonValue value && value.TryGetValue<double>(out var number) && double.IsFinite(number) ? number : null;
+
+    /// <summary>The most a line around an uploaded round product hangs, as a share of the print area's width.</summary>
+    public const double MaximumRoundnessBow = 0.2;
+
+    /// <summary>Why this roundness can't be kept, or <see langword="null"/> when it can (a flat product's included).</summary>
+    public static string? RoundnessProblem(MockupRoundness? roundness) =>
+        roundness is null || roundness.Angle == 0 ? null
+        : !double.IsFinite(roundness.Angle) || roundness.Angle is < MockupCurve.MinimumAngle or > MockupCurve.MaximumAngle
+            ? $"A round product's print area covers {MockupCurve.MinimumAngle} to {MockupCurve.MaximumAngle} degrees of it."
+        : !double.IsFinite(roundness.Bow) || Math.Abs(roundness.Bow) > MaximumRoundnessBow
+            ? "The print area's lines can't bow that much."
+        : null;
+
+    /// <summary>
+    /// The curve of a template being saved. Asked for nothing, or for the roundness it has, it keeps its own curve around
+    /// the print area: a measured curve is finer than the two numbers a form has.
+    /// </summary>
+    public static MockupCurve? ResolveCurve(MockupCurve? stored, MockupRoundness? roundness, MockupPosition area)
+    {
+        if (roundness is null)
+            return stored?.Around(area);
+        if (stored is not null && Math.Abs(roundness.Angle - stored.Angle) < 0.05
+            && Math.Abs(roundness.Bow * stored.Width - (stored.TopBow + stored.BottomBow) / 2) < 0.5)
+            return stored.Around(area);
+        return roundness.Around(area);
     }
 
     /// <summary>Which side of the garment a template photo shows, and its print areas, the main one first.</summary>
@@ -594,6 +732,7 @@ public static class MockupRules
     public static string DisplacementMapKey(string helperKeyPrefix) => $"{helperKeyPrefix}-displace";
     public static string GarmentMaskKey(string helperKeyPrefix) => $"{helperKeyPrefix}-mask";
     public static string GarmentMaskKey(MockupTemplate template) => GarmentMaskKey(HelperKeyPrefix(template.Id, template.PrintMapsVersion ?? 0));
+    public static string RimMapKey(string helperKeyPrefix) => $"{helperKeyPrefix}-rim";
     public static string CutMaskKey(string helperKeyPrefix) => $"{helperKeyPrefix}-cut";
     public static string CutMaskKey(MockupTemplate template) => CutMaskKey(HelperKeyPrefix(template.Id, template.PrintMapsVersion ?? 0));
 
@@ -807,7 +946,7 @@ public static class MockupRules
 
     /// <summary>What a design on this product is printed on in a photo of a person: the bag carried, or the top worn.</summary>
     public static WornGarment WornGarmentOf(string? productType) =>
-        string.Equals(productType?.Trim(), "tote_bag", StringComparison.OrdinalIgnoreCase) ? WornGarment.Bag : WornGarment.UpperBody;
+        ProductTraits.PersonUseOf(productType) == PersonUse.Carried ? WornGarment.Bag : WornGarment.UpperBody;
 
     /// <summary>
     /// The share of this product's flat width seen on a person: a top wraps around the body (<see cref="WornWidthShare"/>),
@@ -967,6 +1106,22 @@ public static class MockupRules
         }
     }
 
+    /// <summary>The templates a job makes its mock-ups on. Entries that can't be read are skipped.</summary>
+    public static IReadOnlyList<Guid> ReadSelection(string config)
+    {
+        try
+        {
+            return JsonNode.Parse(config)?[ConfigKey] is not JsonArray ids ? [] : ids
+                .Select(id => Guid.TryParse(id?.ToString(), out var value) ? value : (Guid?)null)
+                .OfType<Guid>()
+                .ToList();
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        {
+            return [];
+        }
+    }
+
     private static readonly JsonSerializerOptions OverrideJson = new(JsonSerializerDefaults.Web);
 
     /// <summary>The mock-ups a job's config makes its own way, by slot key. Entries that can't be read are skipped.</summary>
@@ -1015,6 +1170,10 @@ public static class MockupRules
         var recolor = mapsReady && template.AllowRecolor && garmentColor is not null;
         var prefix = mapsReady ? HelperKeyPrefix(template.Id, template.PrintMapsVersion!.Value) : null;
         var background = prefix is not null && backgroundColor is not null;
+        var rim = RimOf(template);
+        var wrap = prefix is not null && WrapPlaces.Of(template.PrintAreaConfig) is not null && PrintifyBoxOf(template.PrintAreaConfig) is { } part
+            ? new MockupWrap(part, rim, rim is null ? null : RimMapKey(prefix))
+            : null;
         return new MockupLayers(
             designImage.ImageWidthPx,
             designImage.ImageHeightPx,
@@ -1026,6 +1185,8 @@ public static class MockupRules
             CutMaskKey: background ? CutMaskKey(prefix!) : null,
             BackgroundColor: background ? backgroundColor!.ToUpperInvariant() : null,
             BasePhotoWidthPx: template.OutputWidthPx,
-            BasePhotoHeightPx: template.OutputHeightPx);
+            BasePhotoHeightPx: template.OutputHeightPx,
+            Curve: mapsReady ? CurveOf(template.PrintAreaConfig) : null,
+            Wrap: wrap);
     }
 }

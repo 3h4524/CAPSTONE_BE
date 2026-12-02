@@ -76,7 +76,7 @@ internal static class MockupTemplateEndpoints
             var result = await create(new CreateMockupTemplateRequestDto(form.Name, form.ProductType, form.X, form.Y, form.Width, form.Height,
                 baseImage, form.AllowRecolor,
                 string.IsNullOrWhiteSpace(form.GarmentColor) ? null : form.GarmentColor,
-                string.IsNullOrWhiteSpace(form.View) ? null : form.View, areas, form.MainTemplateId));
+                string.IsNullOrWhiteSpace(form.View) ? null : form.View, areas, form.MainTemplateId, Roundness: RoundnessOf(form.CurveAngle, form.CurveBow)));
             return result.ToActionResult(controller);
         }
         finally
@@ -96,7 +96,7 @@ internal static class MockupTemplateEndpoints
             var result = await update(new UpdateMockupTemplateRequestDto(form.Name, form.ProductType, form.X, form.Y, form.Width, form.Height,
                 baseImage, form.AllowRecolor,
                 string.IsNullOrWhiteSpace(form.GarmentColor) ? null : form.GarmentColor,
-                string.IsNullOrWhiteSpace(form.View) ? null : form.View, areas));
+                string.IsNullOrWhiteSpace(form.View) ? null : form.View, areas, RoundnessOf(form.CurveAngle, form.CurveBow)));
             return result.ToActionResult(controller);
         }
         finally
@@ -118,6 +118,9 @@ internal static class MockupTemplateEndpoints
             photo?.Content.Dispose();
         }
     }
+
+    private static APCS.Application.Abstractions.Storage.MockupRoundness? RoundnessOf(double? angle, double? bow) =>
+        angle is null ? null : new(angle.Value, bow ?? 0);
 
     // The print areas sent as one JSON form field; none sent is fine (one area from X/Y/Width/Height).
     private static bool TryReadAreas(string? json, out IReadOnlyList<MockupAreaDto>? areas)

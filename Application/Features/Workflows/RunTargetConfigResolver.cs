@@ -21,7 +21,7 @@ public interface IRunTargetConfigResolver
 }
 
 public sealed class RunTargetConfigResolver(IRepository<MockupImage> assets, IRepository<Product> products,
-    IRepository<WorkflowRunGroup> groups) : IRunTargetConfigResolver
+    IRepository<WorkflowRunGroup> groups, ICurrentMockups? current = null) : IRunTargetConfigResolver
 {
     public static string TargetKey(Guid productId, string artworkGroupKey) => $"{productId:D}:{artworkGroupKey}";
 
@@ -53,7 +53,7 @@ public sealed class RunTargetConfigResolver(IRepository<MockupImage> assets, IRe
         // Every stored row takes part in finding the replaced ones: a newer composite still waiting for review replaces an
         // approved older one, so the design waits for that review instead of rendering the outdated image.
         var stored = await assets.FindAsync(x => x.ProductId == productId && x.DeletedAt == null && x.ContentHash != null, ct);
-        var owned = MockupSources.Current(stored).Where(x => x.ApprovalStatus == "approved" && x.ApprovedRevision == x.MetadataRevision).ToArray();
+        var owned = (await current.CurrentAsync(stored.ToArray(), ct)).Where(x => x.ApprovalStatus == "approved" && x.ApprovedRevision == x.MetadataRevision).ToArray();
         return string.IsNullOrEmpty(artworkGroupKey)
             ? owned
             : owned.Where(x => (x.ArtworkGroupKey ?? x.ProductId.ToString()) == artworkGroupKey).ToArray();

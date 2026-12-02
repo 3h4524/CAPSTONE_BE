@@ -29,6 +29,9 @@ public sealed class UpdateMockupTemplateValidator : AbstractValidator<UpdateMock
         RuleFor(x => x.GarmentColor)
             .Matches(MockupRules.GarmentColorPattern).WithMessage("Garment color must look like #1F2A44.")
             .When(x => x.GarmentColor is not null);
+        RuleFor(x => x.Roundness)
+            .Must(roundness => MockupRules.RoundnessProblem(roundness) is null)
+            .WithMessage(x => MockupRules.RoundnessProblem(x.Roundness)!);
         // Unlike Create, the photo is optional here — omitting it keeps the existing one.
         RuleFor(x => x.BaseImage)
             .Must(MockupImageValidators.IsSupportedImage).WithMessage("The base photo must be an image file.")

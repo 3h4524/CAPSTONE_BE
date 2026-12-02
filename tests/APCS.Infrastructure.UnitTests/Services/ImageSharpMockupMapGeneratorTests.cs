@@ -514,6 +514,32 @@ public sealed class ImageSharpMockupMapGeneratorTests
     }
 
     [TestMethod]
+    public void GenerateCutMask_GivesEachPixelTheLowestAlphaOfTheSquareAroundIt()
+    {
+        var random = new Random(7);
+        using var mask = new Image<Rgba32>(40, 30);
+        for (var y = 0; y < 30; y++)
+            for (var x = 0; x < 40; x++)
+                mask[x, y] = new Rgba32((byte)random.Next(256), 9, 8, (byte)(x is > 8 and < 30 ? random.Next(100, 256) : random.Next(120)));
+        using var stream = new MemoryStream();
+        mask.SaveAsPng(stream);
+
+        using var cut = Image.Load<Rgba32>(_generator.GenerateCutMask(stream.ToArray())!);
+
+        for (var y = 0; y < 30; y++)
+        {
+            for (var x = 0; x < 40; x++)
+            {
+                var lowest = byte.MaxValue;
+                for (var ny = Math.Max(0, y - 1); ny <= Math.Min(29, y + 1); ny++)
+                    for (var nx = Math.Max(0, x - 1); nx <= Math.Min(39, x + 1); nx++)
+                        lowest = Math.Min(lowest, mask[nx, ny].A);
+                cut[x, y].Should().Be(mask[x, y] with { A = lowest });
+            }
+        }
+    }
+
+    [TestMethod]
     public void GenerateGarmentMask_OnlyAPreviewAsksTheModelForTheQuickAnswer()
     {
         var model = new FakeGarmentSegmenter((x, y) => x < 0.5);

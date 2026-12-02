@@ -109,13 +109,14 @@ internal sealed class ImageSharpMockupMapGenerator(IGarmentSegmenter segmenter, 
         // RGB carries the fabric's shading relative to its brightest parts, so one multiply of this
         // image re-applies folds and texture on top of a flat garment color and the design.
         var white = BrightLevel(full, alpha);
-        using var mask = new Image<Rgba32>(width, height);
+        var shading = new Rgba32[full.Length];
         for (var i = 0; i < full.Length; i++)
         {
             var shade = ToByte(Math.Clamp(1 - ShadingGain * (1 - Luma(full[i]) / white), 0, 1) * 255);
-            mask[i % width, i / width] = new Rgba32(shade, shade, shade, separated ? alpha[i] : byte.MaxValue);
+            shading[i] = new Rgba32(shade, shade, shade, separated ? alpha[i] : byte.MaxValue);
         }
 
+        using var mask = Image.LoadPixelData<Rgba32>(shading, width, height);
         return new GarmentMaskResult(EncodePng(mask), coverage, covered > 0 ? luminanceSum / covered : 0, width, height);
     }
 
@@ -130,21 +131,32 @@ internal sealed class ImageSharpMockupMapGenerator(IGarmentSegmenter segmenter, 
             return null;
 
         // Each pixel takes the lowest alpha among itself and its neighbours, which moves the edge in by one pixel.
-        using var cut = new Image<Rgba32>(width, height);
+        // The lowest of a square is the lowest of its rows' lowest, so it is found along the rows and then down the columns.
+        var alongRows = new byte[pixels.Length];
         for (var y = 0; y < height; y++)
         {
             for (var x = 0; x < width; x++)
             {
                 var alpha = byte.MaxValue;
-                for (var ny = Math.Max(0, y - CutMaskInset); ny <= Math.Min(height - 1, y + CutMaskInset); ny++)
-                    for (var nx = Math.Max(0, x - CutMaskInset); nx <= Math.Min(width - 1, x + CutMaskInset); nx++)
-                        alpha = Math.Min(alpha, pixels[ny * width + nx].A);
-
-                var p = pixels[y * width + x];
-                cut[x, y] = new Rgba32(p.R, p.G, p.B, alpha);
+                var last = Math.Min(width - 1, x + CutMaskInset);
+                for (var nx = Math.Max(0, x - CutMaskInset); nx <= last; nx++)
+                    alpha = Math.Min(alpha, pixels[y * width + nx].A);
+                alongRows[y * width + x] = alpha;
+            }
+        }
+        for (var y = 0; y < height; y++)
+        {
+            var last = Math.Min(height - 1, y + CutMaskInset);
+            for (var x = 0; x < width; x++)
+            {
+                var alpha = byte.MaxValue;
+                for (var ny = Math.Max(0, y - CutMaskInset); ny <= last; ny++)
+                    alpha = Math.Min(alpha, alongRows[ny * width + x]);
+                pixels[y * width + x].A = alpha;
             }
         }
 
+        using var cut = Image.LoadPixelData<Rgba32>(pixels, width, height);
         return EncodePng(cut);
     }
 

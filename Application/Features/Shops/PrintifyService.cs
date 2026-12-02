@@ -7,6 +7,7 @@ using APCS.Application.Abstractions.Commerce;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
 using APCS.Application.Common.Validation;
+using APCS.Application.Features.BatchMockups.Common;
 using APCS.Application.Features.ListingContent;
 using APCS.Application.Features.Shops.Common;
 using APCS.Application.Features.Shops.Dtos.Request;
@@ -46,7 +47,8 @@ public sealed class PrintifyService(
     IValidator<PublishPrintifyProductRequestDto> publishValidator,
     ILogger<PrintifyService> logger,
     IPrintFileSource? printFiles = null,
-    IListingPace? pace = null) : IPrintifyService
+    IListingPace? pace = null,
+    ICurrentMockups? current = null) : IPrintifyService
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan CatalogLifetime = TimeSpan.FromDays(1);
@@ -185,7 +187,7 @@ public sealed class PrintifyService(
             return Result.Failure<IReadOnlyList<PrintifyBlueprintDto>>(access.Error);
         try
         {
-            var blueprints = await CachedAsync("printify:blueprints:v1", () => printify.GetBlueprintsAsync(access.Value.Token, cancellationToken), cancellationToken);
+            var blueprints = await CachedAsync("printify:blueprints:v2", () => printify.GetBlueprintsAsync(access.Value.Token, cancellationToken), cancellationToken);
             return Result.Success(RankBlueprints(blueprints, query));
         }
         catch (PrintifyApiException exception)
@@ -346,17 +348,22 @@ public sealed class PrintifyService(
         var areas = selected.SelectMany(variant => variant.Placeholders).Where(area => area.Position == position).ToArray();
         var areaWidth = areas.Max(area => area.Width);
         var areaHeight = areas.Max(area => area.Height);
-        var placement = sides.FrontId is { } frontId
-            ? await MockupPlacementAsync(productId, frontId, design, areaWidth, areaHeight, cancellationToken)
+        // A round product is printed as its design is arranged on it: every copy, whichever mock-ups show them.
+        var arranged = sides.FrontId is { } shownMockupId
+            ? await ArrangedAsync(productId, shownMockupId, design, areaWidth, areaHeight, cancellationToken)
+            : PrintArrangement.None;
+        var placement = arranged.Copies.Count > 0 ? arranged.Copies[0]
+            : sides.FrontId is { } frontId ? await MockupPlacementAsync(productId, frontId, design, areaWidth, areaHeight, cancellationToken)
             : new PrintPlacement(request.X, request.Y, request.Scale);
-        var printWidth = placement.PrintedWidthPx(areaWidth);
+        var printWidth = arranged.DesignWidthPx ?? arranged.Copies.Append(placement).Max(copy => copy.PrintedWidthPx(areaWidth));
 
         // Each other side the mock-ups print the design on goes on Printify's area for it, placed as that mock-up shows.
-        var morePlacements = new List<PrintifyPlacement>();
+        var morePlacements = arranged.Copies.Skip(1).Select(copy => new PrintifyPlacement(position, copy.Scale, copy.X, copy.Y, copy.Angle)).ToList();
         var sideWarnings = new List<string>();
-        foreach (var (view, sideMockupId) in sides.Others)
+        foreach (var (view, sideMockupId) in arranged.Copies.Count > 0 ? [] : sides.Others)
         {
-            var sidePosition = PrintifyPositionOf(view);
+            // The places of a round product are all in the one print area that goes around it.
+            var sidePosition = WrapPlaces.All.Contains(view) && sides.OnePrintArea ? position : PrintifyPositionOf(view);
             var sideAreas = selected.Select(variant => variant.Placeholders.FirstOrDefault(area => area.Position == sidePosition)).ToArray();
             if (sidePosition is null || sideAreas.Any(area => area is null))
             {
@@ -379,7 +386,7 @@ public sealed class PrintifyService(
             selected.Select(variant => variant.Size).OfType<string>().Distinct().ToArray(),
             // Printify passes the description on to Etsy, so it carries the AI disclosure Etsy requires.
             title, EtsyListingText.WithAiDisclosure(request.Description), tags, request.Price, placement.Scale, position, placement.X, placement.Y,
-            morePlacements.Count == 0 ? null : morePlacements, placement.Angle);
+            morePlacements.Count == 0 ? null : morePlacements, placement.Angle, arranged.SheetUrl);
         var payloadJson = JsonSerializer.Serialize(payload, Json);
         var key = $"product:{productId}:create:{Hash(payloadJson)}";
 
@@ -446,14 +453,15 @@ public sealed class PrintifyService(
 
         PrintifyProduct created;
         // A design narrower than its print is sent enlarged to the print's width, so Printify gets the pixels it prints.
-        var printFile = design.ImageWidthPx < printWidth ? printFiles?.Resized(design.ImageUrl, design.ImageWidthPx, design.ImageHeightPx, printWidth) : null;
+        // A pattern is sent as the one picture its mock-ups show, which is as wide as the print.
+        var printFile = arranged.SheetUrl is null && design.ImageWidthPx < printWidth ? printFiles?.Resized(design.ImageUrl, design.ImageWidthPx, design.ImageHeightPx, printWidth) : null;
         try
         {
             // Printify fetches the design from its public URL: the recommended route for large files.
             PrintifyUploadedImage image;
             try
             {
-                image = await printify.UploadImageAsync(token, ProductDesigns.FileName(design, 1), printFile ?? design.ImageUrl, cancellationToken);
+                image = await printify.UploadImageAsync(token, ProductDesigns.FileName(design, 1), arranged.SheetUrl ?? printFile ?? design.ImageUrl, cancellationToken);
             }
             catch (PrintifyApiException exception) when (printFile is not null && exception.Kind is PrintifyFailureKind.Rejected or PrintifyFailureKind.Unavailable)
             {
@@ -630,6 +638,57 @@ public sealed class PrintifyService(
         }
     }
 
+    /// <summary>How a design is arranged on the print of a round product.</summary>
+    /// <param name="Copies">The copies of it, from left to right; of a pattern, its one picture.</param>
+    /// <param name="SheetUrl">The picture a pattern is printed as, instead of the design.</param>
+    /// <param name="DesignWidthPx">How wide the largest copy on that picture is printed.</param>
+    private sealed record PrintArrangement(IReadOnlyList<PrintPlacement> Copies, string? SheetUrl = null, int? DesignWidthPx = null)
+    {
+        public static readonly PrintArrangement None = new([]);
+    }
+
+    /// <summary>
+    /// How the design is arranged on the round product a mock-up shows. Nothing for a mock-up of anything else, or of a job
+    /// that keeps no arrangement.
+    /// </summary>
+    private async Task<PrintArrangement> ArrangedAsync(Guid productId, Guid mockupId, DesignImage design, int areaWidth, int areaHeight,
+        CancellationToken cancellationToken)
+    {
+        var shown = await mockups.Query()
+            .Where(mockup => mockup.Id == mockupId && mockup.ProductId == productId && mockup.DeletedAt == null && mockup.MockupTemplateId != null)
+            .Select(mockup => new
+            {
+                mockup.DesignImageId,
+                TemplateId = mockup.MockupTemplateId!.Value,
+                Area = mockup.MockupTemplate!.PrintAreaConfig,
+                Job = mockup.BatchJobProduct != null ? mockup.BatchJobProduct.BatchJob.Config : null,
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (shown?.DesignImageId is not Guid designId || WrapPlaces.Of(shown.Area) is null)
+            return PrintArrangement.None;
+        var items = BatchMockups.Common.WrapLayouts.Of(shown.Job, designId, BatchMockups.Common.MockupRules.MainTemplateId(shown.Area) ?? shown.TemplateId) ?? [];
+        if (BatchMockups.Common.WrapLayouts.NeedsSheet(items))
+            return BatchMockups.Common.WrapLayouts.AspectOf(shown.Area) is { } aspect && SheetUrl(design, BatchMockups.Common.WrapLayouts.SheetOf(designId, items, aspect).StorageKey) is { } url
+                ? new PrintArrangement([new PrintPlacement(0.5, 0.5, 1)], url,
+                    (int)Math.Ceiling(BatchMockups.Common.WrapLayouts.CopiesOf(items.Select(item => item with { Pattern = null }), design.ImageWidthPx, design.ImageHeightPx, areaWidth, areaHeight)
+                        .Max(copy => copy.Width)))
+                : PrintArrangement.None;
+        return new PrintArrangement(items
+            .OrderBy(item => item.X + item.Width / 2)
+            .Select(item => PrintPlacement.FromMockup(new MockupPosition(0, 0, areaWidth, areaHeight),
+                new MockupPosition((int)Math.Round(item.X * areaWidth), (int)Math.Round(item.Y * areaHeight),
+                    Math.Max(1, (int)Math.Round(item.Width * areaWidth)), Math.Max(1, (int)Math.Round(item.Height * areaHeight))),
+                design.ImageWidthPx, design.ImageHeightPx, areaWidth, areaHeight, item.Rotation))
+            .ToList());
+    }
+
+    // The pictures made of a design are stored beside it.
+    private static string? SheetUrl(DesignImage design, string sheetKey)
+    {
+        var at = design.ImageUrl.LastIndexOf(design.StorageKey, StringComparison.Ordinal);
+        return at < 0 ? null : $"{design.ImageUrl[..at]}{sheetKey}.png";
+    }
+
     /// <summary>
     /// Where the design sits on an approved mock-up of this product, as a placement in Printify's print area. The
     /// template's print area stands for Printify's; a box the seller moved or resized on the mock-up places the design in
@@ -673,8 +732,15 @@ public sealed class PrintifyService(
                     : entry.Value.Areas?.FirstOrDefault(area => area.Key == BatchMockups.Common.MockupRules.MainAreaKey))
                 .FirstOrDefault(box => box is not null);
         var box = own ?? placed;
-        return PrintPlacement.FromMockup(frame, BatchMockups.Common.MockupRules.AreaPosition(box), design.ImageWidthPx, design.ImageHeightPx,
-            areaWidth, areaHeight, box.Rotation);
+        var boxed = BatchMockups.Common.MockupRules.AreaPosition(box);
+        // On a round product both are taken on the unrolled print, as the mock-up draws the design there.
+        if (BatchMockups.Common.MockupRules.CurveOf(shown.Area) is { } curve)
+            (frame, boxed) = (curve.Unroll(frame), curve.Unroll(boxed));
+        // A mug's photo shows one side of the print that wraps around it: the design is placed in that part.
+        return BatchMockups.Common.MockupRules.PrintifyBoxOf(shown.Area) is { } part
+            ? PrintPlacement.FromMockup(frame, boxed, design.ImageWidthPx, design.ImageHeightPx,
+                (int)Math.Round(areaWidth * part.Width), (int)Math.Round(areaHeight * part.Height), box.Rotation).Within(part)
+            : PrintPlacement.FromMockup(frame, boxed, design.ImageWidthPx, design.ImageHeightPx, areaWidth, areaHeight, box.Rotation);
     }
 
     /// <summary>
@@ -852,7 +918,7 @@ public sealed class PrintifyService(
             .OrderByDescending(blueprint => words.All(word => blueprint.Title.Contains(word, StringComparison.OrdinalIgnoreCase)))
             .ThenBy(blueprint => blueprint.Title.Length)
             .Take(30)
-            .Select(blueprint => new PrintifyBlueprintDto(blueprint.Id, blueprint.Title, blueprint.Brand, blueprint.Model, blueprint.ImageUrl))
+            .Select(blueprint => new PrintifyBlueprintDto(blueprint.Id, blueprint.Title, blueprint.Brand, blueprint.Model, blueprint.ImageUrl, blueprint.ImageUrls))
             .ToArray();
     }
 
@@ -884,14 +950,16 @@ public sealed class PrintifyService(
         products.Query().Where(product => product.Id == productId && product.UserId == userId && product.DeletedAt == null)
             .SingleOrDefaultAsync(cancellationToken);
 
-    private async Task<IReadOnlyList<MockupImage>> ApprovedMockupsAsync(Guid productId, CancellationToken cancellationToken) =>
-        await mockups.Query()
+    private async Task<IReadOnlyList<MockupImage>> ApprovedMockupsAsync(Guid productId, CancellationToken cancellationToken)
+    {
+        var approved = await mockups.Query()
             .Include(mockup => mockup.MockupTemplate)
             .Where(mockup => mockup.ProductId == productId && mockup.DeletedAt == null && mockup.ApprovalStatus == "approved"
                 && mockup.ApprovedRevision == mockup.MetadataRevision)
             .OrderBy(mockup => mockup.CreatedAt)
-            .Take(Validators.PublishEtsyDraftValidator.MaxImages)
             .ToListAsync(cancellationToken);
+        return (await current.SellableAsync(approved, cancellationToken)).Take(Validators.PublishEtsyDraftValidator.MaxImages).ToArray();
+    }
 
     private static T? Deserialize<T>(string? json) where T : class
     {
@@ -918,12 +986,12 @@ public sealed class PrintifyService(
         Guid DesignId, long BlueprintId, string? BlueprintTitle, long PrintProviderId, string? PrintProviderTitle,
         IReadOnlyList<long> VariantIds, IReadOnlyList<string> Colors, IReadOnlyList<string> Sizes,
         string Title, string Description, IReadOnlyList<string> Tags, decimal Price, double Scale, string Position, double X = 0.5, double Y = 0.5,
-        IReadOnlyList<PrintifyPlacement>? MorePlacements = null, int Angle = 0)
+        IReadOnlyList<PrintifyPlacement>? MorePlacements = null, int Angle = 0, string? SheetUrl = null)
     {
         public bool MakesSameProductAs(CreatePayload other) =>
             DesignId == other.DesignId && BlueprintId == other.BlueprintId && PrintProviderId == other.PrintProviderId
             && VariantIds.SequenceEqual(other.VariantIds) && Price == other.Price && Position == other.Position
-            && Scale.Equals(other.Scale) && X.Equals(other.X) && Y.Equals(other.Y) && Angle == other.Angle
+            && SheetUrl == other.SheetUrl && Scale.Equals(other.Scale) && X.Equals(other.X) && Y.Equals(other.Y) && Angle == other.Angle
             && (MorePlacements ?? []).SequenceEqual(other.MorePlacements ?? []);
 
         public bool HasSameTextAs(CreatePayload other) =>
@@ -933,7 +1001,23 @@ public sealed class PrintifyService(
     /// <summary>The front mock-up a print follows, and an approved mock-up of each other side of its garment, by side.</summary>
     /// <param name="FrontId">The mock-up the main print follows: the garment's front, or the side shown when only sides are approved.</param>
     /// <param name="PrimaryView">The side that mock-up shows; null when it is not a template's photo.</param>
-    internal sealed record MockupSides(Guid? FrontId, IReadOnlyList<(string View, Guid MockupId)> Others, string? PrimaryView = null);
+    /// <param name="OnePrintArea">The sides are places of a round product, named left, center and right: they share its print area.</param>
+    internal sealed record MockupSides(Guid? FrontId, IReadOnlyList<(string View, Guid MockupId)> Others, string? PrimaryView = null, bool OnePrintArea = false);
+
+    // Each place of a round product an approved mock-up shows, the one shown first.
+    private static MockupSides PlacesShown(IReadOnlyList<MockupImage> approved, MockupImage shown, Guid mainId, bool withSides)
+    {
+        var shownPlace = WrapPlaces.Of(shown.MockupTemplate!.PrintAreaConfig);
+        var others = new List<(string, Guid)>();
+        foreach (var place in WrapPlaces.All.Where(place => withSides && place != shownPlace))
+        {
+            var ofPlace = approved.FirstOrDefault(mockup => mockup.MockupTemplate is { } template && WrapPlaces.Of(template.PrintAreaConfig) == place
+                && (BatchMockups.Common.MockupRules.MainTemplateId(template.PrintAreaConfig) ?? template.Id) == mainId);
+            if (ofPlace is not null)
+                others.Add((place, ofPlace.Id));
+        }
+        return new MockupSides(shown.Id, others, OnePrintArea: true);
+    }
 
     /// <summary>
     /// Only other sides of the garment are approved, not its front: the one shown is printed on its own Printify area
@@ -981,16 +1065,18 @@ public sealed class PrintifyService(
     /// </summary>
     private async Task<MockupSides> MockupSidesAsync(Guid productId, Guid shownId, bool withSides, CancellationToken cancellationToken)
     {
-        var approved = await mockups.Query()
+        var approved = await current.SellableAsync(await mockups.Query()
             .Include(mockup => mockup.MockupTemplate)
             .Where(mockup => mockup.ProductId == productId && mockup.DeletedAt == null && mockup.ApprovalStatus == "approved"
                 && mockup.ApprovedRevision == mockup.MetadataRevision && mockup.MockupTemplate != null)
             .OrderBy(mockup => mockup.CreatedAt)
-            .ToListAsync(cancellationToken);
+            .ToListAsync(cancellationToken), cancellationToken);
         var shown = approved.FirstOrDefault(mockup => mockup.Id == shownId);
         if (shown is null)
             return new MockupSides(shownId, []);
         var mainId = BatchMockups.Common.MockupRules.MainTemplateId(shown.MockupTemplate!.PrintAreaConfig) ?? shown.MockupTemplate.Id;
+        if (WrapPlaces.Of(shown.MockupTemplate.PrintAreaConfig) is not null)
+            return PlacesShown(approved, shown, mainId, withSides);
         var front = shown.MockupTemplateId == mainId ? shown : approved.FirstOrDefault(mockup => mockup.MockupTemplateId == mainId);
         if (front is null)
             return OtherSidesOnly(approved, shown, mainId, withSides);

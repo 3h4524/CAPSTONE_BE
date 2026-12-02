@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using APCS.Application.Abstractions.Authentication;
@@ -30,6 +31,12 @@ public interface IPrintifyTemplateBuilder
     Task<Result<PrintifyTemplateJobDto>> StartForTemplateAsync(Guid templateId, StartPrintifyTemplateUpdateRequestDto request, CancellationToken cancellationToken = default);
 
     Task<Result<PrintifyTemplateJobDto>> GetAsync(Guid jobId, CancellationToken cancellationToken = default);
+
+    /// <summary>The jobs of the last hour that no template was made from yet, the newest first: what a closed window left behind.</summary>
+    Task<Result<IReadOnlyList<PrintifyTemplateJobDto>>> ListAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Forgets a job that is over, with the photos kept for it.</summary>
+    Task<Result> DismissAsync(Guid jobId, CancellationToken cancellationToken = default);
 
     /// <summary>Runs a queued job; called by the background worker. Failures end up on the job, never thrown.</summary>
     Task RunAsync(Guid jobId, CancellationToken cancellationToken = default);
@@ -66,6 +73,9 @@ public sealed class PrintifyTemplateBuilder(
 
     internal const int MaximumColors = 20;
 
+    /// <summary>The color a garment is photographed in whenever the provider makes it: the other colors are measured against it.</summary>
+    internal const string White = "White";
+
     /// <summary>Cameras tried per side: Printify shows a side from one to a few angles.</summary>
     internal const int MaximumCameras = 4;
 
@@ -73,10 +83,20 @@ public sealed class PrintifyTemplateBuilder(
     internal const double AspectTolerance = 0.08;
 
     private static readonly TimeSpan JobLifetime = TimeSpan.FromHours(1);
+    internal const int MaximumJobsListed = 10;
+
+    // Longer than any job takes: one still at work then was stopped with its server.
+    private static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan StoreLifetime = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan SheetLifetime = TimeSpan.FromDays(1);
     private static readonly IReadOnlyList<string> PreferredSizes = ["M", "L", "S", "XL"];
     private static readonly IReadOnlyList<string> DefaultSizes = ["S", "M", "L", "XL", "2XL"];
+
+    /// <summary>The ids of the jobs in <see cref="JobKey"/>, as the cache cannot list its keys.</summary>
+    internal const string JobsKey = "printify-template-jobs:v1";
+
+    // Jobs are started by hand and run in one process, so this is enough to keep the list whole.
+    private static readonly SemaphoreSlim JobsLock = new(1, 1);
 
     internal static string JobKey(Guid jobId) => $"printify-template-job:v1:{jobId:N}";
 
@@ -122,7 +142,7 @@ public sealed class PrintifyTemplateBuilder(
         var views = Normalize(request.Views);
         if (!views.Contains(MockupRules.ViewFront))
             return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.FrontRequired());
-        return await QueueAsync(request.BlueprintId, request.PrintProviderId, null, views, request.Colors, cancellationToken);
+        return await QueueAsync(request.BlueprintId, request.PrintProviderId, null, views, request.Colors, request.BaseColor, request.Curved, cancellationToken);
     }
 
     public async Task<Result<PrintifyTemplateJobDto>> StartForTemplateAsync(Guid templateId, StartPrintifyTemplateUpdateRequestDto request, CancellationToken cancellationToken = default)
@@ -135,17 +155,24 @@ public sealed class PrintifyTemplateBuilder(
             return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.TemplateNotLinked());
         if (link.PrintProviderId is not long providerId)
             return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.TemplateNotLinked());
-        return await QueueAsync(link.BlueprintId, providerId, templateId, views, request.Colors, cancellationToken);
+        // A round product has one photo and one color: there is nothing more of it to measure.
+        if (await templates.GetByIdAsync(templateId, cancellationToken) is { } template && MockupRules.CurveOf(template.PrintAreaConfig) is not null)
+            return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.CurvedFrontOnly());
+        return await QueueAsync(link.BlueprintId, providerId, templateId, views, request.Colors, request.BaseColor, false, cancellationToken);
     }
 
     private async Task<Result<PrintifyTemplateJobDto>> QueueAsync(long blueprintId, long providerId, Guid? templateId,
-        IReadOnlyList<string> views, IReadOnlyList<string>? colors, CancellationToken cancellationToken)
+        IReadOnlyList<string> views, IReadOnlyList<string>? colors, string? baseColor, bool curved, CancellationToken cancellationToken)
     {
         if (views.FirstOrDefault(view => !JobViews.Contains(view)) is { } unknown)
             return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.UnknownView(unknown));
+        if (curved && views.Any(view => view != MockupRules.ViewFront))
+            return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.CurvedFrontOnly());
         if (adminToken.Token is not { } token)
             return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.NoToken());
-        var wanted = (colors ?? []).Select(color => color.Trim()).Where(color => color.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        // A round product's mock-ups are made in its photo's own color: a mug's colors are its handle and inside, which
+        // recoloring the whole of it would not give.
+        var wanted = curved ? [] : (colors ?? []).Select(color => color.Trim()).Where(color => color.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (views.Count == 0 && wanted.Count == 0)
             return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.NothingToMeasure());
         if (wanted.Count > MaximumColors)
@@ -171,10 +198,18 @@ public sealed class PrintifyTemplateBuilder(
         if (views.FirstOrDefault(view => PositionIn(view, positions) is null) is { } notPrinted)
             return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.ViewNotPrinted(notPrinted, provider.Title));
         var made = variants.Select(variant => variant.Color).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var white = made.FirstOrDefault(color => color.Equals("White", StringComparison.OrdinalIgnoreCase));
-        if (white is null)
-            return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.NoWhite());
-        var named = new List<string> { white };
+        // White when the provider makes it; a product made in no White (a canvas tote bag) is photographed in the light
+        // color the admin chooses.
+        var baseName = made.FirstOrDefault(IsWhite) ?? (curved && made.Count == 0 ? string.Empty : null);
+        if (baseName is null)
+        {
+            if (string.IsNullOrWhiteSpace(baseColor))
+                return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.NoWhite());
+            baseName = made.FirstOrDefault(color => color.Equals(baseColor.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (baseName is null)
+                return Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.ColorNotMade(baseColor.Trim()));
+        }
+        var named = baseName.Length == 0 ? new List<string>() : [baseName];
         foreach (var color in wanted)
         {
             var match = made.FirstOrDefault(item => item.Equals(color, StringComparison.OrdinalIgnoreCase));
@@ -187,11 +222,14 @@ public sealed class PrintifyTemplateBuilder(
         var job = new PrintifyTemplateJobDto(Guid.NewGuid(), Queued, "Waiting to start", null, blueprintId, blueprint.Title, blueprint.ImageUrl,
             providerId, provider.Title, templateId, views, named, [], [], [],
             variants.Select(variant => variant.Size).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-            timeProvider.GetUtcNow());
+            timeProvider.GetUtcNow(), baseName, curved);
         await cache.SetAsync(JobKey(job.JobId), job, JobLifetime, cancellationToken);
+        await UpdateJobsAsync(ids => ids.Prepend(job.JobId), cancellationToken);
         queue.Enqueue(job.JobId);
         return Result.Success(job);
     }
+
+    private static bool IsWhite(string color) => color.Equals(White, StringComparison.OrdinalIgnoreCase);
 
     private static List<string> Normalize(IReadOnlyList<string>? views) =>
         (views ?? []).Select(view => view.Trim().ToLowerInvariant()).Where(view => view.Length > 0).Distinct().ToList();
@@ -201,146 +239,244 @@ public sealed class PrintifyTemplateBuilder(
             ? Result.Success(job)
             : Result.Failure<PrintifyTemplateJobDto>(PrintifyTemplateErrors.JobNotFound());
 
+    public async Task<Result<IReadOnlyList<PrintifyTemplateJobDto>>> ListAsync(CancellationToken cancellationToken = default)
+    {
+        var jobs = new List<PrintifyTemplateJobDto>();
+        foreach (var id in await cache.GetAsync<Guid[]>(JobsKey, cancellationToken) ?? [])
+        {
+            if (await cache.GetAsync<PrintifyTemplateJobDto>(JobKey(id), cancellationToken) is { } job)
+                jobs.Add(job);
+        }
+        return Result.Success<IReadOnlyList<PrintifyTemplateJobDto>>(jobs);
+    }
+
+    public async Task<Result> DismissAsync(Guid jobId, CancellationToken cancellationToken = default)
+    {
+        if (await cache.GetAsync<PrintifyTemplateJobDto>(JobKey(jobId), cancellationToken) is not { } job)
+            return Result.Success();
+        // A job at work goes on and would write itself back.
+        if (job.Status is not (Done or Failed) && timeProvider.GetUtcNow() - job.CreatedAt < StuckAfter)
+            return Result.Failure(PrintifyTemplateErrors.JobStillRunning());
+        await ForgetAsync(job);
+        return Result.Success();
+    }
+
+    // The job, its place in the list and the photos kept for it.
+    private async Task ForgetAsync(PrintifyTemplateJobDto job)
+    {
+        await cache.RemoveAsync(JobKey(job.JobId), CancellationToken.None);
+        await UpdateJobsAsync(ids => ids.Where(id => id != job.JobId), CancellationToken.None);
+        await Task.WhenAll(job.Sides.SelectMany(side => side.Candidates.Select(item => ForgetPhotoAsync(job.JobId, side.View, item.Camera))));
+    }
+
+    private async Task ForgetPhotoAsync(Guid jobId, string view, string camera)
+    {
+        try
+        {
+            await images.DeleteImageAsync(ProbePhotoKey(jobId, view, camera), CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            logger.LogInformation(exception, "A measured Printify photo of job {JobId} could not be removed.", jobId);
+        }
+    }
+
+    private async Task UpdateJobsAsync(Func<IEnumerable<Guid>, IEnumerable<Guid>> change, CancellationToken cancellationToken)
+    {
+        await JobsLock.WaitAsync(cancellationToken);
+        try
+        {
+            var ids = await cache.GetAsync<Guid[]>(JobsKey, cancellationToken) ?? [];
+            await cache.SetAsync(JobsKey, change(ids).Take(MaximumJobsListed).ToArray(), JobLifetime, cancellationToken);
+        }
+        finally
+        {
+            JobsLock.Release();
+        }
+    }
+
     public async Task RunAsync(Guid jobId, CancellationToken cancellationToken = default)
     {
         var job = await cache.GetAsync<PrintifyTemplateJobDto>(JobKey(jobId), cancellationToken);
         if (job is null || job.Status != Queued)
             return;
 
-        var probes = new List<string>();
-        long shopId = 0;
-        var token = adminToken.Token;
+        var started = timeProvider.GetTimestamp();
+        JobRun? run = null;
         try
         {
-            if (token is null)
-                throw new JobFailure(PrintifyTemplateErrors.NoToken().Message);
-            job = await StepAsync(job, "Finding the Printify store", cancellationToken);
-            shopId = await StoreAsync(token, cancellationToken);
-            job = await StepAsync(job, "Uploading the calibration sheets", cancellationToken);
-            var sheets = await SheetsAsync(token, refresh: false, cancellationToken);
-
-            var variants = await catalog.VariantsAsync(token, job.BlueprintId, job.PrintProviderId, cancellationToken);
-            var chosen = job.Colors.Select(color => PickVariant(variants, color)).OfType<PrintifyCatalogVariant>().ToList();
-            var white = chosen.FirstOrDefault(variant => string.Equals(variant.Color, "White", StringComparison.OrdinalIgnoreCase))
-                ?? throw new JobFailure(PrintifyTemplateErrors.NoWhite().Message);
-            var printed = variants.SelectMany(variant => variant.Placeholders).Select(area => area.Position).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            string PositionOfView(string view) => PositionIn(view, printed) ?? PositionOf(view);
-            var positions = job.Views.Select(PositionOfView).ToList();
-
-            IReadOnlyList<PrintifyProductImage> sheetImages = [];
-            if (positions.Count > 0)
+            try
             {
-                job = await StepAsync(job, "Printing the calibration sheet on a temporary product", cancellationToken);
-                var sheetProduct = await ProbeAsync(token, shopId, job, [white.Id], image: uploaded => uploaded.CalibrationId, positions, sheets, cancellationToken);
-                probes.Add(sheetProduct.Id);
-                sheetImages = await ImagesAsync(token, shopId, sheetProduct, cancellationToken);
+                if (adminToken.Token is not { } token)
+                    throw new JobFailure(PrintifyTemplateErrors.NoToken().Message);
+                job = await StepAsync(job, "Finding the Printify store", cancellationToken);
+                var shopId = await StoreAsync(token, cancellationToken);
+                job = await StepAsync(job, "Uploading the calibration sheets", cancellationToken);
+                var sheets = await SheetsAsync(token, refresh: false, cancellationToken);
+                // Products made side by side share one renewal of the sheets.
+                run = new JobRun(jobId, token, shopId, sheets, new Lazy<Task<ProbeSheets>>(() => SheetsAsync(token, refresh: true, cancellationToken)));
+                var variants = await catalog.VariantsAsync(token, job.BlueprintId, job.PrintProviderId, cancellationToken);
+                job = job.Curved
+                    ? await MeasureCurvedAsync(job, run, variants, cancellationToken)
+                    : await MeasureFlatAsync(job, run, variants, cancellationToken);
             }
-            job = await StepAsync(job, "Printing a bare garment on a temporary product", cancellationToken);
-            var bareProduct = await ProbeAsync(token, shopId, job, chosen.Select(variant => variant.Id).ToList(), image: uploaded => uploaded.BlankId,
-                positions.Count > 0 ? positions : [PositionOfView(MockupRules.ViewFront)], sheets, cancellationToken);
-            probes.Add(bareProduct.Id);
-            var bareImages = await ImagesAsync(token, shopId, bareProduct, cancellationToken);
-            var colorOf = await ColorsOfImagesAsync(token, job.BlueprintId, bareImages, chosen, cancellationToken);
-
-            job = await StepAsync(job, "Reading the mock-ups", cancellationToken);
-            var downloads = new Dictionary<string, byte[]>();
-            async Task<byte[]> DownloadAsync(string src)
+            catch (JobFailure failure)
             {
-                if (!downloads.TryGetValue(src, out var bytes))
-                    downloads[src] = bytes = await calibrator.DownloadMockupAsync(src, cancellationToken);
-                return bytes;
+                job = (atWork ?? job) with { Status = Failed, Step = null, Error = failure.Message };
             }
-            PrintifyProductImage? BareOf(string camera, string color) =>
-                bareImages.FirstOrDefault(image => CameraOf(image.Src) == camera && colorOf.TryGetValue(image.Src, out var own)
-                    && string.Equals(own, color, StringComparison.OrdinalIgnoreCase));
-
-            var warnings = new List<string>();
-            var sides = new List<PrintifySideResultDto>();
-            foreach (var view in job.Views)
+            catch (PrintifyApiException exception)
             {
-                var position = PositionOfView(view);
-                var placeholder = white.Placeholders.FirstOrDefault(area => string.Equals(area.Position, position, StringComparison.OrdinalIgnoreCase));
-                var cameras = sheetImages
-                    .Select(image => (Camera: CameraOf(image.Src), Image: image))
-                    .Where(item => ViewOfCamera(item.Camera, item.Image.Position) == view)
-                    .DistinctBy(item => item.Camera)
-                    .OrderBy(item => item.Camera == view ? 0 : 1)
-                    .Take(MaximumCameras)
-                    .ToList();
-                var candidates = new List<PrintifyCameraCandidateDto>();
-                string? problem = null;
-                foreach (var (camera, sheetImage) in cameras)
-                {
-                    if (BareOf(camera, white.Color!) is not { } bare)
-                        continue;
-                    var detection = calibrator.DetectPrintArea(await DownloadAsync(sheetImage.Src), await DownloadAsync(bare.Src));
-                    if (!detection.Found)
-                    {
-                        problem ??= detection.Problem;
-                        continue;
-                    }
-                    var area = detection.Area!;
-                    if (placeholder is { Width: > 0, Height: > 0 }
-                        && AspectWarning(view, camera, area, placeholder) is { } warning)
-                        warnings.Add(warning);
-                    var stored = await StorePhotoAsync(job.JobId, view, camera, downloads[bare.Src], cancellationToken);
-                    candidates.Add(new PrintifyCameraCandidateDto(camera, stored, detection.Width, detection.Height, area.X, area.Y, area.Width, area.Height));
-                }
-                sides.Add(new PrintifySideResultDto(view, position, candidates,
-                    candidates.Count > 0 ? null : problem ?? "Printify shows no photo of this side."));
+                job = (atWork ?? job) with { Status = Failed, Step = null, Error = PrintifyAdminCatalog.Failure(exception).Message };
             }
-
-            job = await StepAsync(job with { Sides = sides }, "Measuring colors", cancellationToken);
-            var measured = new List<PrintifyMeasuredColorDto>();
-            if (await ColorReferenceAsync(job, sides, cancellationToken) is { } reference
-                && BareOf(reference.Camera, white.Color!) is { } whiteBare)
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                var whitePhoto = await DownloadAsync(whiteBare.Src);
-                foreach (var variant in chosen)
-                {
-                    var color = variant.Color!;
-                    if (BareOf(reference.Camera, color) is not { } colorImage)
-                    {
-                        warnings.Add($"Printify shows no photo of {color}, so it was not measured.");
-                        continue;
-                    }
-                    var fabric = calibrator.MeasureFabric(await DownloadAsync(colorImage.Src), whitePhoto, reference.Area);
-                    if (fabric is null)
-                    {
-                        warnings.Add($"{color} could not be measured on Printify's photo.");
-                        continue;
-                    }
-                    measured.Add(new PrintifyMeasuredColorDto(color, fabric.PhotoHex,
-                        string.Equals(color, white.Color, StringComparison.OrdinalIgnoreCase) ? "#FFFFFF" : fabric.RecolorHex));
-                }
+                job = atWork ?? job;
+                logger.LogError(exception, "Printify template job {JobId} failed at \"{Step}\".", jobId, job.Step);
+                job = job with { Status = Failed, Step = null, Error = FailureMessage(job.Step, exception) };
             }
-            else if (chosen.Count > 1)
-            {
-                warnings.Add("The colors were not measured: no photo of the front was found.");
-            }
-
-            job = job with { Status = Done, Step = null, Sides = sides, MeasuredColors = measured, Warnings = warnings };
-        }
-        catch (JobFailure failure)
-        {
-            job = job with { Status = Failed, Step = null, Error = failure.Message };
-        }
-        catch (PrintifyApiException exception)
-        {
-            job = job with { Status = Failed, Step = null, Error = PrintifyAdminCatalog.Failure(exception).Message };
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            logger.LogError(exception, "Printify template job {JobId} failed at \"{Step}\".", jobId, job.Step);
-            job = job with { Status = Failed, Step = null, Error = FailureMessage(job.Step, exception) };
+            // The admin goes on from here, without waiting for the products to be deleted.
+            await cache.SetAsync(JobKey(jobId), job, JobLifetime, CancellationToken.None);
+            logger.LogInformation("Printify template job {JobId} is {Status} after {Seconds:0.0} s.", jobId, job.Status, SecondsSince(started));
         }
         finally
         {
             // Never left in the store, whatever happened above.
-            foreach (var productId in probes)
-                await DeleteProbeAsync(token!, shopId, productId);
+            if (run is not null)
+                await Task.WhenAll(run.Probes.Select(productId => DeleteProbeAsync(run, productId)));
         }
-        await cache.SetAsync(JobKey(jobId), job, JobLifetime, CancellationToken.None);
+        if (run is not null)
+            await run.Ahead;
+    }
+
+    // The photos a template is likely made of are prepared for saving while the job goes on and while the admin looks at
+    // them, one after another: the model that finds the product takes seconds of every core per photo.
+    private void PrepareAhead(JobRun run, IEnumerable<string> sources, bool round, CancellationToken cancellationToken)
+    {
+        if (!mapService.IsAvailable)
+            return;
+        foreach (var src in sources.Where(run.AheadOf.Add))
+            run.Ahead = PrepareNextAsync(run.Ahead, run, src, round, cancellationToken);
+    }
+
+    // Never fails: a photo that could not be prepared now is prepared when it is saved.
+    private async Task PrepareNextAsync(Task previous, JobRun run, string src, bool round, CancellationToken cancellationToken)
+    {
+        await previous;
+        try
+        {
+            // Saved, dismissed or failed meanwhile.
+            if (await cache.GetAsync<PrintifyTemplateJobDto>(JobKey(run.JobId), cancellationToken) is not { Status: not Failed })
+                return;
+            var started = timeProvider.GetTimestamp();
+            await mapService.PrepareAheadAsync(await PhotoAsync(run, src, cancellationToken), round, cancellationToken);
+            logger.LogInformation("Printify template job {JobId}: prepared a photo ahead of saving in {Seconds:0.0} s.", run.JobId, SecondsSince(started));
+        }
+        catch (Exception exception)
+        {
+            logger.LogInformation(exception, "A photo of Printify template job {JobId} could not be prepared ahead of saving.", run.JobId);
+        }
+    }
+
+    /// <summary>The cameras the dialog has chosen when it opens: the first of each place, the template's own place first.</summary>
+    internal static IEnumerable<string> SuggestedCameras(IEnumerable<(string Camera, string Place)> candidates) =>
+        candidates.GroupBy(item => item.Place).OrderBy(group => group.Key == WrapPlaces.Center ? 0 : 1).Select(group => group.First().Camera);
+
+    private async Task<PrintifyTemplateJobDto> MeasureFlatAsync(PrintifyTemplateJobDto job, JobRun run,
+        IReadOnlyList<PrintifyCatalogVariant> variants, CancellationToken cancellationToken)
+    {
+        var chosen = job.Colors.Select(color => PickVariant(variants, color)).OfType<PrintifyCatalogVariant>().ToList();
+        var bareVariant = chosen.FirstOrDefault(variant => string.Equals(variant.Color, job.BaseColor, StringComparison.OrdinalIgnoreCase))
+            ?? throw new JobFailure(PrintifyTemplateErrors.ColorNotMade(job.BaseColor).Message);
+        var printed = variants.SelectMany(variant => variant.Placeholders).Select(area => area.Position).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        string PositionOfView(string view) => PositionIn(view, printed) ?? PositionOf(view);
+        var positions = job.Views.Select(PositionOfView).ToList();
+
+        job = await StepAsync(job, positions.Count > 0 ? "Printing the calibration sheet on a temporary product" : "Printing a bare garment on a temporary product", cancellationToken);
+        var printing = positions.Count > 0
+            ? ProbeImagesAsync(run, job, [bareVariant.Id], uploaded => uploaded.CalibrationId, positions, cancellationToken)
+            : Task.FromResult<IReadOnlyList<PrintifyProductImage>>([]);
+        var baring = ProbeImagesAsync(run, job, chosen.Select(variant => variant.Id).ToList(), uploaded => uploaded.BlankId,
+            positions.Count > 0 ? positions : [PositionOfView(MockupRules.ViewFront)], cancellationToken);
+        await Task.WhenAll(printing, baring);
+        var (sheetImages, bareImages) = (await printing, await baring);
+        var colorOf = await ColorsOfImagesAsync(run.Token, job.BlueprintId, bareImages, chosen, cancellationToken);
+
+        job = await StepAsync(job, "Reading the mock-ups", cancellationToken);
+        var reading = timeProvider.GetTimestamp();
+        PrintifyProductImage? BareOf(string camera, string color) =>
+            bareImages.FirstOrDefault(image => CameraOf(image.Src) == camera && colorOf.TryGetValue(image.Src, out var own)
+                && string.Equals(own, color, StringComparison.OrdinalIgnoreCase));
+
+        var shots = job.Views
+            .SelectMany(view => sheetImages
+                .Select(image => (Camera: CameraOf(image.Src), Image: image))
+                .Where(item => ViewOfCamera(item.Camera, item.Image.Position) == view)
+                .DistinctBy(item => item.Camera)
+                .OrderBy(item => item.Camera == view ? 0 : 1)
+                .Take(MaximumCameras)
+                .Select(item => (View: view, item.Camera, item.Image.Src, Bare: BareOf(item.Camera, bareVariant.Color!)?.Src)))
+            .Where(shot => shot.Bare is not null)
+            .ToList();
+        var read = await SideBySideAsync(shots, MaximumReads, async (shot, token) =>
+        {
+            var (sheet, bare) = await BothAsync(PhotoAsync(run, shot.Src, cancellationToken), PhotoAsync(run, shot.Bare!, cancellationToken));
+            var detection = calibrator.DetectPrintArea(sheet, bare);
+            return (shot.View, shot.Camera, Bare: shot.Bare!, Detection: detection,
+                Stored: detection.Found ? await StorePhotoAsync(run, shot.View, shot.Camera, shot.Bare!, detection.Width, detection.Height, token) : null);
+        }, cancellationToken);
+        PrepareAhead(run, read.Where(shot => shot.Detection.Found).DistinctBy(shot => shot.View).Select(shot => shot.Bare), round: false, cancellationToken);
+
+        var warnings = new List<string>();
+        var sides = new List<PrintifySideResultDto>();
+        foreach (var view in job.Views)
+        {
+            var position = PositionOfView(view);
+            var placeholder = bareVariant.Placeholders.FirstOrDefault(area => string.Equals(area.Position, position, StringComparison.OrdinalIgnoreCase));
+            var ofView = read.Where(shot => shot.View == view).ToList();
+            var candidates = new List<PrintifyCameraCandidateDto>();
+            foreach (var (_, camera, _, detection, stored) in ofView.Where(shot => shot.Detection.Found))
+            {
+                var area = detection.Area!;
+                if (placeholder is { Width: > 0, Height: > 0 }
+                    && AspectWarning(view, camera, area, placeholder) is { } warning)
+                    warnings.Add(warning);
+                candidates.Add(new PrintifyCameraCandidateDto(camera, stored!, detection.Width, detection.Height, area.X, area.Y, area.Width, area.Height));
+            }
+            var problem = ofView.Where(shot => !shot.Detection.Found).Select(shot => shot.Detection.Problem).FirstOrDefault();
+            sides.Add(new PrintifySideResultDto(view, position, candidates,
+                candidates.Count > 0 ? null : problem ?? "Printify shows no photo of this side."));
+        }
+        logger.LogInformation("Printify template job {JobId}: read and stored {Count} mock-ups in {Seconds:0.0} s.", run.JobId, shots.Count, SecondsSince(reading));
+
+        job = await StepAsync(job with { Sides = sides }, "Measuring colors", cancellationToken);
+        var measuring = timeProvider.GetTimestamp();
+        var measured = new List<PrintifyMeasuredColorDto>();
+        if (await ColorReferenceAsync(job, sides, cancellationToken) is { } reference
+            && BareOf(reference.Camera, bareVariant.Color!) is { } baseBare)
+        {
+            var basePhoto = await PhotoAsync(run, baseBare.Src, cancellationToken);
+            var fabrics = await SideBySideAsync(chosen, MaximumReads, async (variant, _) =>
+                BareOf(reference.Camera, variant.Color!) is not { } colorImage
+                    ? (Shown: false, Fabric: null)
+                    : (Shown: true, Fabric: calibrator.MeasureFabric(await PhotoAsync(run, colorImage.Src, cancellationToken), basePhoto, reference.Area)), cancellationToken);
+            foreach (var (variant, (shown, fabric)) in chosen.Zip(fabrics))
+            {
+                var color = variant.Color!;
+                if (!shown)
+                    warnings.Add($"Printify shows no photo of {color}, so it was not measured.");
+                else if (fabric is null)
+                    warnings.Add($"{color} could not be measured on Printify's photo.");
+                else
+                    measured.Add(new PrintifyMeasuredColorDto(color, fabric.PhotoHex, RecolorHex(job.BaseColor, color, fabric)));
+            }
+        }
+        else if (chosen.Count > 1)
+        {
+            warnings.Add("The colors were not measured: no photo of the front was found.");
+        }
+        logger.LogInformation("Printify template job {JobId}: measured {Count} colors in {Seconds:0.0} s.", run.JobId, measured.Count, SecondsSince(measuring));
+
+        return job with { Status = Done, Step = null, Sides = sides, MeasuredColors = measured, Warnings = warnings };
     }
 
     /// <summary>
@@ -357,18 +493,24 @@ public sealed class PrintifyTemplateBuilder(
             : $"Measuring the Printify product failed while {char.ToLowerInvariant(step[0])}{step[1..]} ({reason}).";
     }
 
+    // The job as of its last step: what it was doing, and the photos it had kept, when it fails.
+    private PrintifyTemplateJobDto? atWork;
+
     private async Task<PrintifyTemplateJobDto> StepAsync(PrintifyTemplateJobDto job, string step, CancellationToken cancellationToken)
     {
         var next = job with { Status = Running, Step = step };
+        atWork = next;
         await cache.SetAsync(JobKey(job.JobId), next, JobLifetime, cancellationToken);
         return next;
     }
 
-    private async Task DeleteProbeAsync(string token, long shopId, string productId)
+    private double SecondsSince(long started) => timeProvider.GetElapsedTime(started).TotalSeconds;
+
+    private async Task DeleteProbeAsync(JobRun run, string productId)
     {
         try
         {
-            await printify.DeleteProductAsync(token, shopId, productId, CancellationToken.None);
+            await printify.DeleteProductAsync(run.Token, run.ShopId, productId, CancellationToken.None);
         }
         catch (Exception exception)
         {
@@ -380,6 +522,64 @@ public sealed class PrintifyTemplateBuilder(
     private sealed class JobFailure(string message) : Exception(message);
 
     internal sealed record ProbeSheets(string CalibrationId, string BlankId);
+
+    /// <summary>What the steps of one running job share; they work side by side.</summary>
+    private sealed record JobRun(Guid JobId, string Token, long ShopId, ProbeSheets Sheets, Lazy<Task<ProbeSheets>> RenewedSheets)
+    {
+        /// <summary>The products made so far, all deleted in the end.</summary>
+        public ConcurrentBag<string> Probes { get; } = [];
+
+        /// <summary>The mock-up photos by address, each downloaded once.</summary>
+        public ConcurrentDictionary<string, Lazy<Task<byte[]>>> Photos { get; } = new();
+
+        /// <summary>The photos being prepared for saving, one after another. Never faulted.</summary>
+        public Task Ahead { get; set; } = Task.CompletedTask;
+
+        public HashSet<string> AheadOf { get; } = [];
+    }
+
+    /// <summary>Mock-up photos downloaded and read at once: each takes some tens of megabytes while it is read.</summary>
+    internal const int MaximumReads = 4;
+
+    /// <summary>Times a mock-up photo is asked for before the job fails: one miss among many is no reason to start over.</summary>
+    internal const int MaximumDownloadAttempts = 3;
+
+    // Does the work for every item, a few at a time, and gives the results in the order of the items.
+    private static async Task<TResult[]> SideBySideAsync<TItem, TResult>(IReadOnlyList<TItem> items, int atOnce,
+        Func<TItem, CancellationToken, Task<TResult>> work, CancellationToken cancellationToken)
+    {
+        var results = new TResult[items.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, items.Count),
+            new ParallelOptions { MaxDegreeOfParallelism = atOnce, CancellationToken = cancellationToken },
+            async (index, token) => results[index] = await work(items[index], token));
+        return results;
+    }
+
+    private static async Task<(T First, T Second)> BothAsync<T>(Task<T> first, Task<T> second)
+    {
+        await Task.WhenAll(first, second);
+        return (await first, await second);
+    }
+
+    // Takes the job's own token, as a photo is shared by the reads that need it.
+    private Task<byte[]> PhotoAsync(JobRun run, string src, CancellationToken cancellationToken) =>
+        run.Photos.GetOrAdd(src, _ => new Lazy<Task<byte[]>>(() => DownloadAsync(src, cancellationToken))).Value;
+
+    private async Task<byte[]> DownloadAsync(string src, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await calibrator.DownloadMockupAsync(src, cancellationToken);
+            }
+            catch (HttpRequestException exception) when (attempt < MaximumDownloadAttempts)
+            {
+                logger.LogInformation(exception, "A Printify mock-up photo could not be downloaded (attempt {Attempt}).", attempt);
+                await Task.Delay(TimeSpan.FromSeconds(attempt), timeProvider, cancellationToken);
+            }
+        }
+    }
 
     private static string TokenKey(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)))[..16];
 
@@ -409,34 +609,267 @@ public sealed class PrintifyTemplateBuilder(
         return sheets;
     }
 
-    // A sheet removed from the account since it was uploaded is uploaded again once.
-    private async Task<PrintifyProduct> ProbeAsync(string token, long shopId, PrintifyTemplateJobDto job, IReadOnlyList<long> variantIds,
-        Func<ProbeSheets, string> image, IReadOnlyList<string> positions, ProbeSheets sheets, CancellationToken cancellationToken)
+    // A product made to be photographed, and its mock-ups. Several are made at once, so a job never waits for one to start the next.
+    private async Task<IReadOnlyList<PrintifyProductImage>> ProbeImagesAsync(JobRun run, PrintifyTemplateJobDto job, IReadOnlyList<long> variantIds,
+        Func<ProbeSheets, string> image, IReadOnlyList<string> positions, CancellationToken cancellationToken, double x = 0.5, double scale = 1)
     {
-        PrintifyProbeProduct Probe(ProbeSheets current) => new(ProbeTitle, job.BlueprintId, job.PrintProviderId, variantIds, image(current), positions);
+        var started = timeProvider.GetTimestamp();
+        var product = await ProbeAsync(run, job, variantIds, image, positions, x, scale, cancellationToken);
+        run.Probes.Add(product.Id);
+        var made = SecondsSince(started);
+        var found = await ImagesAsync(run, product, cancellationToken);
+        logger.LogInformation("Printify template job {JobId}: a temporary product was made in {Made:0.0} s and its {Count} mock-ups were ready {Waited:0.0} s later.",
+            run.JobId, made, found.Count, SecondsSince(started) - made);
+        return found;
+    }
+
+    // A sheet removed from the account since it was uploaded is uploaded again once; a product refused for too many requests
+    // was not made, and is asked for again once.
+    private async Task<PrintifyProduct> ProbeAsync(JobRun run, PrintifyTemplateJobDto job, IReadOnlyList<long> variantIds,
+        Func<ProbeSheets, string> image, IReadOnlyList<string> positions, double x, double scale, CancellationToken cancellationToken)
+    {
+        Task<PrintifyProduct> MakeAsync(ProbeSheets sheets) => printify.CreateProbeProductAsync(run.Token, run.ShopId,
+            new PrintifyProbeProduct(ProbeTitle, job.BlueprintId, job.PrintProviderId, variantIds, image(sheets), positions, x, scale), cancellationToken);
         try
         {
-            return await printify.CreateProbeProductAsync(token, shopId, Probe(sheets), cancellationToken);
+            return await MakeAsync(run.Sheets);
         }
         catch (PrintifyApiException exception) when (exception.Kind == PrintifyFailureKind.Rejected)
         {
-            return await printify.CreateProbeProductAsync(token, shopId, Probe(await SheetsAsync(token, refresh: true, cancellationToken)), cancellationToken);
+            return await MakeAsync(await run.RenewedSheets.Value);
+        }
+        catch (PrintifyApiException exception) when (exception.Kind == PrintifyFailureKind.RateLimited)
+        {
+            await Task.Delay(RateLimitPause, timeProvider, cancellationToken);
+            return await MakeAsync(run.Sheets);
         }
     }
 
-    // Printify may take a moment to make a new product's mock-ups.
-    private async Task<IReadOnlyList<PrintifyProductImage>> ImagesAsync(string token, long shopId, PrintifyProduct product, CancellationToken cancellationToken)
+    private static readonly TimeSpan RateLimitPause = TimeSpan.FromSeconds(5);
+
+    // ---- A round product: its print wraps around it, and a photo shows one side of that ----
+
+    /// <summary>
+    /// How much of a round product one side of the print covers: less than the quarter turn between its sides, so the
+    /// design can be on several of them without touching itself.
+    /// </summary>
+    internal const double SideAngle = 88;
+
+    /// <summary>A strip narrower than this is too little of the product to place a design on.</summary>
+    internal const double MinimumSideAngle = 40;
+
+    /// <summary>Print pixels per radian around a mug: its radius, about 1.6 inches, at Printify's 300 DPI.</summary>
+    internal const double PixelsPerRadian = 480;
+
+    /// <summary>Cameras tried per side of a round product.</summary>
+    internal const int MaximumCurvedCameras = 8;
+
+    /// <summary>A side of the print of a round product: the strip of the print area it is, and the degrees it covers.</summary>
+    internal sealed record WrapSide(string Name, MockupPrintBox Box, double Angle);
+
+    /// <summary>
+    /// The sides of a print that wraps around a product, opposite the handle (the middle of the print) and a quarter turn
+    /// to its left and right, as far as the print reaches. Each is as high as the print.
+    /// </summary>
+    internal static IReadOnlyList<WrapSide> WrapSides(PrintifyPlaceholder area)
+    {
+        var quarter = Math.PI / 2 * PixelsPerRadian;
+        return new[] { ("center", 0.0), ("left", -quarter), ("right", quarter) }
+            .Select(side => SideAt(side.Item1, area.Width / 2.0 + side.Item2, area))
+            .OfType<WrapSide>()
+            .ToList();
+    }
+
+    /// <summary>
+    /// The strip around this place of the print, narrower where the print ends sooner, so that it stays in the middle of
+    /// what faces the camera; null when hardly any of it is printed.
+    /// </summary>
+    private static WrapSide? SideAt(string name, double center, PrintifyPlaceholder area)
+    {
+        var half = Math.Min(SideAngle / 2 * Math.PI / 180 * PixelsPerRadian, Math.Min(center, area.Width - center));
+        var angle = 2 * half / PixelsPerRadian * 180 / Math.PI;
+        return angle < MinimumSideAngle ? null
+            : new WrapSide(name, new MockupPrintBox((center - half) / area.Width, 0, 2 * half / area.Width, 1), angle);
+    }
+
+    private async Task<PrintifyTemplateJobDto> MeasureCurvedAsync(PrintifyTemplateJobDto job, JobRun run,
+        IReadOnlyList<PrintifyCatalogVariant> variants, CancellationToken cancellationToken)
+    {
+        var printed = variants.SelectMany(variant => variant.Placeholders).Select(area => area.Position).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var position = PositionIn(MockupRules.ViewFront, printed) ?? MockupRules.ViewFront;
+        // One with the base color, or any when the product has no color to choose: the first size made.
+        var variant = variants.FirstOrDefault(item => (job.BaseColor.Length == 0 || string.Equals(item.Color, job.BaseColor, StringComparison.OrdinalIgnoreCase))
+            && item.Placeholders.Any(area => area.Position.Equals(position, StringComparison.OrdinalIgnoreCase) && area is { Width: > 0, Height: > 0 }))
+            ?? throw new JobFailure(PrintifyTemplateErrors.ViewNotPrinted(MockupRules.ViewFront, job.PrintProviderTitle).Message);
+        var placeholder = variant.Placeholders.First(area => area.Position.Equals(position, StringComparison.OrdinalIgnoreCase));
+        Task<IReadOnlyList<PrintifyProductImage>> SheetOnAsync(WrapSide side) => ProbeImagesAsync(run, job, [variant.Id],
+            uploaded => uploaded.CalibrationId, [position], cancellationToken, side.Box.X + side.Box.Width / 2, side.Box.Width);
+
+        job = await StepAsync(job, "Printing the calibration sheet on a temporary product", cancellationToken);
+        var baring = ProbeImagesAsync(run, job, [variant.Id], uploaded => uploaded.BlankId, [position], cancellationToken);
+        var sides = WrapSides(placeholder);
+        var printing = sides.Select(SheetOnAsync).ToArray();
+        var made = await Task.WhenAll([baring, .. printing]);
+        var bareImages = made[0].DistinctBy(image => CameraOf(image.Src)).ToDictionary(image => CameraOf(image.Src), image => image.Src);
+
+        // What each camera shows best: the strip printed nearest to where it looks.
+        var seen = new Dictionary<string, CurvedView>();
+        async Task LookAsync(IReadOnlyList<(WrapSide Side, IReadOnlySet<string>? Only, IReadOnlyList<PrintifyProductImage> Images)> printedSides)
+        {
+            job = await StepAsync(job, "Reading the mock-ups", cancellationToken);
+            var started = timeProvider.GetTimestamp();
+            var shots = printedSides
+                .SelectMany(item => item.Images
+                    .Select(image => (item.Side, Camera: CameraOf(image.Src), image.Src))
+                    .Where(shot => bareImages.ContainsKey(shot.Camera) && (item.Only is null || item.Only.Contains(shot.Camera)))
+                    .DistinctBy(shot => shot.Camera)
+                    .OrderBy(shot => CameraRank(shot.Camera))
+                    .Take(MaximumCurvedCameras))
+                .ToList();
+            var views = await SideBySideAsync(shots, MaximumReads, async (shot, _) =>
+            {
+                var (sheet, bare) = await BothAsync(PhotoAsync(run, shot.Src, cancellationToken), PhotoAsync(run, bareImages[shot.Camera], cancellationToken));
+                return new CurvedView(shot.Side, calibrator.DetectCurvedArea(sheet, bare, shot.Side.Angle));
+            }, cancellationToken);
+            // Compared in the order they were printed, so the same photos always give the same choice.
+            foreach (var (shot, view) in shots.Zip(views))
+            {
+                if (!seen.TryGetValue(shot.Camera, out var known) || view.IsBetterThan(known))
+                    seen[shot.Camera] = view;
+            }
+            logger.LogInformation("Printify template job {JobId}: read {Count} mock-ups in {Seconds:0.0} s.", run.JobId, shots.Count, SecondsSince(started));
+        }
+
+        await LookAsync(sides.Zip(made.Skip(1), (side, images) => (side, (IReadOnlySet<string>?)null, images)).ToList());
+        // A mug is seldom photographed with its handle exactly to the side: the strip is printed again where each camera looks.
+        var again = SidesFacing(seen, placeholder);
+        // Those seen well by now, or about to be. Their photos stay the same whatever is printed again.
+        var reprinted = again.SelectMany(item => item.Cameras).ToHashSet();
+        PrepareAhead(run, SuggestedCameras(InOrder(seen).Where(entry => entry.Value.Detection.Found || reprinted.Contains(entry.Key))
+            .Select(entry => (entry.Key, entry.Value.Side.Name))).Select(camera => bareImages[camera]), round: true, cancellationToken);
+        if (again.Count > 0)
+        {
+            job = await StepAsync(job, "Printing the calibration sheet on a temporary product", cancellationToken);
+            var more = await Task.WhenAll(again.Select(item => SheetOnAsync(item.Side)));
+            await LookAsync(again.Zip(more, (item, images) => (item.Side, (IReadOnlySet<string>?)item.Cameras, images)).ToList());
+        }
+
+        var usable = new List<(string Camera, CurvedView View, MockupCurve Curve)>();
+        var rejected = new List<PrintifyRejectedCameraDto>();
+        foreach (var (camera, view) in InOrder(seen))
+        {
+            var detection = view.Detection;
+            var curve = detection.Area is not { } area ? null : new MockupCurve(area.X, area.Y, area.Width, area.Height, Math.Round(view.Side.Angle, 2),
+                Math.Round(detection.TopBow, 2), Math.Round(detection.BottomBow, 2),
+                Math.Round(view.Side.Box.Width * placeholder.Width / placeholder.Height, 4));
+            var problem = curve is null || !detection.Found ? detection.Problem ?? "The print does not show on this photo."
+                : !curve.IsValid || !curve.Fits(new MockupPosition(curve.X, curve.Y, curve.Width, curve.Height), detection.Width, detection.Height)
+                    ? MockupErrors.CurveNotOnPhoto().Message
+                : null;
+            if (problem is null)
+                usable.Add((camera, view, curve!));
+            else
+                rejected.Add(new PrintifyRejectedCameraDto(camera, problem));
+        }
+        PrepareAhead(run, SuggestedCameras(usable.Select(item => (item.Camera, item.View.Side.Name))).Select(camera => bareImages[camera]), round: true, cancellationToken);
+        var storing = timeProvider.GetTimestamp();
+        var candidates = await SideBySideAsync(usable, MaximumReads, async (item, token) =>
+        {
+            var (camera, view, curve) = item;
+            var label = $"{camera} ({view.Side.Name})";
+            var (width, height) = (view.Detection.Width, view.Detection.Height);
+            var stored = await StorePhotoAsync(run, MockupRules.ViewFront, label, bareImages[camera], width, height, token);
+            return new PrintifyCameraCandidateDto(label, stored, width, height, curve.X, curve.Y, curve.Width, curve.Height, curve, view.Side.Box, view.Side.Name);
+        }, cancellationToken);
+        logger.LogInformation("Printify template job {JobId}: stored {Count} photos in {Seconds:0.0} s.", run.JobId, candidates.Length, SecondsSince(storing));
+        return job with
+        {
+            Status = Done,
+            Step = null,
+            Sides = [new PrintifySideResultDto(MockupRules.ViewFront, position, candidates,
+                candidates.Length > 0 ? null : rejected.FirstOrDefault()?.Problem ?? "Printify shows no photo that faces the print.", rejected)],
+        };
+    }
+
+    private static IEnumerable<KeyValuePair<string, CurvedView>> InOrder(IReadOnlyDictionary<string, CurvedView> seen) =>
+        seen.OrderBy(entry => CameraRank(entry.Key)).ThenByDescending(entry => entry.Value.Detection.Area?.Width ?? 0);
+
+    /// <summary>What a camera shows of the strip printed on one side.</summary>
+    internal sealed record CurvedView(WrapSide Side, CurvedAreaDetection Detection)
+    {
+        /// <summary>Usable before not, then the one whose strip faces the camera most, then the one that shows most of it.</summary>
+        public bool IsBetterThan(CurvedView other) =>
+            Detection.Found != other.Detection.Found
+                ? Detection.Found
+                : (Math.Abs(Detection.Turn ?? 180), -Detection.Printed).CompareTo((Math.Abs(other.Detection.Turn ?? 180), -other.Detection.Printed)) < 0;
+    }
+
+    /// <summary>Product photos of the mug alone come before scenes (context-1, person-2): they suit every design.</summary>
+    internal static int CameraRank(string camera) =>
+        camera.StartsWith(MockupRules.ViewFront, StringComparison.Ordinal) ? 0
+        : camera.StartsWith(MockupRules.ViewLeft, StringComparison.Ordinal) || camera.StartsWith(MockupRules.ViewRight, StringComparison.Ordinal) ? 1
+        : 2;
+
+    /// <summary>A strip turned less than this, in degrees, is as good as facing the camera.</summary>
+    internal const double FacingWell = 2;
+
+    /// <summary>A strip turned more than this is seen too steeply to tell where the camera looks.</summary>
+    internal const double FacingAtAll = 60;
+
+    /// <summary>How many more strips are printed where cameras look.</summary>
+    internal const int MaximumSidesFacing = 4;
+
+    /// <summary>
+    /// The strips to print again, each where some cameras look, with those cameras: cameras that look at nearly the same
+    /// place share one. A camera that looks past the end of the print gets none.
+    /// </summary>
+    internal static IReadOnlyList<(WrapSide Side, IReadOnlySet<string> Cameras)> SidesFacing(IReadOnlyDictionary<string, CurvedView> seen, PrintifyPlaceholder area)
+    {
+        var groups = new List<(double Center, WrapSide Side, HashSet<string> Cameras)>();
+        foreach (var (camera, view) in seen.OrderBy(entry => CameraRank(entry.Key)))
+        {
+            if (view.Detection.Turn is not { } turn || Math.Abs(turn) <= FacingWell || Math.Abs(turn) > FacingAtAll)
+                continue;
+            var box = view.Side.Box;
+            var center = (box.X + box.Width / 2) * area.Width - turn * Math.PI / 180 * PixelsPerRadian;
+            if (SideAt(view.Side.Name, center, area) is not { } side)
+                continue;
+            var near = groups.FindIndex(group => Math.Abs(group.Center - center) < FacingWell * Math.PI / 180 * PixelsPerRadian);
+            if (near >= 0)
+                groups[near].Cameras.Add(camera);
+            else if (groups.Count < MaximumSidesFacing)
+                groups.Add((center, side, [camera]));
+        }
+        return groups.Select(group => (group.Side, (IReadOnlySet<string>)group.Cameras)).ToList();
+    }
+
+    // Printify may take a moment to make a new product's mock-ups: asked often at first, then every few seconds.
+    private static readonly double[] MockupPauses = [1, 1.5, 2, 2.5, 3, 4, 4, 4, 4, 4, 4];
+
+    private async Task<IReadOnlyList<PrintifyProductImage>> ImagesAsync(JobRun run, PrintifyProduct product, CancellationToken cancellationToken)
     {
         if (product.Images is { Count: > 0 } ready)
             return ready;
-        for (var attempt = 0; attempt < 8; attempt++)
+        foreach (var seconds in MockupPauses)
         {
-            await Task.Delay(TimeSpan.FromSeconds(4), timeProvider, cancellationToken);
-            var current = await printify.GetProductAsync(token, shopId, product.Id, cancellationToken);
+            await Task.Delay(TimeSpan.FromSeconds(seconds), timeProvider, cancellationToken);
+            var current = await printify.GetProductAsync(run.Token, run.ShopId, product.Id, cancellationToken);
             if (current.Images is { Count: > 0 } images)
                 return images;
         }
         throw new JobFailure("Printify made no mock-ups of the temporary product. Try again in a minute.");
+    }
+
+    /// <summary>
+    /// The color that recolors the base photo to a measured one. A mock-up paints the garment that color and multiplies
+    /// back the photo's shading, which is gray: against White the measured share is right, while dividing by a tinted
+    /// base (Natural) would take its tint out of every color, so there the color is used as it was photographed.
+    /// </summary>
+    internal static string RecolorHex(string baseColor, string color, FabricMeasurement fabric)
+    {
+        if (!IsWhite(baseColor))
+            return fabric.PhotoHex;
+        return IsWhite(color) ? "#FFFFFF" : fabric.RecolorHex;
     }
 
     internal static PrintifyCatalogVariant? PickVariant(IReadOnlyList<PrintifyCatalogVariant> variants, string color)
@@ -532,12 +965,39 @@ public sealed class PrintifyTemplateBuilder(
     private static string ProbePhotoKey(Guid jobId, string view, string camera) =>
         $"mockup-templates/printify-probes/{jobId:N}/{view}-{new string(camera.Where(char.IsLetterOrDigit).ToArray())}";
 
-    // The bare photo is kept beyond the throwaway product, to show the admin and to become the template's photo.
-    private async Task<string> StorePhotoAsync(Guid jobId, string view, string camera, byte[] photo, CancellationToken cancellationToken)
+    // The bare photo is kept beyond the throwaway product, to show the admin and to become the template's photo. The store
+    // reads it from Printify itself; when it can't, or gets one of another size than was measured, it is sent from here.
+    private async Task<string> StorePhotoAsync(JobRun run, string view, string camera, string src, int width, int height, CancellationToken cancellationToken)
     {
+        var url = await StoredUrlAsync(run, view, camera, src, width, height, cancellationToken);
+        // Saved from these very bytes, as it is prepared from them.
+        mapService.KeepPhoto(url, await PhotoAsync(run, src, cancellationToken));
+        return url;
+    }
+
+    private async Task<string> StoredUrlAsync(JobRun run, string view, string camera, string src, int width, int height, CancellationToken cancellationToken)
+    {
+        var key = ProbePhotoKey(run.JobId, view, camera);
+        if (calibrator.PhotoUrl(src) is { } link)
+        {
+            try
+            {
+                var linked = await images.UploadImageFromUrlAsync(link, key, cancellationToken);
+                if (linked.WidthPx == width && linked.HeightPx == height)
+                    return linked.Url;
+                logger.LogInformation("The photo of {Camera} stored from Printify's link is {Width}x{Height} px instead of the measured size; it is uploaded instead.",
+                    camera, linked.WidthPx, linked.HeightPx);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogInformation(exception, "The photo of {Camera} could not be stored from Printify's link; it is uploaded instead.", camera);
+            }
+        }
+
+        var photo = await PhotoAsync(run, src, cancellationToken);
         using var stream = new MemoryStream(photo);
         var stored = await images.UploadImageWithMetadataAsync(
-            new UploadFileDto($"{view}-{camera}.jpg", "image/jpeg", stream.Length, stream), ProbePhotoKey(jobId, view, camera), cancellationToken);
+            new UploadFileDto($"{view}-{camera}.jpg", "image/jpeg", stream.Length, stream), key, cancellationToken);
         return stored.Url;
     }
 
@@ -551,7 +1011,21 @@ public sealed class PrintifyTemplateBuilder(
             return Result.Failure<MockupTemplateResponseDto>(PrintifyTemplateErrors.JobNotDone());
 
         var chosen = new Dictionary<string, PrintifyCameraCandidateDto>();
-        foreach (var (rawView, camera) in request.Cameras ?? new Dictionary<string, string>())
+        var cameras = request.Cameras ?? new Dictionary<string, string>();
+        // Of a round product, a photo is chosen for each of its places: one is the template, the others its other sides.
+        var chosenPlaces = job.Curved ? cameras.Keys.Where(WrapPlaces.All.Contains).ToList() : [];
+        if (job.Curved && chosenPlaces.Count == 0)
+            return Result.Failure<MockupTemplateResponseDto>(PrintifyTemplateErrors.PlaceRequired());
+        var placeOfView = new Dictionary<string, string>();
+        foreach (var place in chosenPlaces)
+        {
+            if (job.Sides.SelectMany(side => side.Candidates).FirstOrDefault(item => item.Camera == cameras[place] && item.Place == place) is not { } photo)
+                return Result.Failure<MockupTemplateResponseDto>(PrintifyTemplateErrors.CameraNotMeasured(place));
+            var view = place == WrapPlaces.MainOf(chosenPlaces) ? MockupRules.ViewFront : WrapPlaces.ViewOf(place);
+            chosen[view] = photo;
+            placeOfView[view] = place;
+        }
+        foreach (var (rawView, camera) in cameras.Where(_ => !job.Curved))
         {
             var view = rawView.Trim().ToLowerInvariant();
             var candidate = job.Sides.FirstOrDefault(side => side.View == view)?.Candidates.FirstOrDefault(item => item.Camera == camera);
@@ -585,13 +1059,33 @@ public sealed class PrintifyTemplateBuilder(
                 return Result.Failure<MockupTemplateResponseDto>(PrintifyTemplateErrors.NameRequired());
         }
 
+        // The photos of a product made in no White are in its base color: that is the template's own color, so mock-ups
+        // nobody recolors show it, and it is kept in the blueprint's colors, or Printify could not be told to make it. A
+        // template that has its color keeps it: measured again, its hex would no longer name the color of the template.
+        string? ownColor = null;
+        if (!job.Curved && !IsWhite(job.BaseColor))
+        {
+            var measuredBase = job.MeasuredColors.FirstOrDefault(item => string.Equals(item.Name, job.BaseColor, StringComparison.OrdinalIgnoreCase));
+            ownColor = existing?.GarmentColor ?? measuredBase?.RecolorHex;
+            if (ownColor is null)
+                return Result.Failure<MockupTemplateResponseDto>(PrintifyTemplateErrors.BaseColorNotMeasured(job.BaseColor));
+            keptColors.RemoveAll(color => color == measuredBase);
+            if (existing?.GarmentColor is null)
+                keptColors.Insert(0, measuredBase!);
+        }
+
         var name = existing?.Name ?? request.Name!.Trim();
         var productType = existing?.ProductType ?? request.ProductType!.Trim();
+        var started = timeProvider.GetTimestamp();
+        // Read back together, before anything is saved.
+        var photos = await ReadBackAsync(chosen, cancellationToken);
+        if (photos is null)
+            return Result.Failure<MockupTemplateResponseDto>(PrintifyTemplateErrors.JobNotFound());
         await using var transaction = await unitOfWork.BeginTransactionAsync(cancellationToken);
         Guid mainId;
         if (existing is null)
         {
-            var front = await SaveSideAsync(name, productType, MockupRules.ViewFront, chosen[MockupRules.ViewFront], null, cancellationToken);
+            var front = await SaveSideAsync(name, productType, MockupRules.ViewFront, chosen[MockupRules.ViewFront], photos[MockupRules.ViewFront], null, ownColor, cancellationToken);
             if (front.IsFailure)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
@@ -606,7 +1100,8 @@ public sealed class PrintifyTemplateBuilder(
 
         foreach (var view in MockupRules.OtherViews.Where(chosen.ContainsKey))
         {
-            var side = await SaveSideAsync($"{name} - {char.ToUpperInvariant(view[0])}{view[1..]}", productType, view, chosen[view], mainId, cancellationToken);
+            var sideName = placeOfView.GetValueOrDefault(view, view);
+            var side = await SaveSideAsync($"{name} - {char.ToUpperInvariant(sideName[0])}{sideName[1..]}", productType, view, chosen[view], photos[view], mainId, ownColor, cancellationToken);
             if (side.IsFailure)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
@@ -645,40 +1140,42 @@ public sealed class PrintifyTemplateBuilder(
         await unitOfWork.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        await cache.RemoveAsync(JobKey(jobId), CancellationToken.None);
-        foreach (var candidate in job.Sides.SelectMany(side => side.Candidates.Select(item => (side.View, item.Camera))))
+        // The kept photos are deleted while the saved template is read, so the admin does not wait for both.
+        var forgetting = ForgetAsync(job);
+        var saving = SystemTemplateAsync(mainId, cancellationToken);
+        await Task.WhenAll(forgetting, saving);
+        logger.LogInformation("Printify template job {JobId}: saved {Count} photos as a template in {Seconds:0.0} s.", job.JobId, chosen.Count, SecondsSince(started));
+        return await saving;
+    }
+
+    // The photos chosen, by side, or null when one is gone.
+    private async Task<IReadOnlyDictionary<string, byte[]>?> ReadBackAsync(IReadOnlyDictionary<string, PrintifyCameraCandidateDto> chosen, CancellationToken cancellationToken)
+    {
+        var photos = await Task.WhenAll(chosen.Select(async side =>
         {
             try
             {
-                await images.DeleteImageAsync(ProbePhotoKey(jobId, candidate.View, candidate.Camera), CancellationToken.None);
+                return (View: side.Key, Bytes: (byte[]?)await mapService.DownloadAsync(side.Value.PhotoUrl, cancellationToken));
             }
-            catch (Exception exception)
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                logger.LogInformation(exception, "A measured Printify photo of job {JobId} could not be removed.", jobId);
+                logger.LogWarning(exception, "The measured Printify photo {Url} could not be read back.", side.Value.PhotoUrl);
+                return (View: side.Key, Bytes: (byte[]?)null);
             }
-        }
-        return await SystemTemplateAsync(mainId, cancellationToken);
+        }));
+        return photos.Any(photo => photo.Bytes is null) ? null : photos.ToDictionary(photo => photo.View, photo => photo.Bytes!);
     }
 
     // One side saved as the template service saves any photo (helper images, recolor check), as a shared template.
     private async Task<Result<MockupTemplateResponseDto>> SaveSideAsync(string name, string productType, string view,
-        PrintifyCameraCandidateDto candidate, Guid? mainId, CancellationToken cancellationToken)
+        PrintifyCameraCandidateDto candidate, byte[] photo, Guid? mainId, string? ownColor, CancellationToken cancellationToken)
     {
-        byte[] photo;
-        try
-        {
-            photo = await mapService.DownloadAsync(candidate.PhotoUrl, cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            logger.LogWarning(exception, "The measured Printify photo {Url} could not be read back.", candidate.PhotoUrl);
-            return Result.Failure<MockupTemplateResponseDto>(PrintifyTemplateErrors.JobNotFound());
-        }
         using var stream = new MemoryStream(photo);
         return await templateService.CreateAsync(new CreateMockupTemplateRequestDto(
             name, productType, candidate.X, candidate.Y, candidate.Width, candidate.Height,
             new UploadFileDto($"{view}.jpg", "image/jpeg", stream.Length, stream),
-            AllowRecolor: true, View: view, MainTemplateId: mainId, FromPrintify: true), system: true, cancellationToken);
+            AllowRecolor: candidate.Curve is null, GarmentColor: ownColor, View: view, MainTemplateId: mainId, FromPrintify: true,
+            Curve: candidate.Curve, PrintifyBox: candidate.PrintBox, Place: candidate.Place), system: true, cancellationToken);
     }
 
     // The Printify link of an active shared template, or null.

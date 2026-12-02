@@ -13,6 +13,8 @@ namespace APCS.Application.UnitTests.Features.Workflows;
 [TestClass]
 public sealed class RunCostEstimateServiceTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private static readonly Guid Owner = WorkflowTestData.Owner;
     private readonly List<Workflow> _workflows = [];
     private readonly List<Product> _products = [];
@@ -92,6 +94,17 @@ public sealed class RunCostEstimateServiceTests
 
         estimate.Items.Single(x => x.Kind == "model_photos").Should().BeEquivalentTo(new { Quantity = 2, EstimatedCostUsd = 2 * 0.04m });
         estimate.Items.Single(x => x.Kind == "model_photos").Detail.Should().Contain("chosen in Apply mock-up");
+    }
+
+    [TestMethod]
+    public async Task EstimateAsync_ModelPhotoChosenForAMug_IsNotPriced_AsNoneIsMade()
+    {
+        AddProduct("Mug").ProductType = "mug";
+        var workflow = AddModelPhotoWorkflow(new Dictionary<string, Guid> { ["mug"] = Guid.NewGuid() }, video: null);
+
+        var estimate = (await Service().EstimateAsync(workflow.Id, TestContext.CancellationToken)).Value;
+
+        estimate.Items.Should().NotContain(x => x.Kind == "model_photos");
     }
 
     [TestMethod]
@@ -282,6 +295,18 @@ public sealed class PersonModelPhotosTests
         PersonModelPhotos.DefaultModel([group, mine, hoodie, zoe, mia], "TSHIRT").Should().Be(mia);
         // A t-shirt and a hoodie share apparel models: one of the other top stands in when the product's own has none.
         PersonModelPhotos.DefaultModel([hoodie], "tshirt").Should().Be(hoodie);
-        PersonModelPhotos.DefaultModel([hoodie], "tote_bag").Should().BeNull();
+        PersonModelPhotos.DefaultModel([hoodie], "phone_case").Should().BeNull();
+    }
+
+    [TestMethod]
+    public void DefaultModel_ToteBag_TakesItsOwnPhotoFirst_ElseAnyPersons()
+    {
+        var group = Model("Aaron", people: ModelPeople.Group);
+        var mia = Model("Mia");
+        var carrier = Model("Zoe", productType: "tote_bag", people: ModelPeople.Group);
+
+        PersonModelPhotos.DefaultModel([group, mia, carrier], "tote_bag").Should().Be(carrier);
+        PersonModelPhotos.DefaultModel([group, mia], "tote_bag").Should().Be(mia);
+        PersonModelPhotos.DefaultModel([carrier], "tshirt").Should().BeNull();
     }
 }

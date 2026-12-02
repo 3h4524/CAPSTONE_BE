@@ -191,7 +191,7 @@ public sealed record MockupReviewRequest(long ExpectedRevision, bool Approved);
 /// <paramref name="LeftOut"/> (the colors the seller does not sell), which are rejected.</summary>
 public sealed record MockupDesignReviewRequest(string ArtworkGroupKey, bool Approved, IReadOnlyList<Guid>? LeftOut = null);
 public sealed record MockupResponse(Guid Id, Guid ProductId, string SourceType, string Role, string? ArtworkGroupKey, string? VariantKey, long Revision, string ApprovalStatus, long? ApprovedRevision, int Width, int Height, MockupRegions Regions, string PreviewUrl, IReadOnlyList<string> Warnings,
-    Guid? MockupTemplateId = null, Guid? DesignImageId = null);
+    Guid? MockupTemplateId = null, Guid? DesignImageId = null, bool Outdated = false);
 public sealed record AiStudioFrameReferenceInput(byte[] Bytes, string MimeType);
 public sealed record AiStudioFrameRequest(Guid SourceMockupId, string Layout, string OutputFormat, bool Regenerate = false,
     string? ExpectedFingerprint = null, decimal? ConfirmedEstimatedCostUsd = null, string? CustomPrompt = null,
