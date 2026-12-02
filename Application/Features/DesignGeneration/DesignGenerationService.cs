@@ -15,6 +15,7 @@ using APCS.Application.Features.DesignGeneration.Dtos.Response;
 using APCS.Application.Features.Entitlements;
 using APCS.Application.Features.Moderation;
 using APCS.Application.Features.Moderation.Common;
+using APCS.Application.Features.Workflows;
 using APCS.Common.Constants;
 using APCS.Common.Models;
 using APCS.Domain.Entities;
@@ -54,7 +55,10 @@ public sealed class DesignGenerationService(
     IContentModerationService? moderation = null,
     IMediaStorage? mediaStorage = null,
     ISystemApiKeyPool? systemKeys = null,
-    IDesignJobNotifier? notifier = null) : IDesignGenerationService
+    IDesignJobNotifier? notifier = null,
+    IRepository<WorkflowRunGroup>? runGroups = null,
+    IRunGroupStartQueue? runGroupStarts = null,
+    IWorkflowRunNotifier? runNotifier = null) : IDesignGenerationService
 {
     // Products whose designs are printed as a standalone graphic on the item, not edge to edge. A mug's is on one side of it.
     private static readonly HashSet<string> GraphicPrintTypes = new(StringComparer.OrdinalIgnoreCase) { "tshirt", "hoodie", "tote_bag", "mug" };
@@ -289,11 +293,49 @@ public sealed class DesignGenerationService(
 
         await LogAsync(job.Id, null, "info", "retry_requested", $"Retrying {failedRows.Count} failed product(s).", cancellationToken);
 
+        var resumedGroups = await ReopenWaitingRunGroupsAsync(job.Id, userId, now, cancellationToken);
+
         // Commit before enqueueing so the worker, which uses its own DbContext, sees the reset rows.
         await unitOfWork.SaveChangesAsync(cancellationToken);
         queue.Enqueue(job.Id);
+        // Woken after the job is queued, so they find it making designs again and follow it.
+        foreach (var groupId in resumedGroups)
+        {
+            runGroupStarts!.Enqueue(new RunGroupStartRequest(groupId, userId, AutoApprove: true));
+            if (runNotifier != null) await runNotifier.GroupChangedAsync(groupId, cancellationToken);
+        }
 
         return Result.Success(new StartGenerationResponseDto(job.Id, failedRows.Count, job.Status));
+    }
+
+    /// <summary>
+    /// The batch video runs started together with this job, with Mockup Approval on automatic, that are still waiting at
+    /// Mockup Approval with nothing getting them ready: one that gave up when the job ended without a design ("None of
+    /// the designs could be made"). The job is retried, so its notice goes and each is got ready again, following the
+    /// job as after Run: it approves the new designs' mock-ups and starts their videos by itself.
+    /// </summary>
+    private async Task<IReadOnlyList<Guid>> ReopenWaitingRunGroupsAsync(Guid jobId, Guid userId, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        if (runGroups is null || runGroupStarts is null) return [];
+        var waiting = await runGroups.Query()
+            .Where(group => group.BatchJobId == jobId && group.UserId == userId && group.Status == "waiting_for_targets")
+            .ToListAsync(cancellationToken);
+        var reopened = new List<Guid>();
+        foreach (var group in waiting)
+        {
+            if (runGroupStarts.IsPending(group.Id)) continue;
+            bool automatic;
+            try { automatic = MockupAutoApproval.IsAuto(WorkflowJson.Read<WorkflowDefinition>(group.DefinitionSnapshot)); }
+            catch (System.Text.Json.JsonException) { automatic = false; }
+            if (!automatic) continue;
+            group.ErrorMessage = null;
+            group.Revision++;
+            group.UpdatedAt = now;
+            await runGroups.UpdateAsync(group, cancellationToken: cancellationToken);
+            reopened.Add(group.Id);
+        }
+        return reopened;
     }
 
     public async Task<Result<StartGenerationResponseDto>> RegenerateProductAsync(
