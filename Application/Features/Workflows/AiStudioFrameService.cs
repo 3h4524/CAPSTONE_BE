@@ -279,6 +279,7 @@ public sealed class AiStudioFrameService(ICurrentUser user, IRepository<Product>
         "poster" => "poster",
         "tote_bag" => "tote bag",
         "phone_case" => "phone case",
+        "cap" => "cap",
         _ => "product"
     };
 

@@ -2,7 +2,7 @@ namespace APCS.Application.Features.Batches;
 
 /// <summary>
 /// The line of products a batch makes. Each line prints its artwork its own way (a transparent chest graphic, a mug wrap,
-/// a full-bleed poster, a tall phone case), is shown with its own mock-ups and videos, and becomes its own Printify
+/// a full-bleed poster, a tall phone case, a wide badge on the front of a cap), is shown with its own mock-ups and videos, and becomes its own Printify
 /// product and Etsy listing, so a batch makes products of one line only. The line is the line of the batch's product
 /// type; T-shirts and hoodies share one, so one design can go on both.
 /// </summary>
@@ -13,6 +13,7 @@ public static class ProductLines
     public const string Drinkware = "drinkware";
     public const string WallArt = "wall_art";
     public const string PhoneCases = "phone_cases";
+    public const string Headwear = "headwear";
 
     private static readonly Dictionary<string, string> LineOfType = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -22,6 +23,7 @@ public static class ProductLines
         ["mug"] = Drinkware,
         ["poster"] = WallArt,
         ["phone_case"] = PhoneCases,
+        ["cap"] = Headwear,
     };
 
     private static readonly Dictionary<string, string> Labels = new(StringComparer.Ordinal)
@@ -31,6 +33,7 @@ public static class ProductLines
         [Drinkware] = "Mugs",
         [WallArt] = "Wall art",
         [PhoneCases] = "Phone cases",
+        [Headwear] = "Caps",
     };
 
     /// <summary>The line a product type belongs to, or null for an unknown type.</summary>
@@ -49,6 +52,7 @@ public static class ProductLines
         ["mug"] = "Mug",
         ["poster"] = "Poster",
         ["phone_case"] = "Phone case",
+        ["cap"] = "Cap",
     };
 
     public static string Label(string? line) => line is not null && Labels.TryGetValue(line, out var label) ? label : "no line";

@@ -82,6 +82,23 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         Each bag is photorealistic, with the handles resting on the shoulder, natural folds and soft shadows where it touches the body, and the print follows its folds. Keep every person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; only the turn of each body and the arm with the bag change. No other text, logos, labels, watermarks, bags or people.
         """;
 
+    // A cap is put on the head rather than worn in place of a top: what the person wears is kept.
+    private const string CapPrompt = """
+        Put the cap from the reference photo of the product on the person's head: the same shape, crown, brim, panels, material and colour. If the person already wears a hat or cap, put this one in its place. It sits naturally on their head, brim to the front, at a true-to-life size, with its front panel facing the camera. The whole front panel is inside the frame: no hand, hair or other object covers it.
+        """;
+
+    private const string GroupCapPrompt = """
+        Put the cap from the reference photo of the product on each person's head, the same cap on each of them: the same shape, crown, brim, panels, material and colour. A hat or cap a person already wears is replaced by this one. Each cap sits naturally on the head, brim to the front, at a true-to-life size, with its front panel facing the camera. Each front panel is whole and inside the frame: no hand, hair, other object or other person covers it.
+        """;
+
+    private const string KeepWithCapPrompt = """
+        The cap is photorealistic, with soft shadows where it meets the head, and the artwork follows the curve of its front panel. Keep the person's face, identity, hair below the cap, skin, body, pose and clothing, and the background, lighting and framing, exactly as they are. No other text, logos, labels, watermarks, hats or people.
+        """;
+
+    private const string GroupKeepWithCapPrompt = """
+        Each cap is photorealistic, with soft shadows where it meets the head, and the artwork follows the curve of its front panel. Keep every person's face, identity, hair below the cap, skin, body, pose and clothing, and the background, lighting and framing, exactly as they are. No other text, logos, labels, watermarks, hats or people.
+        """;
+
     private const string KeepPrompt = """
         The fabric is photorealistic, with natural folds and soft shadows that follow the body, and the print follows the folds. Keep the person's face, identity, hair, skin, body, pose, other clothing, background, lighting and framing exactly as they are. No other text, logos, labels, watermarks or people.
         """;
@@ -93,22 +110,27 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
     /// <summary>
     /// The edit instruction: the print comes from the design when the mock-up has one, otherwise from the mock-up; on
     /// a photo of several people, everyone wears it. A product that is carried (a bag) is put in the person's hand or on
-    /// their shoulder and leaves their clothes as they are.
+    /// their shoulder, and a cap on their head; both leave their clothes as they are. An embroidered design is stitched in
+    /// thread rather than printed.
     /// </summary>
-    public static string Prompt(bool withDesign, string? designText, bool group = false, PersonUse use = PersonUse.Worn)
+    public static string Prompt(bool withDesign, string? designText, bool group = false, PersonUse use = PersonUse.Worn,
+        bool embroidered = false)
     {
-        var carried = use == PersonUse.Carried;
-        var item = $"{(group ? "each" : "the")} {(carried ? "bag" : "garment")}";
+        var noun = use switch { PersonUse.Carried => "bag", PersonUse.OnHead => "cap", _ => "garment" };
+        var item = $"{(group ? "each" : "the")} {noun}";
+        var (apply, applied) = embroidered ? ("Embroider", "embroidered in thread") : ("Print", "printed");
         var print = withDesign
-            ? $"Print the artwork from the other reference image (the artwork alone, on a transparent background) on {item}, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size as on the product photo."
-            : "Keep the artwork printed on the product photo, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size.";
-        var text = string.IsNullOrWhiteSpace(designText) ? "" : $" The printed lettering reads exactly \"{designText.Trim().Replace('"', '\'')}\".";
-        var (change, keep) = (carried, group) switch
+            ? $"{apply} the artwork from the other reference image (the artwork alone, on a transparent background) on {item}, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size as on the product photo."
+            : $"Keep the artwork {applied} on the product photo, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size.";
+        var text = string.IsNullOrWhiteSpace(designText) ? "" : $" The {(embroidered ? "embroidered" : "printed")} lettering reads exactly \"{designText.Trim().Replace('"', '\'')}\".";
+        var (change, keep) = (use, group) switch
         {
-            (true, true) => (GroupBagPrompt, GroupKeepWithBagPrompt),
-            (true, false) => (BagPrompt, KeepWithBagPrompt),
-            (false, true) => (GroupGarmentPrompt, GroupKeepPrompt),
-            (false, false) => (GarmentPrompt, KeepPrompt)
+            (PersonUse.Carried, true) => (GroupBagPrompt, GroupKeepWithBagPrompt),
+            (PersonUse.Carried, false) => (BagPrompt, KeepWithBagPrompt),
+            (PersonUse.OnHead, true) => (GroupCapPrompt, GroupKeepWithCapPrompt),
+            (PersonUse.OnHead, false) => (CapPrompt, KeepWithCapPrompt),
+            (_, true) => (GroupGarmentPrompt, GroupKeepPrompt),
+            (_, false) => (GarmentPrompt, KeepPrompt)
         };
         return $"{change.Trim()} {print}{text} {keep.Trim()}";
     }
@@ -154,6 +176,18 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         // Read alongside the mock-up and the design, once the plan and the key have been checked.
         return await DressAsync(userId, product, garment, token => maps.DownloadAsync(model.BaseImageUrl, token),
             group: model.People == ModelPeople.Group, provider, ct);
+    }
+
+    // Whether the mock-up was made from a template of embroidered products: the Printify link of its main template says so.
+    private async Task<bool> EmbroideredAsync(Guid? templateId, CancellationToken ct)
+    {
+        if (templateId is not Guid id) return false;
+        var config = await templates.Query().Where(template => template.Id == id).Select(template => template.PrintAreaConfig).FirstOrDefaultAsync(ct);
+        var mainId = MockupRules.MainTemplateId(config) ?? id;
+        return await templates.Query()
+            .Where(template => template.Id == mainId)
+            .Select(template => template.MockupTemplatePrintifyLink != null && template.MockupTemplatePrintifyLink.Embroidered)
+            .FirstOrDefaultAsync(ct);
     }
 
     // The Seller's own product, and a mock-up of it that can be worn, when the Seller's plan includes lifestyle images.
@@ -212,7 +246,7 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         List<ImageReference> sent = [new(inputs.Value.Person, MimeType(inputs.Value.Person)), new(inputs.Value.Garment, MimeType(inputs.Value.Garment))];
         if (inputs.Value.Design is { } artwork) sent.Add(new(artwork, "image/png"));
         var prompt = Prompt(design is not null, design is null ? null : product.DesiredDesignText, group,
-            ProductTraits.PersonUseOf(product.ProductType));
+            ProductTraits.PersonUseOf(product.ProductType), await EmbroideredAsync(garment.MockupTemplateId, ct));
         Task<ImageGenerationResult> Compose(string apiKey) => linked is not null
             ? linked.ComposeLinkAsync(apiKey, prompt, sent, ct)
             : images.ComposeAsync(apiKey, prompt, sent, ct);

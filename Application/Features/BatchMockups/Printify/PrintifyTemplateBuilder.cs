@@ -100,6 +100,63 @@ public sealed class PrintifyTemplateBuilder(
 
     internal static string JobKey(Guid jobId) => $"printify-template-job:v1:{jobId:N}";
 
+    /// <summary>
+    /// The colors a blueprint keeps, one per hex: a blueprint's colors are told apart by their hex, which a Seller picks.
+    /// Colors that look the same where the design goes (the white foam front of a two-tone trucker hat in Black/White and
+    /// Red/White) keep the base color, then White, then a color of one tone, then the first; the order is kept.
+    /// </summary>
+    internal static List<PrintifyMeasuredColorDto> OnePerHex(IEnumerable<PrintifyMeasuredColorDto> colors, string? baseColor)
+    {
+        var all = colors.ToList();
+        var kept = all.GroupBy(color => color.RecolorHex.Trim().ToUpperInvariant())
+            .Select(group => group
+                .OrderBy(color => string.Equals(color.Name, baseColor, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(color => IsWhite(color.Name) ? 0 : 1)
+                .ThenBy(color => color.Name.Contains('/') ? 1 : 0)
+                .First())
+            .ToHashSet();
+        return all.Where(kept.Contains).ToList();
+    }
+
+    /// <summary>
+    /// Whether the provider prints the front, and whether it embroiders it: a cap often has both, and which one a template
+    /// stands for decides where its products are made (<see cref="Shops.PrintifyService.FrontPosition"/>).
+    /// </summary>
+    internal static (bool Print, bool Embroider) FrontDecorations(IEnumerable<PrintifyCatalogVariant> variants)
+    {
+        var areas = variants.SelectMany(variant => variant.Placeholders).ToList();
+        bool Does(bool embroidery) =>
+            PositionIn(MockupRules.ViewFront, areas.Where(area => area.IsEmbroidery == embroidery).Select(area => area.Position)) is not null;
+        return (Does(false), Does(true));
+    }
+
+    /// <summary>
+    /// Whether a template stands for embroidered products: as asked, when the provider does it; else embroidered only when
+    /// the provider cannot print the front. A template measured again keeps its own unless asked.
+    /// </summary>
+    internal static Result<bool> EmbroideredOf(PrintifyTemplateJobDto job, bool? asked, bool? kept)
+    {
+        if (asked is true && !job.CanEmbroider)
+            return Result.Failure<bool>(Error.Validation($"{job.PrintProviderTitle} does not embroider this product. Choose printed, or another provider."));
+        if (asked is false && !job.CanPrint)
+            return Result.Failure<bool>(Error.Validation($"{job.PrintProviderTitle} only embroiders this product. Choose embroidered, or another provider."));
+        return Result.Success(asked ?? kept ?? (job.CanEmbroider && !job.CanPrint));
+    }
+
+    /// <summary>What is said of the colors <see cref="OnePerHex"/> leaves out, one line per hex.</summary>
+    internal static IEnumerable<string> SameHexWarnings(IReadOnlyList<PrintifyMeasuredColorDto> colors, string? baseColor)
+    {
+        var kept = OnePerHex(colors, baseColor);
+        foreach (var color in kept)
+        {
+            var same = colors.Where(other => other != color
+                && string.Equals(other.RecolorHex.Trim(), color.RecolorHex.Trim(), StringComparison.OrdinalIgnoreCase)).Select(other => other.Name).ToList();
+            if (same.Count > 0)
+                yield return $"{string.Join(", ", same)} look{(same.Count == 1 ? "s" : "")} the same as {color.Name} where the design is printed "
+                    + $"({color.RecolorHex.Trim().ToUpperInvariant()}), so only {color.Name} is kept as a color of this blueprint.";
+        }
+    }
+
     /// <summary>The Printify print area a side of the garment is printed through.</summary>
     internal static string PositionOf(string view) => view switch
     {
@@ -119,6 +176,23 @@ public sealed class PrintifyTemplateBuilder(
         return known.FirstOrDefault(position => string.Equals(position, plain, StringComparison.OrdinalIgnoreCase))
             ?? known.FirstOrDefault(position => IsPrintedVariantOf(position, plain));
     }
+
+    /// <summary>
+    /// The print area a side is measured through: one where the provider prints, when it also embroiders the side (a cap
+    /// with a DTF and an embroidered front), since an embroidered calibration sheet is turned into a few thread colors
+    /// and cannot be found on the photo. The photo of the side is the same either way. Null when it does not do the side.
+    /// </summary>
+    internal static string? MeasuredPositionIn(string view, IEnumerable<PrintifyPlaceholder> areas)
+    {
+        var known = areas.ToList();
+        return PositionIn(view, known.Where(area => !area.IsEmbroidery).Select(area => area.Position))
+            ?? PositionIn(view, known.Select(area => area.Position));
+    }
+
+    /// <summary>Why no print area was found on the photos of a side measured through an embroidered area.</summary>
+    internal const string EmbroideredOnlyProblem =
+        "This provider only embroiders this side, and an embroidered calibration sheet cannot be found on Printify's photos. "
+        + "Choose a provider that also prints it (DTF), such as Printify Choice for the Classic Dad Cap or the Foam Trucker Hat.";
 
     // Small areas named after a side (front_left_chest, back_neck), which are not the side itself.
     private static readonly HashSet<string> SmallAreas = ["neck", "chest", "pocket", "collar", "hood", "label", "tag", "yoke"];
@@ -219,10 +293,11 @@ public sealed class PrintifyTemplateBuilder(
                 named.Add(match);
         }
 
+        var (canPrint, canEmbroider) = FrontDecorations(variants);
         var job = new PrintifyTemplateJobDto(Guid.NewGuid(), Queued, "Waiting to start", null, blueprintId, blueprint.Title, blueprint.ImageUrl,
             providerId, provider.Title, templateId, views, named, [], [], [],
             variants.Select(variant => variant.Size).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-            timeProvider.GetUtcNow(), baseName, curved);
+            timeProvider.GetUtcNow(), baseName, curved, canPrint, canEmbroider);
         await cache.SetAsync(JobKey(job.JobId), job, JobLifetime, cancellationToken);
         await UpdateJobsAsync(ids => ids.Prepend(job.JobId), cancellationToken);
         queue.Enqueue(job.JobId);
@@ -387,8 +462,9 @@ public sealed class PrintifyTemplateBuilder(
         var chosen = job.Colors.Select(color => PickVariant(variants, color)).OfType<PrintifyCatalogVariant>().ToList();
         var bareVariant = chosen.FirstOrDefault(variant => string.Equals(variant.Color, job.BaseColor, StringComparison.OrdinalIgnoreCase))
             ?? throw new JobFailure(PrintifyTemplateErrors.ColorNotMade(job.BaseColor).Message);
-        var printed = variants.SelectMany(variant => variant.Placeholders).Select(area => area.Position).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        string PositionOfView(string view) => PositionIn(view, printed) ?? PositionOf(view);
+        var printed = variants.SelectMany(variant => variant.Placeholders).ToList();
+        string PositionOfView(string view) => MeasuredPositionIn(view, printed) ?? PositionOf(view);
+        bool Embroidered(string position) => printed.Any(area => area.IsEmbroidery && string.Equals(area.Position, position, StringComparison.OrdinalIgnoreCase));
         var positions = job.Views.Select(PositionOfView).ToList();
 
         job = await StepAsync(job, positions.Count > 0 ? "Printing the calibration sheet on a temporary product" : "Printing a bare garment on a temporary product", cancellationToken);
@@ -444,7 +520,7 @@ public sealed class PrintifyTemplateBuilder(
             }
             var problem = ofView.Where(shot => !shot.Detection.Found).Select(shot => shot.Detection.Problem).FirstOrDefault();
             sides.Add(new PrintifySideResultDto(view, position, candidates,
-                candidates.Count > 0 ? null : problem ?? "Printify shows no photo of this side."));
+                candidates.Count > 0 ? null : Embroidered(position) ? EmbroideredOnlyProblem : problem ?? "Printify shows no photo of this side."));
         }
         logger.LogInformation("Printify template job {JobId}: read and stored {Count} mock-ups in {Seconds:0.0} s.", run.JobId, shots.Count, SecondsSince(reading));
 
@@ -474,6 +550,7 @@ public sealed class PrintifyTemplateBuilder(
         {
             warnings.Add("The colors were not measured: no photo of the front was found.");
         }
+        warnings.AddRange(SameHexWarnings(measured, job.BaseColor));
         logger.LogInformation("Printify template job {JobId}: measured {Count} colors in {Seconds:0.0} s.", run.JobId, measured.Count, SecondsSince(measuring));
 
         return job with { Status = Done, Step = null, Sides = sides, MeasuredColors = measured, Warnings = warnings };
@@ -695,8 +772,7 @@ public sealed class PrintifyTemplateBuilder(
     private async Task<PrintifyTemplateJobDto> MeasureCurvedAsync(PrintifyTemplateJobDto job, JobRun run,
         IReadOnlyList<PrintifyCatalogVariant> variants, CancellationToken cancellationToken)
     {
-        var printed = variants.SelectMany(variant => variant.Placeholders).Select(area => area.Position).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var position = PositionIn(MockupRules.ViewFront, printed) ?? MockupRules.ViewFront;
+        var position = MeasuredPositionIn(MockupRules.ViewFront, variants.SelectMany(variant => variant.Placeholders)) ?? MockupRules.ViewFront;
         // One with the base color, or any when the product has no color to choose: the first size made.
         var variant = variants.FirstOrDefault(item => (job.BaseColor.Length == 0 || string.Equals(item.Color, job.BaseColor, StringComparison.OrdinalIgnoreCase))
             && item.Placeholders.Any(area => area.Position.Equals(position, StringComparison.OrdinalIgnoreCase) && area is { Width: > 0, Height: > 0 }))
@@ -1074,6 +1150,11 @@ public sealed class PrintifyTemplateBuilder(
                 keptColors.Insert(0, measuredBase!);
         }
 
+        var existingLink = existing is null ? null : await LinkedSystemTemplateAsync(existing.Id, cancellationToken);
+        var embroidered = EmbroideredOf(job, request.Embroidered, existingLink?.Embroidered);
+        if (embroidered.IsFailure)
+            return Result.Failure<MockupTemplateResponseDto>(embroidered.Error);
+
         var name = existing?.Name ?? request.Name!.Trim();
         var productType = existing?.ProductType ?? request.ProductType!.Trim();
         var started = timeProvider.GetTimestamp();
@@ -1123,12 +1204,21 @@ public sealed class PrintifyTemplateBuilder(
                 PrintProviderId = job.PrintProviderId,
                 PrintProviderTitle = job.PrintProviderTitle,
                 DefaultSizes = sizes.Count > 0 ? sizes : job.Sizes.Take(1).ToList(),
+                Embroidered = embroidered.Value,
                 UpdatedBy = adminId,
                 CreatedAt = now,
                 UpdatedAt = now,
             }, saveChange: false, cancellationToken);
         }
-        foreach (var color in keptColors)
+        else if (existingLink is not null && existingLink.Embroidered != embroidered.Value)
+        {
+            existingLink.Embroidered = embroidered.Value;
+            existingLink.UpdatedBy = adminId;
+            existingLink.UpdatedAt = now;
+            await links.UpdateAsync(existingLink, saveChange: false, cancellationToken);
+        }
+        // Saved together, so two of the same hex would only be refused by the database.
+        foreach (var color in OnePerHex(keptColors, job.BaseColor))
         {
             var saved = await colorMap.UpsertAsync(job.BlueprintId, color.Name, color.RecolorHex, cancellationToken);
             if (saved.IsFailure)

@@ -21,6 +21,7 @@ public interface IMockupTemplatePrintifyLinkRepository
 
 /// <summary>A template's Printify product, with the provider and sizes offered first.</summary>
 /// <param name="BlueprintImageUrl">Printify's photo of the blank product, shown next to the template to compare.</param>
+/// <param name="Embroidered">Products made from the template are embroidered; set when the template is made from Printify, kept when it is linked again.</param>
 public sealed record TemplatePrintifyLink(
     Guid TemplateId,
     long BlueprintId,
@@ -28,4 +29,5 @@ public sealed record TemplatePrintifyLink(
     string? BlueprintImageUrl,
     long? PrintProviderId,
     string? PrintProviderTitle,
-    IReadOnlyList<string> DefaultSizes);
+    IReadOnlyList<string> DefaultSizes,
+    bool Embroidered = false);

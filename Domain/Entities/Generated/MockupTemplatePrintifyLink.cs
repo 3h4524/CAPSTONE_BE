@@ -19,6 +19,8 @@ public partial class MockupTemplatePrintifyLink
 
     public List<string> DefaultSizes { get; set; } = null!;
 
+    public bool Embroidered { get; set; }
+
     public Guid? UpdatedBy { get; set; }
 
     public DateTime CreatedAt { get; set; }

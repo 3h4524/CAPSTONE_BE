@@ -2224,6 +2224,9 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.DefaultSizes)
                 .HasDefaultValueSql("'{}'::text[]")
                 .HasColumnName("default_sizes");
+            entity.Property(e => e.Embroidered)
+                .HasDefaultValue(false)
+                .HasColumnName("embroidered");
             entity.Property(e => e.PrintProviderId).HasColumnName("print_provider_id");
             entity.Property(e => e.PrintProviderTitle).HasColumnName("print_provider_title");
             entity.Property(e => e.UpdatedAt)
