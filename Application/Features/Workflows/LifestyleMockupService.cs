@@ -62,21 +62,24 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         Change only the tops the people are wearing. Dress every person in the garment from the reference photo of the product laid flat, the same on each of them: the same garment type, cut, fit, sleeve shape, length and colour, now worn naturally on their body and sized to it. Each neckline sits naturally around the neck; do not copy any neck label, tag or the inside of the collar from that photo.
         """;
 
-    // A bag is added to the photo rather than worn: what the person wears is kept.
+    // A bag is added to the photo rather than worn: what the person wears is kept. A tote on the shoulder lies flat
+    // against the side of the body, so its front faces sideways. Asked to face the camera with the person still facing it,
+    // the bag came out held up in front by both handles, or twisted a quarter turn on the shoulder; both look fake. As in
+    // Printify's photos, the person turns instead, so the side with the bag is toward the camera.
     private const string BagPrompt = """
-        Add the bag from the reference photo of the product to the photo, carried by the person: the same shape, proportions, handles, material and colour. If the person already carries a bag, put this one in its place. It hangs naturally by its handles from their shoulder or hand, at a true-to-life size, with its printed front facing the camera. The whole printed front is inside the frame: no arm, hand, hair or clothing covers it.
+        Add the bag from the reference photo of the product to the photo, carried by the person: the same shape, proportions, handles, material and colour. If the person already carries a bag, put this one in its place. They carry it on one shoulder, the way people carry a tote bag every day: both handles over the shoulder, the bag hanging by its own weight against the side of their hip, lying flat against the body, with the arm on that side relaxed. The person turns their body to the side, so the shoulder and hip with the bag are toward the camera and the bag's printed front faces the camera because of how it hangs; their head turns naturally toward the camera or looks ahead. The bag is not twisted on its handles, not held out or held up in front of the body and not held with both hands. It is at a true-to-life size, and the whole printed front is inside the frame: no arm, hand, hair or clothing covers it.
         """;
 
     private const string GroupBagPrompt = """
-        Add the bag from the reference photo of the product to the photo, the same bag carried by each person: the same shape, proportions, handles, material and colour. A bag a person already carries is replaced by this one. Each bag hangs naturally by its handles from their shoulder or hand, at a true-to-life size, with its printed front facing the camera. Each printed front is whole and inside the frame: no arm, hand, hair, clothing or other person covers it.
+        Add the bag from the reference photo of the product to the photo, the same bag carried by each person: the same shape, proportions, handles, material and colour. A bag a person already carries is replaced by this one. Each person carries it on one shoulder, the way people carry a tote bag every day: both handles over the shoulder, the bag hanging by its own weight against the side of their hip, lying flat against the body, with that arm relaxed. Each person turns their body partly to the side, so the shoulder and hip with the bag are toward the camera and its printed front faces the camera because of how it hangs; they keep their places and look toward the camera. No bag is twisted on its handles, held out or held up in front of the body, or held with both hands. Each bag is at a true-to-life size, and each printed front is whole and inside the frame: no arm, hand, hair, clothing or other person covers it.
         """;
 
     private const string KeepWithBagPrompt = """
-        The bag is photorealistic, with natural folds and soft shadows, and the print follows its folds. Keep the person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; change their pose only as far as holding the bag needs. No other text, logos, labels, watermarks, bags or people.
+        The bag is photorealistic, with the handles resting on the shoulder, natural folds and soft shadows where it touches the body, and the print follows its folds. Keep the person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; only the turn of their body and the arm with the bag change. No other text, logos, labels, watermarks, bags or people.
         """;
 
     private const string GroupKeepWithBagPrompt = """
-        Each bag is photorealistic, with natural folds and soft shadows, and the print follows its folds. Keep every person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; change each pose only as far as holding the bag needs. No other text, logos, labels, watermarks, bags or people.
+        Each bag is photorealistic, with the handles resting on the shoulder, natural folds and soft shadows where it touches the body, and the print follows its folds. Keep every person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; only the turn of each body and the arm with the bag change. No other text, logos, labels, watermarks, bags or people.
         """;
 
     private const string KeepPrompt = """
