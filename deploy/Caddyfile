@@ -158,3 +158,12 @@ status.{$APP_DOMAIN} {
 		}
 	}
 }
+
+monitor.{$APP_DOMAIN} {
+	encode zstd gzip
+
+	@maintenance path /_ /_/* /api/beszel/create-user /api/collections/_superusers/* /api/collections/_pb_superusers_auth_/*
+	respond @maintenance 404
+
+	reverse_proxy beszel-hub:8090
+}
