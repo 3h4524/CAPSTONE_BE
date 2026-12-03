@@ -203,6 +203,7 @@ A tag deploys only after every check passes; a failure stops the workflow before
 | Dozzle | `https://logs.<domain>` | live logs of every container, searchable, grouped by the `dev.dozzle.group` label (`app`, `data`, `edge`, `ops`) |
 | Uptime Kuma | `https://status.<domain>` | checks the site, `/health`, the certificate, and the dev database every minute and alerts Discord |
 | Cloud Monitoring (Ops Agent on the VM) | Google Cloud console → Monitoring | CPU, memory, disk, network; email alerts from `deploy/provision/create-alerts.sh` (CPU > 90% for 10 min, memory > 90%, disk > 85%) |
+| Beszel | `http://localhost:8090` over SSH via IAP | CPU, memory, disk, network, and container metrics for the application VM, database VM, and both database replicas |
 
 Both subdomains share one basic-auth login from the secret `apcs-ops-auth`
 (`gcloud secrets versions access latest --secret apcs-ops-auth`). Caddy answers Dozzle's
@@ -210,6 +211,33 @@ Both subdomains share one basic-auth login from the secret `apcs-ops-auth`
 worker refetches pages without the basic-auth credentials, so Chrome showed a bare
 "HTTP ERROR 401" instead of the login prompt. A browser still holding the old worker recovers after one
 reload.
+
+### Beszel
+
+The hub runs on `vm-apcs-prod`. Open the dashboard through the SSH tunnel and sign in with your
+Beszel account.
+
+```bash
+gcloud compute ssh vm-apcs-prod --project apcs-prod --zone asia-southeast1-b \
+  --tunnel-through-iap -- -N -L 8090:127.0.0.1:8090 -o ExitOnForwardFailure=yes
+```
+
+Copy [`deploy/beszel/`](../deploy/beszel/) to `/opt/apcs/beszel` on each monitored VM. Run
+`sudo docker compose -f hub.yml up -d --wait` from that directory on `vm-apcs-prod`. Create the first
+admin through the dashboard on a fresh installation. Keep the `apcs-beszel_hub_data` Docker volume
+when upgrading or reinstalling the container. It holds the account, the hub's SSH key, and metrics.
+
+Copy the public key displayed by **Add System** to `/opt/apcs/beszel/hub.pub` on each monitored VM.
+Set `LISTEN=<VM internal IP>:45876` in `/opt/apcs/beszel/agent.env` and run
+`sudo docker compose -f agent.yml up -d --wait` from that directory. Add each VM in Beszel with its
+internal IP and port `45876`. The hub initiates the connection over the VPC using the configured
+SSH key. The dashboard listens on the application VM's loopback interface.
+
+Update the compose files in `/opt/apcs/beszel` and run the same Compose commands to deploy a new
+Beszel version. For a replica without Docker Hub access, export the versioned agent image with
+`docker image save` on the application VM, transfer it over IAP, load it with `docker image load`
+on the replica, then run the agent command with `--pull never`. Backend releases sync
+`/opt/apcs/deploy`, so keep the running Beszel project in its own directory.
 
 ## Databases and roles
 
