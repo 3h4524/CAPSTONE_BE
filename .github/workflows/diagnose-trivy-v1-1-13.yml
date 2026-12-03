@@ -1,4 +1,4 @@
-name: Diagnose v1.1.13 image scan
+name: Verify Rspack security fix in release images
 
 on:
   push:
@@ -17,6 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - image: apcs-api
+            dockerfile: API/Dockerfile
           - image: apcs-media-worker
             dockerfile: media-worker/Dockerfile
     env:
@@ -28,17 +30,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          ref: 76d7f43500321202c3e40333795c1569509830d5
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
-      - name: Build the release image from pinned bases
-        run: |
-          sed -i \
-            -e 's|^FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build$|FROM mcr.microsoft.com/dotnet/sdk:8.0@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5 AS build|' \
-            -e 's|^FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime$|FROM mcr.microsoft.com/dotnet/aspnet:8.0@sha256:dccacae9e0e103b5d3ba5fbe442dd8d3316b990cd8f2ec9be0a0ec9db0c0e520 AS runtime|' \
-            -e 's|^FROM node:22-bookworm-slim$|FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb|' \
-            "$DOCKERFILE"
-          docker buildx build --platform linux/amd64 --load --file "$DOCKERFILE" --tag "diagnostic:$IMAGE" .
+      - name: Build the release image
+        run: docker buildx build --pull --platform linux/amd64 --load --file "$DOCKERFILE" --tag "diagnostic:$IMAGE" .
 
       - name: Install Trivy
         run: |
@@ -46,10 +43,18 @@ jobs:
           echo "$TRIVY_SHA256  /tmp/trivy.tar.gz" | sha256sum -c -
           sudo tar xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy
 
-      - name: Locate the installed npm package
+      - name: Verify the Rspack bundle in the worker image
+        if: env.IMAGE == 'apcs-media-worker'
         run: |
-          docker run --rm --network none --user 0 --entrypoint find "diagnostic:$IMAGE" \
-            / -xdev -type f -path '*/http-proxy-middleware/package.json' -print
+          docker run --rm --network none --entrypoint node "diagnostic:$IMAGE" -e '
+            const assert = require("node:assert/strict");
+            const base = "/app/media-worker/node_modules/@rspack/core/";
+            const rspack = require(base + "package.json").version;
+            const proxy = require(base + "compiled/http-proxy-middleware/package.json").version;
+            assert.equal(rspack, "2.3.4");
+            assert.equal(proxy, "4.2.2");
+            console.log(JSON.stringify({rspack, proxy}));
+          '
 
       - name: Scan image and print finding metadata
         run: |
