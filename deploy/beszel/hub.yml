@@ -1,0 +1,29 @@
+name: apcs-beszel
+
+services:
+  hub:
+    image: henrygd/beszel:0.21.2
+    restart: unless-stopped
+    labels:
+      dev.dozzle.group: ops
+    environment:
+      APP_URL: http://localhost:8090
+      CONTAINER_DETAILS: "false"
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - hub_data:/beszel_data
+    mem_limit: 256m
+    logging:
+      driver: local
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://127.0.0.1:8090"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  hub_data:
