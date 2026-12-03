@@ -15,8 +15,8 @@ set +a
 
 compose() { docker compose -f "$render_dir/compose.yml" --env-file "$env_dir/compose.env" "$@"; }
 
-if [ "${1:-}" = clean ]; then
-  if [ -f "$env_dir/compose.env" ]; then compose down; fi
+if [[ "${1:-}" == clean ]]; then
+  if [[ -f "$env_dir/compose.env" ]]; then compose down; fi
   rm -f "$env_dir/media-worker.env" "$env_dir/compose.env"
   echo "Worker stopped and secrets removed: the disk can be imaged."
   exit 0
@@ -27,8 +27,8 @@ metadata() {
     "http://metadata.google.internal/computeMetadata/v1/instance/attributes/$1" 2> /dev/null || true
 }
 tag="${1:-$(metadata apcs-api-tag)}"
-[ -n "$tag" ] || tag="$(cat "$env_dir/api-tag" 2> /dev/null || true)"
-[ -n "$tag" ] || { echo "No image tag: pass one, or set the instance metadata key apcs-api-tag" >&2; exit 2; }
+[[ -n "$tag" ]] || tag="$(cat "$env_dir/api-tag" 2> /dev/null || true)"
+[[ -n "$tag" ]] || { echo "No image tag: pass one, or set the instance metadata key apcs-api-tag" >&2; exit 2; }
 
 install -d -m 700 "$env_dir"
 echo "$tag" > "$env_dir/api-tag"
