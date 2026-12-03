@@ -48,7 +48,7 @@ jobs:
 
       - name: Locate the installed npm package
         run: |
-          docker run --rm --network none --entrypoint find "diagnostic:$IMAGE" \
+          docker run --rm --network none --user 0 --entrypoint find "diagnostic:$IMAGE" \
             / -xdev -type f -path '*/http-proxy-middleware/package.json' -print
 
       - name: Scan image and print finding metadata
