@@ -181,6 +181,8 @@ public static class DependencyInjection
         }
         services.AddOptions<GeminiTextGenerationOptions>()
             .Bind(configuration.GetSection(GeminiTextGenerationOptions.SectionName));
+        services.AddOptions<APCS.Application.Features.Workflows.StudioFrameSystemKeyOptions>()
+            .Bind(configuration.GetSection(APCS.Application.Features.Workflows.StudioFrameSystemKeyOptions.SectionName));
         services.AddOptions<APCS.Application.Features.Moderation.ModerationOptions>()
             .Bind(configuration.GetSection(APCS.Application.Features.Moderation.ModerationOptions.SectionName))
             .ValidateDataAnnotations();

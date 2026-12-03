@@ -17,7 +17,10 @@ public sealed class UsageAllowanceOptions
         Free.FullRuns >= 0 && Free.DesignRuns >= 0 && Free.DesignImages >= 0
         && Free.Mockups >= 0 && Free.Videos >= 0 && Free.Listings >= 0
         && Trial.ProductsPerRun >= 1 && Trial.Products >= 0 && Trial.DesignImages >= 0
-        && Trial.Mockups >= 0 && Trial.Videos >= 0 && Trial.Listings >= 0;
+        && Trial.Mockups >= 0 && Trial.Videos >= 0 && Trial.Listings >= 0
+        && Trial.LifestyleMockups >= 0 && Trial.AiClips >= 0 && Trial.StudioKeyframes >= 0
+        && Trial.SeoEvaluations >= 0 && Trial.OpportunityAnalyses >= 0
+        && Trial.OpportunityAnalysesPerDay >= 0;
 }
 
 /// <summary>Free's monthly allowances.</summary>
@@ -53,4 +56,16 @@ public sealed class TrialAllowances
     public int Videos { get; set; } = 10;
 
     public int Listings { get; set; } = 20;
+
+    public int LifestyleMockups { get; set; } = 5;
+
+    public int AiClips { get; set; } = 1;
+
+    public int StudioKeyframes { get; set; } = 1;
+
+    public int SeoEvaluations { get; set; } = 5;
+
+    public int OpportunityAnalyses { get; set; } = 5;
+
+    public int OpportunityAnalysesPerDay { get; set; } = 2;
 }

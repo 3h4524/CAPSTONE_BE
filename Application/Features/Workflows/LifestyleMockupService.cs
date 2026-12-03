@@ -47,7 +47,8 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
     IRepository<DesignImage> designs, IRepository<ApiUsageRecord> usage, IApiKeyRepository keys, IApiKeyCredentials credentials,
     IEnumerable<IImageGenerationProvider> imageProviders, IMediaStorage storage, IMockupAssetService mockups, IUnitOfWork uow, TimeProvider time,
     ILogger<LifestyleMockupService> logger, IRepository<MockupTemplate> templates, IMockupMapService maps,
-    IPlanEntitlementService entitlements, ISystemApiKeyPool? systemKeys = null) : ILifestyleMockupService
+    IPlanEntitlementService entitlements, ISystemApiKeyPool? systemKeys = null,
+    SystemPlanUsage? systemPlanUsage = null) : ILifestyleMockupService
 {
     private readonly IImageGenerationProvider? ideogram = imageProviders.FirstOrDefault(provider => provider.Provider == ImageGenerationProviders.Ideogram);
 
@@ -181,12 +182,16 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         // On a plan with the platform's keys the image is made on those, within the plan's daily cap; the Seller's own
         // key, when they have one, only takes over once the platform's are used up for today.
         var platform = await PlatformKeysAsync(userId, images.Provider, ct);
-        if (platform)
+        var plan = await entitlements.GetAsync(userId, ct);
+        var systemOnly = plan?.UsesOnlySystemKeys == true;
+        if (systemOnly && (!platform || images.Provider != ImageGenerationProviders.Ideogram))
+            return Result.Failure<MockupResponse>(Error.Conflict("SystemImageProviderUnavailable", "The APCS Ideogram key is temporarily unavailable."));
+        if (platform && !systemOnly)
         {
             var cap = await entitlements.RequireDailyCapacityAsync(userId, PlanFeatures.DailyDesignImageCap, 1, ct);
             if (cap.IsFailure) return Result.Failure<MockupResponse>(cap.Error);
         }
-        var key = (await keys.ListOwnedAsync(userId, ct)).FirstOrDefault(x =>
+        var key = systemOnly ? null : (await keys.ListOwnedAsync(userId, ct)).FirstOrDefault(x =>
             x.ServiceProvider == images.Provider && x.IsActive == true && x.LastCheckSucceeded == true);
         if (key is null && !platform)
             return Result.Failure<MockupResponse>(Error.Conflict("MissingApiKey", $"Connect a valid {name} API key before generating a lifestyle image."));
@@ -215,6 +220,16 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
             : images.ComposeAsync(apiKey, prompt, sent, ct);
 
         var composeStarted = time.GetTimestamp();
+        Guid? quotaReservationId = null;
+        if (plan?.IsTrial == true || systemOnly)
+        {
+            if (systemPlanUsage is null)
+                return Result.Failure<MockupResponse>(SystemPlanUsage.ConfigurationMissing("lifestyle mockup"));
+            var quota = await systemPlanUsage.ReserveAsync(userId, "lifestyle",
+                PlanFeatures.DailyLifestyleCap, PlanFeatures.MonthlyLifestyleMockups, ct);
+            if (quota.IsFailure) return Result.Failure<MockupResponse>(quota.Error);
+            quotaReservationId = quota.Value;
+        }
         ImageGenerationResult generated;
         try
         {
@@ -224,12 +239,16 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         }
         catch (Exception error) when (error is HttpRequestException or InvalidOperationException)
         {
+            if (systemPlanUsage is not null)
+                await systemPlanUsage.ReleaseAsync(quotaReservationId, CancellationToken.None);
             logger.LogWarning(error, "Could not read mock-up {MockupId} for a lifestyle image", garment.Id);
             return Result.Failure<MockupResponse>(Error.Failure("LifestyleGenerationFailed", "Could not read the product mock-up. Try again."));
         }
         var composeTime = time.GetElapsedTime(composeStarted);
         if (!generated.IsSuccess)
         {
+            if (systemPlanUsage is not null)
+                await systemPlanUsage.ReleaseAsync(quotaReservationId, CancellationToken.None);
             logger.LogWarning("Lifestyle image for product {ProductId} was not generated: {Reason}", productId, generated.ErrorMessage);
             // Every platform key was used up or refused, and the Seller has no key of their own to go on with.
             if (platform && ownKey is null && generated.StopsJob)
@@ -258,7 +277,7 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         await assets.AddAsync(new MockupImage
         {
             Id = id, ProductId = productId, SourceType = MockupSources.Uploaded, StorageProvider = "cloudinary", StorageKey = saved.StorageKey,
-            StorageVersion = saved.Version, ContentHash = saved.Hash, MockupWidthPx = saved.Width, MockupHeightPx = saved.Height,
+            StorageVersion = saved.Version, StorageBytes = saved.Bytes, ContentHash = saved.Hash, MockupWidthPx = saved.Width, MockupHeightPx = saved.Height,
             Role = "Lifestyle", ArtworkGroupKey = garment.ArtworkGroupKey ?? productId.ToString(), VariantKey = garment.VariantKey,
             MetadataRevision = MockupSources.FirstRevision, ApprovalStatus = "pending", Regions = WorkflowJson.Write(new MockupRegions()),
             IsFinal = false, CreatedAt = now,

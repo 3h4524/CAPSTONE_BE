@@ -27,10 +27,6 @@ public partial class WorkflowRun
 
     public Guid? ParentRunId { get; set; }
 
-    public Guid? RunGroupId { get; set; }
-
-    public string? ArtworkGroupKey { get; set; }
-
     public string? ErrorMessage { get; set; }
 
     public DateTime CreatedAt { get; set; }
@@ -38,6 +34,14 @@ public partial class WorkflowRun
     public DateTime UpdatedAt { get; set; }
 
     public DateTime? CompletedAt { get; set; }
+
+    public Guid? RunGroupId { get; set; }
+
+    public string? ArtworkGroupKey { get; set; }
+
+    public DateTime? FirstStartedAt { get; set; }
+
+    public DateTime? FirstCompletedAt { get; set; }
 
     public virtual ICollection<ExportPackage> ExportPackages { get; set; } = new List<ExportPackage>();
 

@@ -331,10 +331,10 @@ public sealed record VideoQualityJobPayload(Guid VideoId, int? SceneOrder = null
 public sealed record AiShotJobState(int SceneOrder, string Fingerprint, string? OperationName = null, string? DownloadUri = null,
     string? StorageKey = null, string? StorageVersion = null, string Status = "pending", string? Failure = null, int Resubmissions = 0,
     string? KeyId = null, DateTime? SubmittedAt = null, DateTime? NextAttemptAt = null, int BusyAttempts = 0,
-    bool Callback = false, DateTime? AnnouncedAt = null, DateTime? PolledAt = null);
+    bool Callback = false, DateTime? AnnouncedAt = null, DateTime? PolledAt = null, Guid? QuotaReservationId = null);
 /// <param name="TargetSceneOrder">The one scene selected for an isolated generation or regeneration. Stored clips for the other scenes remain reusable.</param>
 public sealed record AiRenderJobPayload(Guid VideoId, Storyboard Storyboard, IReadOnlyList<AiShotJobState> AiShotStates,
-    int? TargetSceneOrder = null);
+    int? TargetSceneOrder = null, bool EnforceSystemClipQuota = false);
 /// <summary>Immutable media references for reconstructing one scene of a completed video.</summary>
 public sealed record VideoSceneExportSource(int SceneOrder, Guid MockupId, long SourceRevision, string SourceHash,
     string ImageStorageKey, string? ImageStorageVersion, string? ClipFingerprint = null,

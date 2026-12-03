@@ -69,4 +69,5 @@ public sealed class CancelScheduledDowngradeTests
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
+
 }

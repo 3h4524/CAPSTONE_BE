@@ -41,6 +41,10 @@ public partial class MediaJob
 
     public DateTime UpdatedAt { get; set; }
 
+    public long QueueVersion { get; set; }
+
+    public virtual ICollection<MediaJobOutbox> MediaJobOutboxes { get; set; } = new List<MediaJobOutbox>();
+
     public virtual User User { get; set; } = null!;
 
     public virtual WorkflowNodeRun WorkflowNodeRun { get; set; } = null!;

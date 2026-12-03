@@ -85,6 +85,7 @@ public sealed class ModelPhotoMockupService(ICurrentUser user, IRepository<Produ
         {
             Id = id, ProductId = productId, DesignImageId = design.Id, MockupTemplateId = model.Id, BatchJobProductId = garment.BatchJobProductId,
             SourceType = MockupSources.Generated, StorageProvider = "cloudinary", StorageKey = saved.StorageKey, StorageVersion = saved.Version,
+            StorageBytes = saved.Bytes,
             ContentHash = saved.Hash, MockupImageUrl = url, MockupWidthPx = saved.Width, MockupHeightPx = saved.Height, GenerationTimeSeconds = 0,
             GarmentColor = color, Role = Role, ArtworkGroupKey = garment.ArtworkGroupKey ?? MockupSources.ArtworkGroupKey(design.Id), VariantKey = color,
             MetadataRevision = MockupSources.FirstRevision, ApprovalStatus = "pending", Regions = WorkflowJson.Write(new MockupRegions()),

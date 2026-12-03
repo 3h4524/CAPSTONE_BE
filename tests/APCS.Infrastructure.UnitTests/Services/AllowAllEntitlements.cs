@@ -18,7 +18,9 @@ internal sealed class AllowAllEntitlements : IPlanEntitlementService
         -1,
         -1,
         true,
-        PlanFeatures.All.ToDictionary(feature => feature.Code, _ => new PlanFeatureValue(true, null)));
+        PlanFeatures.All.ToDictionary(
+            feature => feature.Code,
+            feature => new PlanFeatureValue(feature.Code != PlanFeatures.SystemKeysOnly, null)));
 
     public Task<PlanEntitlements> GetAsync(Guid userId, CancellationToken cancellationToken = default) =>
         Task.FromResult(Everything);

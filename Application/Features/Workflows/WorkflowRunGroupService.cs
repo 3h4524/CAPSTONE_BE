@@ -974,7 +974,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         RunGroupId = group.Id, ArtworkGroupKey = target.ArtworkGroupKey, WorkflowRevision = group.WorkflowRevision,
         DefinitionSnapshot = WorkflowJson.Write(child), Status = "queued", Revision = 1,
         IdempotencyKey = $"group:{group.Id:N}:{index}", RequestHash = group.RequestHash,
-        CreatedAt = now.AddTicks(index), UpdatedAt = now
+        FirstStartedAt = now, CreatedAt = now.AddTicks(index), UpdatedAt = now
     };
 
     /// <summary>The videos of a group that makes them; every plan of such a group has its video settings.</summary>
@@ -1159,7 +1159,8 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
             var run = await state.LockRunAsync(child.Id, ct);
             if (run is null || FinishedRun.Contains(run.Status)) continue;
             run.Status = "cancelled"; run.CompletedAt = now; run.Revision++; run.UpdatedAt = now;
-            foreach (var step in await nodes.FindAsync(x => x.WorkflowRunId == run.Id && x.Status != "succeeded", ct)) step.Status = "cancelled";
+            foreach (var step in await nodes.FindAsync(x => x.WorkflowRunId == run.Id && x.Status != "succeeded", ct))
+            { step.Status = "cancelled"; step.UpdatedAt = now; }
             changed.Add(run);
         }
         // A job of a cancelled run is no longer leased or claimed: the worker's next heartbeat finds the run cancelled.

@@ -375,7 +375,7 @@ public sealed class DesignGenerationServiceTests
     [TestMethod]
     public async Task StartAsync_PlanWithoutThePlatformsKeys_StillNeedsTheSellersOwnKey()
     {
-        var features = PlanFeatures.All.ToDictionary(feature => feature.Code, feature => new PlanFeatureValue(true, null));
+        var features = PlanFeatures.All.ToDictionary(feature => feature.Code, feature => new PlanFeatureValue(feature.Code != PlanFeatures.SystemKeysOnly, null));
         features[PlanFeatures.SystemImageKeys] = new PlanFeatureValue(false, null);
         var fixture = CreateFixture(hasGeminiKey: false, entitlements: TestEntitlements.Plan(features: features),
             systemKeys: PlatformIdeogramKeys());
