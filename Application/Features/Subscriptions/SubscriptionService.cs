@@ -49,7 +49,8 @@ public sealed class SubscriptionService(
     IFeatureCatalog featureCatalog,
     IPlanSettings planSettings,
     ILogger<SubscriptionService> logger,
-    ICultureAccessor? cultureAccessor = null)
+    ICultureAccessor? cultureAccessor = null,
+    ISubscriptionStorageUsage? storageUsage = null)
     : ISubscriptionService
 {
     private const decimal FreeTierMaxPrice = 0m;
@@ -74,7 +75,10 @@ public sealed class SubscriptionService(
 
         var usageQuotas = activeSubscription is null
             ? []
-            : QuotaDefinitions.Build(usage);
+            : QuotaDefinitions.Build(
+                usage,
+                storageUsage is null ? null : await storageUsage.GetAsync(userId, cancellationToken),
+                activeSubscription.Plan.StorageQuotaGb);
 
         // One trial per account, and never for a Seller who already pays.
         var trialEligible = !hasActivePaidPlan
@@ -114,6 +118,12 @@ public sealed class SubscriptionService(
                 new TrialAllowanceDto(UsageAllowances.Mockups, UsageAllowances.Label(UsageAllowances.Mockups), trialAllowances.Mockups),
                 new TrialAllowanceDto(UsageAllowances.Videos, UsageAllowances.Label(UsageAllowances.Videos), trialAllowances.Videos),
                 new TrialAllowanceDto(UsageAllowances.Listings, UsageAllowances.Label(UsageAllowances.Listings), trialAllowances.Listings),
+                new TrialAllowanceDto(UsageAllowances.LifestyleMockups, UsageAllowances.Label(UsageAllowances.LifestyleMockups), trialAllowances.LifestyleMockups),
+                new TrialAllowanceDto(UsageAllowances.AiClips, UsageAllowances.Label(UsageAllowances.AiClips), trialAllowances.AiClips),
+                new TrialAllowanceDto(UsageAllowances.StudioKeyframes, UsageAllowances.Label(UsageAllowances.StudioKeyframes), trialAllowances.StudioKeyframes),
+                new TrialAllowanceDto(UsageAllowances.SeoEvaluations, UsageAllowances.Label(UsageAllowances.SeoEvaluations), trialAllowances.SeoEvaluations),
+                new TrialAllowanceDto(UsageAllowances.OpportunityAnalyses, UsageAllowances.Label(UsageAllowances.OpportunityAnalyses), trialAllowances.OpportunityAnalyses),
+                new TrialAllowanceDto(UsageAllowances.OpportunityAnalysesPerDay, UsageAllowances.Label(UsageAllowances.OpportunityAnalysesPerDay), trialAllowances.OpportunityAnalysesPerDay),
             ]);
 
         return Result.Success(response);
@@ -220,7 +230,8 @@ public sealed class SubscriptionService(
             current.MaxBatchSize,
             current.MaxConcurrentJobs,
             current.PrioritySupport,
-            features));
+            features,
+            current.UsesOnlySystemKeys));
     }
 
     /// <inheritdoc />
@@ -488,6 +499,11 @@ public sealed class SubscriptionService(
         }
 
         var (plan, billingCycle, priceUsd) = PriceNextCycle(current);
+        if (plan.IsActive != true)
+        {
+            return Result.Failure<CheckoutResponseDto>(SubscriptionErrors.PlanNotOnSale());
+        }
+
         var settings = gatewaySettings.Value;
         var amountVnd = settings.TestAmountVnd ?? (int)Math.Round(priceUsd * settings.UsdToVndRate);
         var orderCode = utcNow.ToUnixTimeMilliseconds();
@@ -804,6 +820,11 @@ public sealed class SubscriptionService(
         if (current is null || current.ScheduledPlanId is null)
         {
             return Result.Failure(SubscriptionErrors.NoScheduledDowngrade());
+        }
+
+        if (current.Plan.IsActive != true)
+        {
+            return Result.Failure(SubscriptionErrors.PlanNotOnSale());
         }
 
         current.ScheduledPlanId = null;
@@ -1190,12 +1211,14 @@ public sealed class SubscriptionService(
             subscription.ScheduledPlanEffectiveDate,
             isTrial,
             subscription.TrialEndsAt,
-            CanRenew: isPaid && RenewalRules.CanRenew(subscription.RenewalDate, today),
+            CanRenew: isPaid && nextCycle.Plan.IsActive == true && RenewalRules.CanRenew(subscription.RenewalDate, today),
             LastGraceDay: pastDue ? RenewalRules.LastGraceDay(subscription.RenewalDate) : null,
             RenewalPlanName: isPaid ? nextCycle.Plan.Name : null,
             RenewalPrice: isPaid ? nextCycle.Price : null,
             PriceVnd: settings.ToVnd(price),
-            RenewalPriceVnd: isPaid ? settings.ToVnd(nextCycle.Price) : null);
+            RenewalPriceVnd: isPaid ? settings.ToVnd(nextCycle.Price) : null,
+            PlanIsOnSale: subscription.Plan.IsActive == true,
+            CanCancelScheduledDowngrade: subscription.Plan.IsActive == true && subscription.ScheduledPlanId is not null);
     }
 
     /// <inheritdoc />

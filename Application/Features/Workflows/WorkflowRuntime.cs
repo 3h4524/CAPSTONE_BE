@@ -207,6 +207,14 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         var artworks = await AiOpeningCrop.LocateArtworksAsync(garmentLocator, product, config, approved, ct);
         var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap, garments, artworks);
         if (planned.IsFailure) return planned;
+        if (entitlements is not null && planned.Value.AiShots is { Count: > 0 } shots &&
+            (await entitlements.GetAsync(run.UserId, ct)).IsEnabled(Features.Entitlements.PlanFeatures.SystemLiteAiClips))
+        {
+            if (shots.Any(shot => shot.ProviderKey != AiVideoModel.ProviderKey ||
+                shot.ModelKey != AiVideoModel.LiteModelKey || shot.DurationSeconds > 6))
+                return Result.Failure<Storyboard>(Error.Conflict("SystemAiClipLimit",
+                    "This plan includes MiniMax H3 Lite clips of up to 6 seconds each."));
+        }
         var prepared = promptPreparation is null
             ? planned.Value
             : await promptPreparation.PrepareAsync(run.UserId, planned.Value, approved, ct);
@@ -322,7 +330,10 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                         // once they all are, so it only renders. Without it the worker makes them itself.
                         var makeClipsHere = clipPhase?.Value.Enabled == true && states.Any(state => state.Status != "stored");
                         scenesReady = states.All(state => state.Status == "stored");
-                        await EnqueueAsync(run, node, "render", new AiRenderJobPayload(video.Id, board, states), ct,
+                        var enforceClipQuota = entitlements is not null && board.AiShots is { Count: > 0 } &&
+                            (await entitlements.GetAsync(run.UserId, ct)).IsEnabled(Features.Entitlements.PlanFeatures.SystemLiteAiClips);
+                        await EnqueueAsync(run, node, "render", new AiRenderJobPayload(video.Id, board, states,
+                            EnforceSystemClipQuota: enforceClipQuota), ct,
                             makeClipsHere ? AiClipPhase.JobStatus : RendersOnDemand && scenesReady ? DeferredRender.JobStatus : "queued");
                         if (makeClipsHere) { node.Stage = AiClipPhase.Stage; node.Progress = AiClipPhase.StartProgress; }
                     }
@@ -481,7 +492,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                 run.Status = "failed"; run.ErrorMessage = failed.ErrorMessage;
                 return;
         }
-        run.Status = "completed"; run.CompletedAt = time.GetUtcNow().UtcDateTime;
+        CompleteRun(run);
     }
 
     /// <summary>
@@ -512,7 +523,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
     {
         var listing = checkpoints.Single(x => x.NodeType == "generate-listing");
         listing.Attempt++;
-        await GenerateListingAsync(run, checkpoints, listing, listingStream, ct);
+        await GenerateListingAsync(run, checkpoints, listing, listingStream, ct, "manual_retry");
         if (IsListingOnly(checkpoints)) FinishListingOnlyRun(run, listing);
     }
 
@@ -521,7 +532,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         checkpoints.All(x => x.NodeType != "generate-video" && !WorkflowCapabilityRegistry.PublishSteps.Contains(x.NodeType));
 
     private async Task GenerateListingAsync(WorkflowRun run, IReadOnlyList<WorkflowNodeRun> checkpoints, WorkflowNodeRun listing,
-        ListingStreamWriter? listingStream, CancellationToken ct)
+        ListingStreamWriter? listingStream, CancellationToken ct, string trigger = "initial")
     {
         var input = checkpoints.Single(x => x.NodeType == "product-input");
         if (input.Status != "succeeded")
@@ -530,7 +541,22 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
             input.Status = "succeeded";
             input.Progress = 100;
         }
-        Record(listing, await listingContent.GetOrGenerateAsync(run.ProductId, ct, listingStream?.For(run.ProductId)));
+        var startedAt = time.GetUtcNow().UtcDateTime;
+        var result = await listingContent.GetOrGenerateAsync(run.ProductId, ct, listingStream?.For(run.ProductId));
+        Record(listing, result);
+        listing.WorkflowNodeAttempts.Add(new WorkflowNodeAttempt
+        {
+            Id = Guid.NewGuid(),
+            WorkflowNodeRunId = listing.Id,
+            AttemptNumber = listing.Attempt,
+            Trigger = trigger,
+            Status = listing.Status,
+            RequestedAt = startedAt,
+            StartedAt = startedAt,
+            FinishedAt = listing.UpdatedAt,
+            ErrorCode = result.IsFailure ? result.Error.Code : null,
+            ErrorSummary = result.IsFailure ? result.Error.Message : null
+        });
     }
 
     private void Record(WorkflowNodeRun listing, Result<ListingContentResponseDto> result)
@@ -551,14 +577,22 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         listing.ErrorMessage = null;
     }
 
+    private void CompleteRun(WorkflowRun run)
+    {
+        var completedAt = time.GetUtcNow().UtcDateTime;
+        run.Status = "completed";
+        run.CompletedAt = completedAt;
+        if (run.FirstStartedAt is { } startedAt && completedAt >= startedAt)
+            run.FirstCompletedAt ??= completedAt;
+    }
+
     // The listing is all such a run makes, so its outcome is the run's.
     private void FinishListingOnlyRun(WorkflowRun run, WorkflowNodeRun listing)
     {
         if (listing.Status == "succeeded")
         {
-            run.Status = "completed";
             run.ErrorMessage = null;
-            run.CompletedAt = time.GetUtcNow().UtcDateTime;
+            CompleteRun(run);
         }
         else if (listing.Status == "failed")
         {

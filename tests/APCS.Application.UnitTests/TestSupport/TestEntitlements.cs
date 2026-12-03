@@ -23,7 +23,7 @@ internal sealed class TestEntitlements(PlanEntitlements entitlements) : IPlanEnt
             true,
             PlanFeatures.All.ToDictionary(
                 feature => feature.Code,
-                feature => new PlanFeatureValue(true, null))));
+                feature => new PlanFeatureValue(feature.Code != PlanFeatures.SystemKeysOnly, null))));
 
     /// <summary>A Seller with no plan in effect: Free.</summary>
     public static TestEntitlements Free() => new(PlanEntitlements.Free);

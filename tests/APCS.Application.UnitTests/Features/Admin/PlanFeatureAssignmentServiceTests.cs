@@ -163,14 +163,15 @@ public sealed class PlanFeatureAssignmentServiceTests
     }
 
     [TestMethod]
-    public async Task RemoveAsync_ATrialKeepsNothingTrialsLeaveOut()
+    public async Task RemoveAsync_ATrialKeepsAnEnabledFeatureUntilTheTrialEnds()
     {
         Has(PlanFeatures.AiVideo);
         Subscribe(Today.AddDays(14), trialEndsAt: SubscriptionTestData.UtcNow.UtcDateTime.AddDays(5));
 
         await CreateService().RemoveAsync(plan.Id, PlanFeatures.AiVideo);
 
-        grants.Should().BeEmpty("the trial never had AI video");
+        grants.Should().ContainSingle("the trial received this feature and keeps it until it ends")
+            .Which.ExpiresOn.Should().Be(Today.AddDays(6));
     }
 
     [TestMethod]

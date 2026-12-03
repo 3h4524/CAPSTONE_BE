@@ -52,6 +52,8 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<Feature> Features { get; set; }
 
+    public virtual DbSet<FlywaySchemaHistory> FlywaySchemaHistories { get; set; }
+
     public virtual DbSet<ImageEvalRun> ImageEvalRuns { get; set; }
 
     public virtual DbSet<Invoice> Invoices { get; set; }
@@ -77,6 +79,8 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<MarketQueryObservation> MarketQueryObservations { get; set; }
 
     public virtual DbSet<MediaJob> MediaJobs { get; set; }
+
+    public virtual DbSet<MediaJobOutbox> MediaJobOutboxes { get; set; }
 
     public virtual DbSet<MockupImage> MockupImages { get; set; }
 
@@ -154,6 +158,8 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<SupportTicket> SupportTickets { get; set; }
 
+    public virtual DbSet<SystemAiClipReservation> SystemAiClipReservations { get; set; }
+
     public virtual DbSet<SystemApiKey> SystemApiKeys { get; set; }
 
     public virtual DbSet<SystemApiKeyProvider> SystemApiKeyProviders { get; set; }
@@ -174,6 +180,8 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<User> Users { get; set; }
 
+    public virtual DbSet<UserOnboardingProgress> UserOnboardingProgresses { get; set; }
+
     public virtual DbSet<UserProfile> UserProfiles { get; set; }
 
     public virtual DbSet<UserRole> UserRoles { get; set; }
@@ -181,6 +189,8 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<VideoTemplate> VideoTemplates { get; set; }
 
     public virtual DbSet<Workflow> Workflows { get; set; }
+
+    public virtual DbSet<WorkflowNodeAttempt> WorkflowNodeAttempts { get; set; }
 
     public virtual DbSet<WorkflowNodeRun> WorkflowNodeRuns { get; set; }
 
@@ -1340,39 +1350,39 @@ public partial class AppDbContext : DbContext
                 .HasConstraintName("fk_features_updated_by");
         });
 
-        modelBuilder.Entity<ImageEvalRun>(entity =>
+        modelBuilder.Entity<FlywaySchemaHistory>(entity =>
         {
-            entity.HasKey(e => e.Id).HasName("pk_image_eval_runs");
+            entity.HasKey(e => e.InstalledRank).HasName("flyway_schema_history_pk");
 
-            entity.ToTable("image_eval_runs");
+            entity.ToTable("flyway_schema_history");
 
-            entity.HasIndex(e => e.CreatedAt, "ix_image_eval_runs_created_at").IsDescending();
+            entity.HasIndex(e => e.Success, "flyway_schema_history_s_idx");
 
-            entity.Property(e => e.Id)
-                .HasDefaultValueSql("gen_random_uuid()")
-                .HasColumnName("id");
-            entity.Property(e => e.CreatedAt)
-                .HasDefaultValueSql("now()")
-                .HasColumnName("created_at");
-            entity.Property(e => e.ImageCount)
-                .HasDefaultValue(0)
-                .HasColumnName("image_count");
-            entity.Property(e => e.Name)
+            entity.Property(e => e.InstalledRank)
+                .ValueGeneratedNever()
+                .HasColumnName("installed_rank");
+            entity.Property(e => e.Checksum).HasColumnName("checksum");
+            entity.Property(e => e.Description)
                 .HasMaxLength(200)
-                .HasColumnName("name");
-            entity.Property(e => e.Notes).HasColumnName("notes");
-            entity.Property(e => e.ProductCount)
-                .HasDefaultValue(0)
-                .HasColumnName("product_count");
-            entity.Property(e => e.Report)
-                .HasColumnType("jsonb")
-                .HasColumnName("report");
-            entity.Property(e => e.UploadedBy)
-                .HasMaxLength(320)
-                .HasColumnName("uploaded_by");
-            entity.Property(e => e.VersionCount)
-                .HasDefaultValue(0)
-                .HasColumnName("version_count");
+                .HasColumnName("description");
+            entity.Property(e => e.ExecutionTime).HasColumnName("execution_time");
+            entity.Property(e => e.InstalledBy)
+                .HasMaxLength(100)
+                .HasColumnName("installed_by");
+            entity.Property(e => e.InstalledOn)
+                .HasDefaultValueSql("now()")
+                .HasColumnType("timestamp without time zone")
+                .HasColumnName("installed_on");
+            entity.Property(e => e.Script)
+                .HasMaxLength(1000)
+                .HasColumnName("script");
+            entity.Property(e => e.Success).HasColumnName("success");
+            entity.Property(e => e.Type)
+                .HasMaxLength(20)
+                .HasColumnName("type");
+            entity.Property(e => e.Version)
+                .HasMaxLength(50)
+                .HasColumnName("version");
         });
 
         modelBuilder.Entity<ImageEvalRun>(entity =>
@@ -1770,6 +1780,9 @@ public partial class AppDbContext : DbContext
                 .HasMaxLength(200)
                 .HasColumnName("external_seller_id");
             entity.Property(e => e.Favorites).HasColumnName("favorites");
+            entity.Property(e => e.IsSynthetic)
+                .HasDefaultValue(false)
+                .HasColumnName("is_synthetic");
             entity.Property(e => e.MatchedQuery)
                 .HasMaxLength(300)
                 .HasColumnName("matched_query");
@@ -1787,9 +1800,6 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.RawPayload)
                 .HasColumnType("jsonb")
                 .HasColumnName("raw_payload");
-            entity.Property(e => e.IsSynthetic)
-                .HasColumnName("is_synthetic")
-                .HasDefaultValue(false);
             entity.Property(e => e.SourceUrl).HasColumnName("source_url");
             entity.Property(e => e.Tags)
                 .HasDefaultValueSql("'[]'::jsonb")
@@ -1835,6 +1845,9 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.FormulaVersion)
                 .HasMaxLength(80)
                 .HasColumnName("formula_version");
+            entity.Property(e => e.IsSynthetic)
+                .HasDefaultValue(false)
+                .HasColumnName("is_synthetic");
             entity.Property(e => e.LastObservedAt)
                 .HasColumnType("timestamp without time zone")
                 .HasColumnName("last_observed_at");
@@ -1851,9 +1864,6 @@ public partial class AppDbContext : DbContext
                 .HasDefaultValueSql("'{}'::jsonb")
                 .HasColumnType("jsonb")
                 .HasColumnName("score_breakdown");
-            entity.Property(e => e.IsSynthetic)
-                .HasColumnName("is_synthetic")
-                .HasDefaultValue(false);
             entity.Property(e => e.Status)
                 .HasMaxLength(24)
                 .HasDefaultValueSql("'active'::character varying")
@@ -1944,6 +1954,8 @@ public partial class AppDbContext : DbContext
 
             entity.HasIndex(e => e.AvailableAt, "idx_media_jobs_generating_clips").HasFilter("((status)::text = 'generating_clips'::text)");
 
+            entity.HasIndex(e => new { e.Status, e.LeaseExpiresAt, e.AvailableAt }, "idx_media_jobs_stream_recovery").HasFilter("((kind)::text = ANY ((ARRAY['render'::character varying, 'export_zip'::character varying])::text[]))");
+
             entity.HasIndex(e => new { e.WorkflowNodeRunId, e.Kind }, "uq_media_job_node_active")
                 .IsUnique()
                 .HasFilter("((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('generating_clips'::character varying)::text, ('awaiting_render'::character varying)::text, ('leased'::character varying)::text]))");
@@ -1978,6 +1990,9 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.Progress)
                 .HasDefaultValue(0)
                 .HasColumnName("progress");
+            entity.Property(e => e.QueueVersion)
+                .HasDefaultValue(0L)
+                .HasColumnName("queue_version");
             entity.Property(e => e.Stage)
                 .HasMaxLength(50)
                 .HasColumnName("stage");
@@ -2005,6 +2020,50 @@ public partial class AppDbContext : DbContext
                 .HasForeignKey(d => d.WorkflowRunId)
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("media_jobs_workflow_run_id_fkey");
+        });
+
+        modelBuilder.Entity<MediaJobOutbox>(entity =>
+        {
+            entity.HasKey(e => e.EventId).HasName("media_job_outbox_pkey");
+
+            entity.ToTable("media_job_outbox");
+
+            entity.HasIndex(e => new { e.NextAttemptAt, e.AvailableAt }, "idx_media_outbox_dispatch").HasFilter("(published_at IS NULL)");
+
+            entity.HasIndex(e => e.PublishedAt, "idx_media_outbox_published").HasFilter("(published_at IS NOT NULL)");
+
+            entity.HasIndex(e => new { e.JobId, e.QueueVersion }, "media_job_outbox_job_id_queue_version_key").IsUnique();
+
+            entity.Property(e => e.EventId)
+                .HasDefaultValueSql("gen_random_uuid()")
+                .HasColumnName("event_id");
+            entity.Property(e => e.Attempts)
+                .HasDefaultValue(0)
+                .HasColumnName("attempts");
+            entity.Property(e => e.AvailableAt)
+                .HasColumnType("timestamp without time zone")
+                .HasColumnName("available_at");
+            entity.Property(e => e.ClaimToken).HasColumnName("claim_token");
+            entity.Property(e => e.ClaimUntil)
+                .HasColumnType("timestamp without time zone")
+                .HasColumnName("claim_until");
+            entity.Property(e => e.CreatedAt)
+                .HasDefaultValueSql("(now() AT TIME ZONE 'UTC'::text)")
+                .HasColumnType("timestamp without time zone")
+                .HasColumnName("created_at");
+            entity.Property(e => e.JobId).HasColumnName("job_id");
+            entity.Property(e => e.Kind).HasColumnName("kind");
+            entity.Property(e => e.NextAttemptAt)
+                .HasColumnType("timestamp without time zone")
+                .HasColumnName("next_attempt_at");
+            entity.Property(e => e.PublishedAt)
+                .HasColumnType("timestamp without time zone")
+                .HasColumnName("published_at");
+            entity.Property(e => e.QueueVersion).HasColumnName("queue_version");
+
+            entity.HasOne(d => d.Job).WithMany(p => p.MediaJobOutboxes)
+                .HasForeignKey(d => d.JobId)
+                .HasConstraintName("media_job_outbox_job_id_fkey");
         });
 
         modelBuilder.Entity<MockupImage>(entity =>
@@ -2076,6 +2135,7 @@ public partial class AppDbContext : DbContext
                 .HasMaxLength(20)
                 .HasDefaultValueSql("'generated'::character varying")
                 .HasColumnName("source_type");
+            entity.Property(e => e.StorageBytes).HasColumnName("storage_bytes");
             entity.Property(e => e.StorageKey)
                 .HasMaxLength(500)
                 .HasColumnName("storage_key");
@@ -2639,7 +2699,6 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.InputJson)
                 .HasColumnType("jsonb")
                 .HasColumnName("input_json");
-            entity.Property(e => e.RawAnswer).HasColumnName("raw_answer");
             entity.Property(e => e.InputTokens).HasColumnName("input_tokens");
             entity.Property(e => e.Model)
                 .HasMaxLength(100)
@@ -2647,6 +2706,7 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.OutputTokens).HasColumnName("output_tokens");
             entity.Property(e => e.PeriodEnd).HasColumnName("period_end");
             entity.Property(e => e.PeriodStart).HasColumnName("period_start");
+            entity.Property(e => e.RawAnswer).HasColumnName("raw_answer");
             entity.Property(e => e.ReviewJson)
                 .HasColumnType("jsonb")
                 .HasColumnName("review_json");
@@ -3867,6 +3927,33 @@ public partial class AppDbContext : DbContext
                 .HasConstraintName("support_tickets_user_id_fkey");
         });
 
+        modelBuilder.Entity<SystemAiClipReservation>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("system_ai_clip_reservations_pkey");
+
+            entity.ToTable("system_ai_clip_reservations");
+
+            entity.HasIndex(e => new { e.UserId, e.ReservedAt }, "idx_system_ai_clip_reservations_user_reserved");
+
+            entity.HasIndex(e => new { e.UserId, e.Kind, e.ReservedAt }, "idx_system_ai_reservations_user_kind_reserved");
+
+            entity.Property(e => e.Id)
+                .ValueGeneratedNever()
+                .HasColumnName("id");
+            entity.Property(e => e.Kind)
+                .HasDefaultValueSql("'clip'::text")
+                .HasColumnName("kind");
+            entity.Property(e => e.ReservedAt).HasColumnName("reserved_at");
+            entity.Property(e => e.Units)
+                .HasDefaultValue(1)
+                .HasColumnName("units");
+            entity.Property(e => e.UserId).HasColumnName("user_id");
+
+            entity.HasOne(d => d.User).WithMany(p => p.SystemAiClipReservations)
+                .HasForeignKey(d => d.UserId)
+                .HasConstraintName("system_ai_clip_reservations_user_id_fkey");
+        });
+
         modelBuilder.Entity<SystemApiKey>(entity =>
         {
             entity.HasKey(e => e.Id).HasName("system_api_keys_pkey");
@@ -4275,6 +4362,34 @@ public partial class AppDbContext : DbContext
                 .HasColumnName("updated_at");
         });
 
+        modelBuilder.Entity<UserOnboardingProgress>(entity =>
+        {
+            entity.HasKey(e => e.UserId).HasName("user_onboarding_progress_pkey");
+
+            entity.ToTable("user_onboarding_progress");
+
+            entity.Property(e => e.UserId)
+                .ValueGeneratedNever()
+                .HasColumnName("user_id");
+            entity.Property(e => e.ChecklistDismissed)
+                .HasDefaultValue(false)
+                .HasColumnName("checklist_dismissed");
+            entity.Property(e => e.CreatedAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP")
+                .HasColumnName("created_at");
+            entity.Property(e => e.GuideProgress)
+                .HasDefaultValueSql("'{}'::jsonb")
+                .HasColumnType("jsonb")
+                .HasColumnName("guide_progress");
+            entity.Property(e => e.UpdatedAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP")
+                .HasColumnName("updated_at");
+
+            entity.HasOne(d => d.User).WithOne(p => p.UserOnboardingProgress)
+                .HasForeignKey<UserOnboardingProgress>(d => d.UserId)
+                .HasConstraintName("user_onboarding_progress_user_id_fkey");
+        });
+
         modelBuilder.Entity<UserProfile>(entity =>
         {
             entity.HasKey(e => e.Id).HasName("user_profiles_pkey");
@@ -4462,6 +4577,34 @@ public partial class AppDbContext : DbContext
                 .HasConstraintName("workflows_user_id_fkey");
         });
 
+        modelBuilder.Entity<WorkflowNodeAttempt>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("workflow_node_attempts_pkey");
+
+            entity.ToTable("workflow_node_attempts");
+
+            entity.HasIndex(e => new { e.WorkflowNodeRunId, e.AttemptNumber }, "workflow_node_attempts_workflow_node_run_id_attempt_number_key").IsUnique();
+
+            entity.Property(e => e.Id)
+                .ValueGeneratedNever()
+                .HasColumnName("id");
+            entity.Property(e => e.AttemptNumber).HasColumnName("attempt_number");
+            entity.Property(e => e.ErrorCode).HasColumnName("error_code");
+            entity.Property(e => e.ErrorSummary).HasColumnName("error_summary");
+            entity.Property(e => e.FailureStage).HasColumnName("failure_stage");
+            entity.Property(e => e.FinishedAt).HasColumnName("finished_at");
+            entity.Property(e => e.RequestedAt).HasColumnName("requested_at");
+            entity.Property(e => e.StartedAt).HasColumnName("started_at");
+            entity.Property(e => e.Status).HasColumnName("status");
+            entity.Property(e => e.Trigger).HasColumnName("trigger");
+            entity.Property(e => e.WorkflowNodeRunId).HasColumnName("workflow_node_run_id");
+
+            entity.HasOne(d => d.WorkflowNodeRun).WithMany(p => p.WorkflowNodeAttempts)
+                .HasForeignKey(d => d.WorkflowNodeRunId)
+                .OnDelete(DeleteBehavior.ClientSetNull)
+                .HasConstraintName("workflow_node_attempts_workflow_node_run_id_fkey");
+        });
+
         modelBuilder.Entity<WorkflowNodeRun>(entity =>
         {
             entity.HasKey(e => e.Id).HasName("workflow_node_runs_pkey");
@@ -4522,13 +4665,21 @@ public partial class AppDbContext : DbContext
 
             entity.ToTable("workflow_runs");
 
+            entity.HasIndex(e => new { e.FirstCompletedAt, e.Id }, "idx_workflow_runs_first_completed_at").HasFilter("(first_completed_at IS NOT NULL)");
+
+            entity.HasIndex(e => e.CreatedAt, "idx_workflow_runs_group_queue").HasFilter("(((status)::text = 'queued'::text) AND (run_group_id IS NOT NULL))");
+
             entity.HasIndex(e => new { e.UserId, e.WorkflowId, e.CreatedAt }, "idx_workflow_runs_owner_workflow").IsDescending(false, false, true);
 
-            entity.HasIndex(e => new { e.UserId, e.IdempotencyKey }, "workflow_runs_user_id_idempotency_key_key").IsUnique();
+            entity.HasIndex(e => new { e.UserId, e.RequestHash }, "idx_workflow_runs_request_hash");
 
             entity.HasIndex(e => e.RunGroupId, "idx_workflow_runs_run_group").HasFilter("(run_group_id IS NOT NULL)");
 
-            entity.HasIndex(e => e.CreatedAt, "idx_workflow_runs_group_queue").HasFilter("(((status)::text = 'queued'::text) AND (run_group_id IS NOT NULL))");
+            entity.HasIndex(e => new { e.UserId, e.WorkflowId, e.CreatedAt }, "idx_workflow_runs_video_batch_history")
+                .IsDescending(false, false, true)
+                .HasFilter("(definition_snapshot ? 'videoBatch'::text)");
+
+            entity.HasIndex(e => new { e.UserId, e.IdempotencyKey }, "workflow_runs_user_id_idempotency_key_key").IsUnique();
 
             entity.Property(e => e.Id)
                 .ValueGeneratedNever()
@@ -4546,6 +4697,8 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.ErrorMessage)
                 .HasMaxLength(1000)
                 .HasColumnName("error_message");
+            entity.Property(e => e.FirstCompletedAt).HasColumnName("first_completed_at");
+            entity.Property(e => e.FirstStartedAt).HasColumnName("first_started_at");
             entity.Property(e => e.IdempotencyKey)
                 .HasMaxLength(100)
                 .HasColumnName("idempotency_key");
@@ -4572,14 +4725,14 @@ public partial class AppDbContext : DbContext
                 .HasForeignKey(d => d.ParentRunId)
                 .HasConstraintName("workflow_runs_parent_run_id_fkey");
 
-            entity.HasOne(d => d.RunGroup).WithMany(p => p.WorkflowRuns)
-                .HasForeignKey(d => d.RunGroupId)
-                .HasConstraintName("workflow_runs_run_group_id_fkey");
-
             entity.HasOne(d => d.Product).WithMany(p => p.WorkflowRuns)
                 .HasForeignKey(d => d.ProductId)
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("workflow_runs_product_id_fkey");
+
+            entity.HasOne(d => d.RunGroup).WithMany(p => p.WorkflowRuns)
+                .HasForeignKey(d => d.RunGroupId)
+                .HasConstraintName("workflow_runs_run_group_id_fkey");
 
             entity.HasOne(d => d.User).WithMany(p => p.WorkflowRuns)
                 .HasForeignKey(d => d.UserId)

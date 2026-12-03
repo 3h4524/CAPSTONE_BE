@@ -27,8 +27,6 @@ public partial class MarketOpportunity
 
     public string Status { get; set; } = null!;
 
-    public bool IsSynthetic { get; set; }
-
     public DateTime FirstObservedAt { get; set; }
 
     public DateTime LastObservedAt { get; set; }
@@ -36,6 +34,8 @@ public partial class MarketOpportunity
     public DateTime CreatedAt { get; set; }
 
     public DateTime UpdatedAt { get; set; }
+
+    public bool IsSynthetic { get; set; }
 
     public virtual ICollection<MarketOpportunityEvidence> MarketOpportunityEvidences { get; set; } = new List<MarketOpportunityEvidence>();
 

@@ -33,5 +33,7 @@ public partial class WorkflowNodeRun
 
     public virtual ICollection<MediaJob> MediaJobs { get; set; } = new List<MediaJob>();
 
+    public virtual ICollection<WorkflowNodeAttempt> WorkflowNodeAttempts { get; set; } = new List<WorkflowNodeAttempt>();
+
     public virtual WorkflowRun WorkflowRun { get; set; } = null!;
 }

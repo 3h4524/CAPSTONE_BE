@@ -56,7 +56,7 @@ public sealed class MockupAssetService(ICurrentUser user, IRepository<Product> p
         var entity = new MockupImage
         {
             Id = id, ProductId = productId, SourceType = "uploaded", StorageProvider = "cloudinary", StorageKey = saved.StorageKey,
-            StorageVersion = saved.Version, ContentHash = saved.Hash, MockupWidthPx = saved.Width, MockupHeightPx = saved.Height,
+            StorageVersion = saved.Version, StorageBytes = saved.Bytes, ContentHash = saved.Hash, MockupWidthPx = saved.Width, MockupHeightPx = saved.Height,
             Role = "Hero", ArtworkGroupKey = productId.ToString(), MetadataRevision = 1, ApprovalStatus = "pending",
             Regions = WorkflowJson.Write(new MockupRegions()), IsFinal = false, CreatedAt = time.GetUtcNow().UtcDateTime
         };

@@ -41,7 +41,7 @@ public sealed class MockupTemplateService(
     TimeProvider timeProvider,
     ILogger<MockupTemplateService> logger,
     IPlanEntitlementService entitlements,
-    IRepository<PrintifyColorMap>? printifyColors = null) : IMockupTemplateService
+    IRepository<PrintifyColorMap>? printifyColors = null, SystemPlanUsage? systemPlanUsage = null) : IMockupTemplateService
 {
     // The design worker, the run being made ready and the seller's screen may all ask for a job's mock-ups at once: each
     // looks for the ones already made before making the rest, so one makes them at a time.
@@ -845,6 +845,8 @@ public sealed class MockupTemplateService(
             CreatedAt = now
         };
 
+        var quota = await ReserveMockupsAsync(userId, 1, cancellationToken);
+        if (quota.IsFailure) return Result.Failure<MockupImageResponseDto>(quota.Error);
         await mockupImages.AddAsync(mockupImage, cancellationToken: cancellationToken);
         template.UsageCount = (template.UsageCount ?? 0) + 1;
         template.UpdatedAt = now;
@@ -870,6 +872,16 @@ public sealed class MockupTemplateService(
         if (capCheck.IsFailure) return Result.Failure<GenerateAllMockupsResultDto>(capCheck.Error);
 
         return await GenerateAllCoreAsync(batch, userId, cancellationToken);
+    }
+
+    private async Task<Result> ReserveMockupsAsync(Guid userId, int count, CancellationToken ct)
+    {
+        var plan = await entitlements.GetAsync(userId, ct);
+        if (!plan.UsesOnlySystemKeys) return Result.Success();
+        if (systemPlanUsage is null) return Result.Failure(SystemPlanUsage.ConfigurationMissing("mockup"));
+        var quota = await systemPlanUsage.ReserveAsync(userId, "mockup",
+            PlanFeatures.DailyMockupCap, PlanFeatures.MonthlyMockups, ct, count);
+        return quota.IsFailure ? Result.Failure(quota.Error) : Result.Success();
     }
 
     public async Task<Result<GenerateAllMockupsResultDto>> GetJobMockupsAsync(Guid batchJobId, CancellationToken cancellationToken = default)
@@ -1304,6 +1316,11 @@ public sealed class MockupTemplateService(
             }
         }
 
+        if (created.Count > 0)
+        {
+            var quota = await ReserveMockupsAsync(userId, created.Count, cancellationToken);
+            if (quota.IsFailure) return Result.Failure<GenerateAllMockupsResultDto>(quota.Error);
+        }
         foreach (var mockupImage in created)
             await mockupImages.AddAsync(mockupImage, cancellationToken: cancellationToken);
 

@@ -5,11 +5,13 @@ using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
 using APCS.Application.Features.BatchMockups.Common;
+using APCS.Application.Features.Entitlements;
 using APCS.Application.Features.Workflows;
 using APCS.Common.Models;
 using APCS.Domain.Entities;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 
 namespace APCS.Application.UnitTests.Features.Workflows;
@@ -17,6 +19,31 @@ namespace APCS.Application.UnitTests.Features.Workflows;
 [TestClass]
 public sealed class AiStudioFrameServiceTests
 {
+    [TestMethod]
+    [DataRow(false, null, true, "decrypted-gemini-key", null)]
+    [DataRow(true, "platform-gemini-key", true, "platform-gemini-key", null)]
+    [DataRow(true, null, true, null, "SystemStudioFrameUnavailable")]
+    [DataRow(true, "platform-gemini-key", false, null, "SystemStudioFrameQuotaReached")]
+    public async Task GenerateAsync_UsesTheCredentialSelectedByThePlan(bool system, string? configuredKey,
+        bool quotaAvailable, string? expectedKey, string? errorCode)
+    {
+        var context = CreateContext(useSystemKey: system, configuredKey: configuredKey, quotaAvailable: quotaAvailable);
+        var source = context.Fixture.AddAsset(context.Product);
+        var quote = (await context.Service.QuoteAsync(context.Product.Id, Request(source), default)).Value;
+        var request = Request(source) with { ExpectedFingerprint = quote.Fingerprint, ConfirmedEstimatedCostUsd = quote.EstimatedCostUsd };
+        var result = await context.Service.GenerateAsync(context.Product.Id, request, default);
+        if (expectedKey is null)
+        {
+            result.Error.Code.Should().Be(errorCode);
+            context.Images.Verify(x => x.ComposeAsync(It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyList<ImageReference>>(), It.IsAny<CancellationToken>()), Times.Never);
+            return;
+        }
+        result.IsSuccess.Should().BeTrue();
+        context.Images.Verify(x => x.ComposeAsync(expectedKey, It.IsAny<string>(),
+            It.IsAny<IReadOnlyList<ImageReference>>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [TestMethod]
     public async Task QuoteAsync_MatchingApprovedFrame_ReturnsReusableAssetWithoutCost()
     {
@@ -113,6 +140,7 @@ public sealed class AiStudioFrameServiceTests
         result.Value.Frame.Role.Should().Be("VideoScene");
         result.Value.Frame.ApprovalStatus.Should().Be("pending");
         var saved = context.Fixture.AssetRows.Single(asset => asset.Id == result.Value.Frame.Id);
+        saved.StorageBytes.Should().Be(4096);
         saved.ApprovedRevision.Should().BeNull();
         AiStudioFrameIdentity.IsCurrent(saved, source, AiStudioFrameIdentity.HangingWindow, "9:16").Should().BeTrue();
         context.UsageRows.Should().ContainSingle().Which.CostUsd.Should().Be(0.05m);
@@ -208,7 +236,8 @@ public sealed class AiStudioFrameServiceTests
         return frame;
     }
 
-    private static Context CreateContext(string productType = "tshirt")
+    private static Context CreateContext(string productType = "tshirt", bool useSystemKey = false,
+        string? configuredKey = null, bool quotaAvailable = true)
     {
         var fixture = new WorkflowTestData();
         var product = fixture.AddProduct(productType);
@@ -231,7 +260,7 @@ public sealed class AiStudioFrameServiceTests
         var storage = new Mock<IMediaStorage>();
         storage.Setup(x => x.ReadImageAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync([0xff, 0xd8, 0xff]);
         storage.Setup(x => x.UploadMockupAsync(It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new StoredMockup("private/studio-frame", "2", new string('c', 64), 1080, 1920));
+            .ReturnsAsync(new StoredMockup("private/studio-frame", "2", new string('c', 64), 1080, 1920, Bytes: 4096));
         storage.Setup(x => x.SignRead(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>()))
             .Returns((string key, string _, string? _, bool _) => $"https://media.test/{key}");
         var mockupService = new Mock<IMockupAssetService>();
@@ -246,9 +275,21 @@ public sealed class AiStudioFrameServiceTests
             .Callback((ApiUsageRecord row, bool _, CancellationToken _) => usageRows.Add(row)).Returns(Task.CompletedTask);
         var unit = new Mock<IUnitOfWork>();
         unit.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        unit.Setup(x => x.BeginTransactionAsync(It.IsAny<CancellationToken>())).ReturnsAsync(fixture.Transaction.Object);
+        var workflowState = new Mock<IWorkflowStateRepository>();
+        workflowState.Setup(x => x.TryReserveSystemAiAsync(It.IsAny<Guid>(), WorkflowTestData.Owner,
+            It.IsAny<DateTime>(), "keyframe", (int?)1, (int?)4, It.IsAny<CancellationToken>(), 1)).ReturnsAsync(quotaAvailable);
         var service = new AiStudioFrameService(user.Object, fixture.Products.Object, fixture.Assets.Object, usage.Object,
             apiKeys.Object, credentials.Object, [images.Object], storage.Object, mockupService.Object, unit.Object,
-            fixture.Time, NullLogger<AiStudioFrameService>.Instance, TestEntitlements.AllowAll());
+            fixture.Time, NullLogger<AiStudioFrameService>.Instance, TestEntitlements.Plan(features:
+                new Dictionary<string, PlanFeatureValue>
+                {
+                    [PlanFeatures.StudioKeyframe] = new(true, null),
+                    [PlanFeatures.SystemStudioKeyframes] = new(useSystemKey, null),
+                    [PlanFeatures.DailyStudioKeyframeCap] = new(true, 1),
+                    [PlanFeatures.MonthlyStudioKeyframes] = new(true, 4)
+                }), systemKey: Options.Create(new StudioFrameSystemKeyOptions { ApiKey = configuredKey }),
+            workflowState: workflowState.Object);
 
         return new Context(fixture, product, service, images, unit, usageRows);
     }

@@ -79,7 +79,7 @@ public sealed class AdminSubscriptionPlanService(
         }
 
         var tier = request.Tier.Trim().ToLowerInvariant();
-        if (await plans.IsNameOrTierTakenAsync(request.Name, tier, excludePlanId: null, cancellationToken))
+        if (await plans.IsNameOrTierTakenAsync(request.Name, tier, null, request.IsActive, cancellationToken))
         {
             return Result.Failure<AdminPlanDto>(AdminSubscriptionPlanErrors.NameOrTierTaken());
         }
@@ -151,7 +151,7 @@ public sealed class AdminSubscriptionPlanService(
             return Result.Failure<AdminPlanDto>(AdminSubscriptionPlanErrors.PlanNotFound());
         }
 
-        if (await plans.IsNameOrTierTakenAsync(request.Name, plan.Tier, planId, cancellationToken))
+        if (await plans.IsNameOrTierTakenAsync(request.Name, plan.Tier, planId, request.IsActive, cancellationToken))
         {
             return Result.Failure<AdminPlanDto>(AdminSubscriptionPlanErrors.NameOrTierTaken());
         }

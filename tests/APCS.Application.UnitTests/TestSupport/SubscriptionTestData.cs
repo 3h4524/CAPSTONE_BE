@@ -179,7 +179,8 @@ internal static class SubscriptionTestData
         Mock<IValidator<UpgradeRequestDto>>? upgradeValidator = null,
         Mock<IValidator<DowngradeRequestDto>>? downgradeValidator = null,
         IPlanEntitlementService? entitlements = null,
-        IPlanSettings? planSettings = null) =>
+        IPlanSettings? planSettings = null,
+        ISubscriptionStorageUsage? storageUsage = null) =>
         new(
             (subscriptions ?? new Mock<ISubscriptionRepository>()).Object,
             (plans ?? new Mock<IPlanRepository>()).Object,
@@ -197,7 +198,8 @@ internal static class SubscriptionTestData
             entitlements ?? TestEntitlements.AllowAll(),
             new TestFeatureCatalog(),
             planSettings ?? new TestPlanSettings(),
-            NullLogger<SubscriptionService>.Instance);
+            NullLogger<SubscriptionService>.Instance,
+            storageUsage: storageUsage);
 
     private static Mock<IInvoicePdfRenderer> DefaultInvoicePdfRenderer()
     {

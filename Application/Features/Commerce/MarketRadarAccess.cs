@@ -40,7 +40,8 @@ public sealed class MarketRadarAccess(
     IPlanEntitlementService entitlements,
     IRepository<OpportunityAnalysisRun> runs,
     TimeProvider timeProvider,
-    IRepository<SellerOpportunity>? rankings = null) : IMarketRadarAccess
+    IRepository<SellerOpportunity>? rankings = null,
+    IPlanSettings? planSettings = null) : IMarketRadarAccess
 {
     /// <summary>Opportunities a Seller without the whole radar sees: the best ranked ones.</summary>
     public const int FreeOpportunities = 3;
@@ -69,7 +70,11 @@ public sealed class MarketRadarAccess(
         var used = await runs.Query().CountAsync(
             run => run.SellerOpportunity.UserId == userId && run.RequestedAt >= dayStart && run.Status != "failed",
             cancellationToken);
-        return new(true, plan.Limit(PlanFeatures.DailyOpportunityAnalysisCap), used);
+        var dailyLimit = plan.Limit(PlanFeatures.DailyOpportunityAnalysisCap);
+        if (plan.IsTrial && planSettings is not null)
+            dailyLimit = Math.Min(dailyLimit ?? int.MaxValue,
+                (await planSettings.GetAllowancesAsync(cancellationToken)).Trial.OpportunityAnalysesPerDay);
+        return new(true, dailyLimit, used);
     }
 
     public async Task<Result> RequireFullAsync(CancellationToken cancellationToken = default)
@@ -82,7 +87,15 @@ public sealed class MarketRadarAccess(
     {
         var full = await RequireFullAsync(cancellationToken);
         if (full.IsFailure) return full;
-        var plan = await GetPlanAsync(currentUser.UserId!.Value, cancellationToken);
+        var userId = currentUser.UserId!.Value;
+        var entitlementsForUser = await entitlements.GetAsync(userId, cancellationToken);
+        if (entitlementsForUser.IsTrial)
+        {
+            var total = await entitlements.RequireAllowanceAsync(userId, UsageAllowances.OpportunityAnalyses,
+                cancellationToken: cancellationToken);
+            if (total.IsFailure) return total;
+        }
+        var plan = await GetPlanAsync(userId, cancellationToken);
         return plan.AnalysesPerDay is { } cap && plan.AnalysesUsedToday >= cap
             ? Result.Failure(PlanErrors.DailyCapReached("opportunity analyses"))
             : Result.Success();

@@ -35,6 +35,8 @@ public sealed class UsageAllowanceService(
     IRepository<ApiUsageRecord> usageRecords,
     IRepository<MockupImage> mockups,
     IRepository<PromoVideo> videos,
+    IRepository<SystemAiClipReservation> aiReservations,
+    IRepository<OpportunityAnalysisRun> opportunityRuns,
     IPlanSettings settings,
     TimeProvider timeProvider) : IUsageAllowanceService
 {
@@ -83,7 +85,7 @@ public sealed class UsageAllowanceService(
             : Result.Failure(PlanErrors.AllowanceReached(UsageAllowances.Label(code), limit, Math.Max(0, limit - used), window.Scope, window.ResetsOn));
     }
 
-    // Free counts the calendar month (UTC); the trial its whole length; a paid plan nothing.
+    // Free and configured paid allowances count the UTC calendar month; trial counts its own period.
     private AllowanceWindow? Window(PlanEntitlements entitlements)
     {
         if (entitlements.IsFree)
@@ -114,10 +116,21 @@ public sealed class UsageAllowanceService(
     }
 
     // A paid plan's monthly limits; a limit with no value has no limit.
-    private static Dictionary<string, int> PaidLimits(PlanEntitlements entitlements) =>
-        entitlements.Limit(PlanFeatures.MonthlyListings) is { } listings
-            ? new() { [UsageAllowances.Listings] = listings }
-            : [];
+    private static Dictionary<string, int> PaidLimits(PlanEntitlements entitlements)
+    {
+        var limits = new Dictionary<string, int>();
+        Add(PlanFeatures.MonthlyListings, UsageAllowances.Listings);
+        Add(PlanFeatures.MonthlyDesignImages, UsageAllowances.DesignImages);
+        Add(PlanFeatures.MonthlyMockups, UsageAllowances.Mockups);
+        Add(PlanFeatures.MonthlyStandardVideos, UsageAllowances.Videos);
+        return limits;
+
+        void Add(string feature, string allowance)
+        {
+            if (entitlements.Limit(feature) is { } limit)
+                limits.Add(allowance, limit);
+        }
+    }
 
     private async Task<Dictionary<string, int>> LimitsAsync(PlanEntitlements entitlements, CancellationToken cancellationToken)
     {
@@ -145,6 +158,11 @@ public sealed class UsageAllowanceService(
             [UsageAllowances.Mockups] = trial.Mockups,
             [UsageAllowances.Videos] = trial.Videos,
             [UsageAllowances.Listings] = trial.Listings,
+            [UsageAllowances.LifestyleMockups] = trial.LifestyleMockups,
+            [UsageAllowances.AiClips] = trial.AiClips,
+            [UsageAllowances.StudioKeyframes] = trial.StudioKeyframes,
+            [UsageAllowances.SeoEvaluations] = trial.SeoEvaluations,
+            [UsageAllowances.OpportunityAnalyses] = trial.OpportunityAnalyses,
         };
     }
 
@@ -185,8 +203,28 @@ public sealed class UsageAllowanceService(
             record => record.UserId == userId && record.Feature == UsageFeatures.Listing
                 && record.CreatedAt >= window.From && record.CreatedAt < window.To,
             cancellationToken),
+        UsageAllowances.LifestyleMockups => aiReservations.Query().CountAsync(reservation => reservation.UserId == userId
+            && reservation.Kind == "lifestyle" && reservation.ReservedAt >= window.From && reservation.ReservedAt < window.To, cancellationToken),
+        UsageAllowances.AiClips => aiReservations.Query().CountAsync(reservation => reservation.UserId == userId
+            && reservation.Kind == "clip" && reservation.ReservedAt >= window.From && reservation.ReservedAt < window.To, cancellationToken),
+        UsageAllowances.StudioKeyframes => aiReservations.Query().CountAsync(reservation => reservation.UserId == userId
+            && reservation.Kind == "keyframe" && reservation.ReservedAt >= window.From && reservation.ReservedAt < window.To, cancellationToken),
+        UsageAllowances.SeoEvaluations => aiReservations.Query().CountAsync(reservation => reservation.UserId == userId
+            && reservation.Kind == "seo" && reservation.ReservedAt >= window.From && reservation.ReservedAt < window.To, cancellationToken),
+        UsageAllowances.OpportunityAnalyses => CountOpportunityAnalysesAsync(userId, window, cancellationToken),
         _ => Task.FromResult(0),
     };
+
+    private Task<int> CountOpportunityAnalysesAsync(Guid userId, AllowanceWindow window, CancellationToken cancellationToken)
+    {
+        // opportunity_analysis_runs.requested_at is timestamp without time zone and stores UTC clock values
+        // with DateTimeKind.Unspecified. Keep the UTC clock values from the allowance window, but match that kind.
+        var fromUtcUnspecified = DateTime.SpecifyKind(window.From, DateTimeKind.Unspecified);
+        var toUtcUnspecified = DateTime.SpecifyKind(window.To, DateTimeKind.Unspecified);
+        return opportunityRuns.Query().CountAsync(run => run.SellerOpportunity.UserId == userId
+            && run.RequestedAt >= fromUtcUnspecified && run.RequestedAt < toUtcUnspecified && run.Status != FailedRun,
+            cancellationToken);
+    }
 
     private IQueryable<ApiUsageRecord> DesignImageRecords(Guid userId, AllowanceWindow window) =>
         usageRecords.Query().Where(record => record.UserId == userId && record.Feature == UsageFeatures.ImageGeneration
