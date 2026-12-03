@@ -15,6 +15,8 @@ namespace APCS.Application.UnitTests.Features.Entitlements;
 [TestClass]
 public sealed class PlanEntitlementServiceTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private static readonly Guid UserId = SubscriptionTestData.UserId;
 
     private readonly Mock<IUsageAllowanceService> allowances = new();
@@ -170,7 +172,8 @@ public sealed class PlanEntitlementServiceTests
             .Select(entry => entry.Code == PlanFeatures.AiVideo ? entry with { TrialAvailable = false } : entry)
             .ToList());
 
-        var entitlements = await CreateService(trial, catalog: catalog, grants: Kept(trial, PlanFeatures.AiVideo)).GetAsync(UserId);
+        var entitlements = await CreateService(trial, catalog: catalog, grants: Kept(trial, PlanFeatures.AiVideo))
+            .GetAsync(UserId, TestContext.CancellationToken);
 
         entitlements.IsEnabled(PlanFeatures.AiVideo).Should().BeFalse();
     }
@@ -320,7 +323,7 @@ public sealed class PlanEntitlementServiceTests
         var plan = CreatePlan(new PlanFeature { FeatureCode = PlanFeatures.DailyMockupCap, IsEnabled = true, LimitValue = 4 });
 
         var trialAtCap = await CreateService(Trial(plan), mockupsRenderedToday: 10)
-            .RequireDailyCapacityAsync(UserId, PlanFeatures.DailyMockupCap);
+            .RequireDailyCapacityAsync(UserId, PlanFeatures.DailyMockupCap, cancellationToken: TestContext.CancellationToken);
         trialAtCap.Error.Code.Should().Be("Plan.DailyCapReached");
         (await CreateService(null, mockupsRenderedToday: 10).RequireDailyCapacityAsync(UserId, PlanFeatures.DailyMockupCap))
             .IsSuccess.Should().BeTrue();

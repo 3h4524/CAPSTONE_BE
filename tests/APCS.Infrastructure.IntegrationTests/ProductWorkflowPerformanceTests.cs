@@ -30,7 +30,7 @@ public sealed class ProductWorkflowPerformanceTests(TestContext testContext)
 
         var result = await service.GetAsync(null, null, null, 1, null, 1, ct);
         Assert.IsNotNull(result);
-        Assert.IsTrue(result.Current.Count >= 0);
+        Assert.IsGreaterThanOrEqualTo(0, result.Current.Count);
         Assert.HasCount(0, await service.GetAttemptsAsync(Guid.Empty, Guid.Empty, ct));
     }
 }

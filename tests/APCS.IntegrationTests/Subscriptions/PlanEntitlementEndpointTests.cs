@@ -93,7 +93,7 @@ public sealed class PlanEntitlementEndpointTests
     }
 
     [TestMethod]
-    public async Task Trial_ForANewSeller_UnlocksProButNotTheAiVideoTools()
+    public async Task Trial_ForANewSeller_UnlocksActiveProFeatures()
     {
         _host.EnsureAvailable();
         await SeedProPlanAsync();
@@ -110,7 +110,7 @@ public sealed class PlanEntitlementEndpointTests
         body.GetProperty("hasPlan").GetBoolean().Should().BeTrue();
         body.GetProperty("isTrial").GetBoolean().Should().BeTrue();
         body.GetProperty("maxBatchSize").GetInt32().Should().Be(3);
-        Feature(body, "ai_video").GetProperty("isEnabled").GetBoolean().Should().BeFalse("the trial has standard videos only");
+        Feature(body, "ai_video").GetProperty("isEnabled").GetBoolean().Should().BeTrue("the trial includes active features from its selected plan");
 
         using var allowances = await account.Client.GetAsync(AllowancesRoute);
         var used = await allowances.Content.ReadFromJsonAsync<JsonElement>();

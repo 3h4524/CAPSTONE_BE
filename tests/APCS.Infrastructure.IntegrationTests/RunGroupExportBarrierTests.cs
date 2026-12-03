@@ -36,7 +36,8 @@ public sealed class RunGroupExportBarrierTests
                   definition_snapshot jsonb NOT NULL DEFAULT '{{}}', status text NOT NULL, revision bigint NOT NULL DEFAULT 1,
                   idempotency_key text NOT NULL DEFAULT '', request_hash text NOT NULL DEFAULT '', parent_run_id uuid,
                   run_group_id uuid, artwork_group_key text, error_message text, created_at timestamptz NOT NULL DEFAULT now(),
-                  updated_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz);
+                  updated_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz,
+                  first_started_at timestamptz, first_completed_at timestamptz);
                 CREATE TABLE public.workflow_node_runs (workflow_run_id uuid NOT NULL, node_type text NOT NULL, status text NOT NULL);
                 CREATE TABLE public.workflow_run_groups (id uuid PRIMARY KEY, status text NOT NULL);
                 """);

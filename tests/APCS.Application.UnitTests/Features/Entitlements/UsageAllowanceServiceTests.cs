@@ -14,6 +14,8 @@ namespace APCS.Application.UnitTests.Features.Entitlements;
 [TestClass]
 public sealed class UsageAllowanceServiceTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private static readonly Guid UserId = SubscriptionTestData.UserId;
 
     // The test clock reads 11 Sep 2026: Free counts 1 Sep up to 1 Oct.
@@ -189,9 +191,9 @@ public sealed class UsageAllowanceServiceTests
             (UsageAllowances.Videos, 20)
         })
         {
-            (await service.RequireAsync(UserId, plan, code, limit)).IsSuccess.Should().BeTrue();
-            (await service.RequireAsync(UserId, plan, code, limit + 1)).IsFailure.Should().BeTrue();
-            (await service.RequireAsync(UserId, legacy, code, limit + 1)).IsSuccess.Should().BeTrue();
+            (await service.RequireAsync(UserId, plan, code, limit, TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+            (await service.RequireAsync(UserId, plan, code, limit + 1, TestContext.CancellationToken)).IsFailure.Should().BeTrue();
+            (await service.RequireAsync(UserId, legacy, code, limit + 1, TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
         }
     }
 
