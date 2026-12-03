@@ -7,8 +7,11 @@ services:
     labels:
       dev.dozzle.group: ops
     environment:
-      APP_URL: http://localhost:8090
+      APP_URL: https://monitor.${APP_DOMAIN:?Set APP_DOMAIN}
       CONTAINER_DETAILS: "false"
+    networks:
+      apcs:
+        aliases: [beszel-hub]
     ports:
       - "127.0.0.1:8090:8090"
     volumes:
@@ -24,6 +27,11 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+
+networks:
+  apcs:
+    external: true
+    name: apcs_apcs
 
 volumes:
   hub_data:

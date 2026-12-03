@@ -127,7 +127,7 @@ only places the public host name appears. Until a domain is bought it is `<ip>.s
 resolves to the VM's IP so Caddy can still obtain a certificate (the app needs HTTPS: the session
 cookies are `Secure`). To move to a real domain:
 
-1. DNS: `A @`, `A www`, `A api`, `A logs` and `A status` → `<static IP>`.
+1. DNS: `A @`, `A www`, `A api`, `A logs`, `A status` and `A monitor` → `<static IP>`.
 2. Change `APP_DOMAIN` (backend) and `APP_DOMAIN`, `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_SITE_URL` (frontend), merge into `production`, tag both repositories.
 3. Add `https://<domain>` to the Google OAuth client's authorized JavaScript origins and point the PayOS webhook at `https://<domain>/api/subscriptions/webhooks/payos`.
 
@@ -203,7 +203,7 @@ A tag deploys only after every check passes; a failure stops the workflow before
 | Dozzle | `https://logs.<domain>` | live logs of every container, searchable, grouped by the `dev.dozzle.group` label (`app`, `data`, `edge`, `ops`) |
 | Uptime Kuma | `https://status.<domain>` | checks the site, `/health`, the certificate, and the dev database every minute and alerts Discord |
 | Cloud Monitoring (Ops Agent on the VM) | Google Cloud console → Monitoring | CPU, memory, disk, network; email alerts from `deploy/provision/create-alerts.sh` (CPU > 90% for 10 min, memory > 90%, disk > 85%) |
-| Beszel | `http://localhost:8090` over SSH via IAP | CPU, memory, disk, network, and container metrics for the application VM, database VM, and both database replicas |
+| Beszel | `https://monitor.<domain>` with Beszel login | CPU, memory, disk, network, and container metrics for the application VM, database VM, and both database replicas |
 
 Both subdomains share one basic-auth login from the secret `apcs-ops-auth`
 (`gcloud secrets versions access latest --secret apcs-ops-auth`). Caddy answers Dozzle's
@@ -214,24 +214,35 @@ reload.
 
 ### Beszel
 
-The hub runs on `vm-apcs-prod`. Open the dashboard through the SSH tunnel and sign in with your
-Beszel account.
+The hub runs on `vm-apcs-prod` and shares the production Docker network with Caddy. Create the
+`monitor` DNS record pointing to the application VM and sign in at `https://monitor.<domain>` with
+your Beszel account. Caddy obtains and renews the TLS certificate.
+
+Open the SSH tunnel for first-admin setup and PocketBase maintenance. These endpoints are served
+on the hub's loopback port.
 
 ```bash
 gcloud compute ssh vm-apcs-prod --project apcs-prod --zone asia-southeast1-b \
   --tunnel-through-iap -- -N -L 8090:127.0.0.1:8090 -o ExitOnForwardFailure=yes
 ```
 
-Copy [`deploy/beszel/`](../deploy/beszel/) to `/opt/apcs/beszel` on each monitored VM. Run
-`sudo docker compose -f hub.yml up -d --wait` from that directory on `vm-apcs-prod`. Create the first
-admin through the dashboard on a fresh installation. Keep the `apcs-beszel_hub_data` Docker volume
-when upgrading or reinstalling the container. It holds the account, the hub's SSH key, and metrics.
+Copy [`deploy/beszel/`](../deploy/beszel/) to `/opt/apcs/beszel` on each monitored VM. On
+`vm-apcs-prod`, start the production infrastructure first so it creates the `apcs_apcs` network.
+Then start the hub from `/opt/apcs/beszel`.
+
+```bash
+sudo docker compose --env-file /opt/apcs/deploy/env/common.env -f hub.yml up -d --wait
+```
+
+On a fresh installation, create the first admin at `http://localhost:8090` through the SSH tunnel.
+Keep the `apcs-beszel_hub_data` Docker volume when upgrading or reinstalling the container. It holds
+the account, the hub's SSH key, and metrics.
 
 Copy the public key displayed by **Add System** to `/opt/apcs/beszel/hub.pub` on each monitored VM.
 Set `LISTEN=<VM internal IP>:45876` in `/opt/apcs/beszel/agent.env` and run
 `sudo docker compose -f agent.yml up -d --wait` from that directory. Add each VM in Beszel with its
 internal IP and port `45876`. The hub initiates the connection over the VPC using the configured
-SSH key. The dashboard listens on the application VM's loopback interface.
+SSH key.
 
 Update the compose files in `/opt/apcs/beszel` and run the same Compose commands to deploy a new
 Beszel version. For a replica without Docker Hub access, export the versioned agent image with
