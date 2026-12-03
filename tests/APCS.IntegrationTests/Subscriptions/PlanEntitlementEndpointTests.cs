@@ -116,7 +116,17 @@ public sealed class PlanEntitlementEndpointTests
         var used = await allowances.Content.ReadFromJsonAsync<JsonElement>();
         used.GetProperty("scope").GetString().Should().Be("trial");
         used.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("code").GetString())
-            .Should().Equal("products", "design_images", "mockups", "videos", "listings");
+            .Should().Equal(
+                "products",
+                "design_images",
+                "mockups",
+                "videos",
+                "listings",
+                "lifestyle_mockups",
+                "ai_clips",
+                "studio_keyframes",
+                "seo_evaluations",
+                "opportunity_analyses");
     }
 
     [TestMethod]
