@@ -10,10 +10,10 @@ Secrets live only in Google Secret Manager; the repository holds templates and n
 |---|---|---|
 | `caddy` | `caddy:2` | Internet, ports 80/443; issues the Let's Encrypt certificate |
 | `fe` | `asia-southeast1-docker.pkg.dev/apcs-prod/apcs/apcs-fe:<tag>` | Caddy only |
-| `api` | `.../apcs-api:<tag>` (`API/Dockerfile`) | Caddy and `media-worker` only |
+| `api` | `.../apcs-api:<tag>` (`API/Dockerfile`) | Caddy and `media-worker`; the render VMs at `MEDIA_INTERNAL_BIND:8080` (see *Render VMs*) |
 | `media-worker` | `.../apcs-media-worker:<tag>` (`media-worker/Dockerfile`) | nothing; it reads jobs from the Redis stream and calls the API |
 | `redis` | `redis:7-alpine`, AOF and password | Docker network only |
-| `redis-media` | `redis:7-alpine`, AOF `everysec`, `noeviction`, its own password (`REDIS_MEDIA_PASSWORD`) | Docker network only; holds only the media job stream |
+| `redis-media` | `redis:7-alpine`, AOF `everysec`, `noeviction`, its own password (`REDIS_MEDIA_PASSWORD`) | Docker network, and the render VMs at `MEDIA_INTERNAL_BIND:6380`; holds only the media job stream |
 | `postgres-prod` | `pgvector/pgvector:pg18` | Docker network, and `127.0.0.1:2510` on the VM |
 | `postgres-dev` | `pgvector/pgvector:pg18`, SSL, **own compose project `apcs-dev`** (`deploy/dev-db/compose.yml`) | port 5432, the shared dev database; no release touches it |
 | `backup` | built from `deploy/backup` | nothing; runs `pg_dump` nightly |
@@ -41,6 +41,26 @@ Render and export-zip jobs use the stream queue (`MediaQueue__Mode=streams` in `
 from the cache Redis so a full cache cannot block job delivery, and the reverse), and the worker
 consumes it with the `media-workers` group. Both sides must use the same mode, because the API answers
 409 to polling claims while it is in stream mode.
+
+### Render VMs
+
+More media workers can run on their own VMs, in the managed instance group `apcs-render`, scaled by
+the custom metric `custom.googleapis.com/apcs/media_queue_load` (queued and due render/export jobs
+plus jobs holding a live lease). The files are in [`deploy/render`](../deploy/render).
+
+- A render VM reaches the API at `http://<APP_INTERNAL_HOST>:8080` and the media Redis at
+  `<APP_INTERNAL_HOST>:6380` over the VPC (`default-allow-internal`), not through Caddy, which answers
+  404 to `/internal/*`. `MEDIA_INTERNAL_BIND` in `deploy/env/common.env` publishes both ports on the
+  app VM's internal IP; `127.0.0.1` closes them. The worker accepts plain HTTP only to a private IPv4.
+- `deploy/render/start.sh <tag>` renders `media-worker.env` from Secret Manager at boot (the image holds
+  no secret) and starts the worker; `start.sh clean` removes the rendered secrets before imaging.
+- `deploy/render/media-queue-metric.sh` writes the metric every 30 s, zero included, from the app VM.
+  Run one copy, and only while the group is up. The VM's service account needs
+  `roles/monitoring.metricWriter`.
+- `release.sh` starts `redis-media` with `--no-recreate`, so a change to its published port needs
+  `docker compose up -d redis-media` once on the app VM.
+- The group runs in `only-scale-out` mode: the worker cancels its job on `SIGTERM`, so a VM removed
+  while busy leaves its job to lease recovery. Resize the group to 0 by hand once no job is running.
 
 ## Google Cloud resources
 

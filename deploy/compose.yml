@@ -55,6 +55,9 @@ services:
       dev.dozzle.group: app
     image: ${REGISTRY:?Set REGISTRY}/apcs-api:${API_TAG:-unreleased}
     env_file: ${ENV_DIR:-/opt/apcs/env}/api.env
+    # Render VMs (deploy/render) call the API over the VPC; 127.0.0.1 keeps it on this VM only.
+    ports:
+      - "${MEDIA_INTERNAL_BIND:-127.0.0.1}:8080:8080"
     volumes:
       - keyring:/data/keyring
       - models:/app/models
@@ -108,6 +111,9 @@ services:
       dev.dozzle.group: data
     image: redis:7-alpine
     env_file: ${ENV_DIR:-/opt/apcs/env}/redis-media.env
+    # Render VMs read the media job stream over the VPC; 127.0.0.1 keeps it on this VM only.
+    ports:
+      - "${MEDIA_INTERNAL_BIND:-127.0.0.1}:6380:6379"
     command: >-
       sh -c 'exec docker-entrypoint.sh redis-server --appendonly yes --appendfsync everysec
       --requirepass "$$REDIS_MEDIA_PASSWORD" --maxmemory 64mb --maxmemory-policy noeviction'
