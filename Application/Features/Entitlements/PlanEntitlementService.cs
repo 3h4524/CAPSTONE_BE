@@ -21,8 +21,8 @@ public interface IPlanEntitlementService
 
     /// <summary>
     /// Fails when <paramref name="requested"/> more items would pass today's safety cap of
-    /// <paramref name="capCode"/> (one of the <c>daily_*_cap</c> features). Free and the Pro trial
-    /// have allowances instead, so the caps do not apply to them.
+    /// <paramref name="capCode"/> (one of the <c>daily_*_cap</c> features). Free uses allowances
+    /// instead; trial uses both its period allowances and the plan's daily safety caps.
     /// </summary>
     Task<Result> RequireDailyCapacityAsync(Guid userId, string capCode, int requested = 1, CancellationToken cancellationToken = default);
 
@@ -126,7 +126,7 @@ public sealed class PlanEntitlementService(
     public async Task<Result> RequireDailyCapacityAsync(Guid userId, string capCode, int requested = 1, CancellationToken cancellationToken = default)
     {
         var entitlements = await GetAsync(userId, cancellationToken);
-        if (entitlements.IsFree || entitlements.IsTrial) return Result.Success();
+        if (entitlements.IsFree) return Result.Success();
 
         var cap = entitlements.Limit(capCode);
         if (cap is null) return Result.Success();

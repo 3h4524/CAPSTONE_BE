@@ -158,6 +158,8 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<SupportTicket> SupportTickets { get; set; }
 
+    public virtual DbSet<SystemAiClipReservation> SystemAiClipReservations { get; set; }
+
     public virtual DbSet<SystemApiKey> SystemApiKeys { get; set; }
 
     public virtual DbSet<SystemApiKeyProvider> SystemApiKeyProviders { get; set; }
@@ -2133,6 +2135,7 @@ public partial class AppDbContext : DbContext
                 .HasMaxLength(20)
                 .HasDefaultValueSql("'generated'::character varying")
                 .HasColumnName("source_type");
+            entity.Property(e => e.StorageBytes).HasColumnName("storage_bytes");
             entity.Property(e => e.StorageKey)
                 .HasMaxLength(500)
                 .HasColumnName("storage_key");
@@ -3919,6 +3922,33 @@ public partial class AppDbContext : DbContext
             entity.HasOne(d => d.User).WithMany(p => p.SupportTicketUsers)
                 .HasForeignKey(d => d.UserId)
                 .HasConstraintName("support_tickets_user_id_fkey");
+        });
+
+        modelBuilder.Entity<SystemAiClipReservation>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("system_ai_clip_reservations_pkey");
+
+            entity.ToTable("system_ai_clip_reservations");
+
+            entity.HasIndex(e => new { e.UserId, e.ReservedAt }, "idx_system_ai_clip_reservations_user_reserved");
+
+            entity.HasIndex(e => new { e.UserId, e.Kind, e.ReservedAt }, "idx_system_ai_reservations_user_kind_reserved");
+
+            entity.Property(e => e.Id)
+                .ValueGeneratedNever()
+                .HasColumnName("id");
+            entity.Property(e => e.Kind)
+                .HasDefaultValueSql("'clip'::text")
+                .HasColumnName("kind");
+            entity.Property(e => e.ReservedAt).HasColumnName("reserved_at");
+            entity.Property(e => e.Units)
+                .HasDefaultValue(1)
+                .HasColumnName("units");
+            entity.Property(e => e.UserId).HasColumnName("user_id");
+
+            entity.HasOne(d => d.User).WithMany(p => p.SystemAiClipReservations)
+                .HasForeignKey(d => d.UserId)
+                .HasConstraintName("system_ai_clip_reservations_user_id_fkey");
         });
 
         modelBuilder.Entity<SystemApiKey>(entity =>

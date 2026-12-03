@@ -824,7 +824,7 @@ public sealed class WorkflowRunServiceTests
         var node = fixture.NodeRows.Single(row => row.Id == attempt.WorkflowNodeRunId);
         node.WorkflowRun = run;
         attempt.WorkflowNodeRun = node;
-        var report = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Attempts.Object, fixture.Time);
+        var report = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Nodes.Object, fixture.Attempts.Object, fixture.Time);
         var history = await report.GetAttemptsAsync(run.Id, run.ProductId, default);
         history.Should().ContainSingle(row => row.NodeType == "generate-video" && row.Trigger == "regenerate"
             && row.Status == "queued");
@@ -872,11 +872,16 @@ public sealed class WorkflowRunServiceTests
         var run = fixture.AddRun(fixture.AddProduct());
         var job = fixture.AddJob(run);
         job.Status = AiClipPhase.JobStatus; job.LeaseToken = null; job.LeaseExpiresAt = null;
+        foreach (var node in fixture.NodeRows) node.UpdatedAt = WorkflowTestData.Now.UtcDateTime.AddSeconds(-10);
+        fixture.Time.Advance(TimeSpan.FromMinutes(1));
 
         var result = await fixture.RunService.ActionAsync(run.Id, new(7, "cancel"), default);
 
         result.IsSuccess.Should().BeTrue();
         job.Status.Should().Be("cancelled");
+        run.CompletedAt.Should().Be(WorkflowTestData.Now.UtcDateTime.AddMinutes(1));
+        fixture.NodeRows.Where(node => node.Status == "cancelled")
+            .Should().OnlyContain(node => node.UpdatedAt == WorkflowTestData.Now.UtcDateTime.AddMinutes(1));
     }
 
     [TestMethod]
@@ -921,7 +926,7 @@ public sealed class WorkflowRunServiceTests
         var previous = AddCompletedRun(8, WorkflowTestData.Now.UtcDateTime.AddMonths(-1).AddHours(-1), 12);
         var current = AddCompletedRun(8, WorkflowTestData.Now.UtcDateTime.AddHours(-1), 9);
         AddCompletedRun(12, WorkflowTestData.Now.UtcDateTime.AddHours(-2), 60);
-        var report = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Attempts.Object, fixture.Time);
+        var report = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Nodes.Object, fixture.Attempts.Object, fixture.Time);
 
         var unfiltered = await report.GetAsync(null, null, null, 1, null, null, default);
         var profile = unfiltered!.Products.Single(row => row.RunId == current.Id).VideoProfile;
@@ -945,6 +950,139 @@ public sealed class WorkflowRunServiceTests
             run.FirstStartedAt = completedAt.AddMinutes(-minutes);
             run.FirstCompletedAt = completedAt;
             return run;
+        }
+    }
+
+    [TestMethod]
+    public async Task ProductReport_UsesLegacyCompletedAtForCompletedRunsButNotCancelledRuns()
+    {
+        var fixture = new WorkflowTestData();
+        var completedAt = WorkflowTestData.Now.UtcDateTime.AddMinutes(-1);
+        var startedAt = completedAt.AddMinutes(-28);
+        var completedProduct = fixture.AddProduct();
+        var completed = fixture.AddRun(completedProduct, "completed");
+        completed.Product = completedProduct;
+        completed.FirstStartedAt = startedAt;
+        completed.FirstCompletedAt = null;
+        completed.CompletedAt = completedAt;
+
+        var cancelledProduct = fixture.AddProduct();
+        var cancelled = fixture.AddRun(cancelledProduct, "cancelled");
+        cancelled.Product = cancelledProduct;
+        cancelled.FirstStartedAt = startedAt;
+        cancelled.CompletedAt = completedAt;
+
+        var service = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Nodes.Object, fixture.Attempts.Object, fixture.Time);
+        var report = await service.GetAsync(null, null, null, 1, null, null, default);
+
+        report.Should().NotBeNull();
+        report!.Current.Count.Should().Be(1);
+        report.Current.AverageSeconds.Should().Be(28 * 60);
+        report.Current.UnfinishedCount.Should().Be(1);
+        report.Products.Should().ContainSingle(row => row.RunId == completed.Id && row.CompletedAt == completedAt);
+    }
+
+    [TestMethod]
+    public async Task ProductReport_PaginatesFiveProductsPerPage()
+    {
+        var fixture = new WorkflowTestData();
+        var firstCompletion = WorkflowTestData.Now.UtcDateTime.AddMinutes(-10);
+        for (var index = 0; index < 6; index++)
+        {
+            var product = fixture.AddProduct();
+            var run = fixture.AddRun(product, "completed");
+            run.Product = product;
+            run.FirstStartedAt = firstCompletion.AddMinutes(index).AddSeconds(-30);
+            run.FirstCompletedAt = firstCompletion.AddMinutes(index);
+        }
+
+        var service = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Nodes.Object, fixture.Attempts.Object, fixture.Time);
+        var firstPage = await service.GetAsync(null, null, null, 1, null, null, default);
+        var secondPage = await service.GetAsync(null, null, null, 2, null, null, default);
+
+        firstPage.Should().NotBeNull();
+        firstPage!.RowCount.Should().Be(6);
+        firstPage.PageSize.Should().Be(5);
+        firstPage.Products.Should().HaveCount(5);
+        secondPage.Should().NotBeNull();
+        secondPage!.Products.Should().ContainSingle();
+    }
+
+    [TestMethod]
+    public async Task ProductReport_HistoryShowsEveryStepAndCancelledNodeState()
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct();
+        var run = fixture.AddRun(product, "cancelled");
+        run.RunGroupId = Guid.NewGuid();
+        var nodeRows = fixture.NodeRows.Where(node => node.WorkflowRunId == run.Id).ToArray();
+        nodeRows.Should().NotBeEmpty();
+        nodeRows[0].Status = "succeeded";
+        nodeRows[0].UpdatedAt = WorkflowTestData.Now.UtcDateTime.AddMinutes(-2);
+        var stoppedNode = nodeRows.Single(node => node.NodeType == "generate-video");
+        stoppedNode.Status = "cancelled";
+        stoppedNode.UpdatedAt = WorkflowTestData.Now.UtcDateTime.AddMinutes(-1);
+        fixture.AttemptRows.Add(new WorkflowNodeAttempt
+        {
+            Id = Guid.NewGuid(), WorkflowNodeRunId = stoppedNode.Id, AttemptNumber = 1, Trigger = "initial",
+            Status = "running", RequestedAt = WorkflowTestData.Now.UtcDateTime.AddMinutes(-3),
+            StartedAt = WorkflowTestData.Now.UtcDateTime.AddMinutes(-3)
+        });
+
+        var service = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Nodes.Object,
+            fixture.Attempts.Object, fixture.Time);
+        var history = await service.GetAttemptsAsync(run.RunGroupId.Value, product.Id, default);
+
+        history.Should().HaveCount(nodeRows.Length + 1);
+        history.Should().Contain(item => item.NodeType == "product-input" && item.Status == "succeeded" && item.IsNodeSnapshot);
+        history.Should().Contain(item => item.NodeType == "generate-video" && item.Status == "running" && !item.IsNodeSnapshot);
+        history.Should().Contain(item => item.NodeType == "generate-video" && item.Status == "cancelled"
+            && item.Trigger == "stop" && item.IsNodeSnapshot);
+    }
+
+    [TestMethod]
+    public async Task ProductReport_StartedProductsWithFailuresButNoCompletions_StillReportsFailureRate()
+    {
+        var fixture = new WorkflowTestData();
+        var now = WorkflowTestData.Now.UtcDateTime;
+        var current = now.AddHours(-2);
+        var previous = current.AddMonths(-1);
+        AddRun(current, "failed", current.AddMinutes(5), current.AddMinutes(10));
+        AddRun(current, "failed", now.AddMinutes(1));
+        AddRun(current, "running");
+        AddRun(previous, "failed", previous.AddMinutes(5));
+
+        var service = new ProductWorkflowPerformanceService(fixture.Runs.Object, fixture.Nodes.Object, fixture.Attempts.Object, fixture.Time);
+        var report = await service.GetAsync(null, null, null, 1, null, null, default);
+
+        report.Should().NotBeNull();
+        report!.Current.Count.Should().Be(0);
+        report.Current.StartedCount.Should().Be(3);
+        report.Current.ObservedCount.Should().Be(2);
+        report.Current.UnfinishedCount.Should().Be(3);
+        report.Current.FailedProductCount.Should().Be(1);
+        report.Current.RecordedFailureRatePercent.Should().Be(50);
+        report.Previous.RecordedFailureRatePercent.Should().Be(100);
+        report.FailureRateChangePoints.Should().Be(-50);
+        report.ImprovementPercent.Should().BeNull();
+        report.Current.TopErrors.Should().ContainSingle(error => error.FailureCount == 2 && error.ProductCount == 1);
+
+        void AddRun(DateTime startedAt, string status, params DateTime?[] finishes)
+        {
+            var product = fixture.AddProduct();
+            var run = fixture.AddRun(product, status);
+            run.Product = product;
+            run.FirstStartedAt = startedAt;
+            var node = fixture.NodeRows.First(item => item.WorkflowRunId == run.Id);
+            node.WorkflowRun = run;
+            foreach (var finished in finishes.Where(value => value.HasValue))
+            {
+                fixture.AttemptRows.Add(new WorkflowNodeAttempt
+                {
+                    WorkflowNodeRun = node, Status = "failed", Trigger = "initial",
+                    RequestedAt = startedAt, FinishedAt = finished, ErrorCode = "TIMEOUT"
+                });
+            }
         }
     }
 

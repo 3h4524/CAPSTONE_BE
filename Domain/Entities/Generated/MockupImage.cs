@@ -63,6 +63,8 @@ public partial class MockupImage
 
     public string? BackgroundColor { get; set; }
 
+    public long? StorageBytes { get; set; }
+
     public virtual ApiUsageRecord? ApiUsageRecord { get; set; }
 
     public virtual User? ApprovedByNavigation { get; set; }

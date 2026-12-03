@@ -33,7 +33,17 @@ public static class QuotaDefinitions
     /// current-period usage.
     /// </summary>
     public static IReadOnlyList<UsageQuotaDto> Build(UsageStatistic? usage) =>
-        Definitions
+        Build(usage, null, 0m);
+
+    /// <summary>
+    /// Builds usage quota cards including tracked storage against the plan's storage allowance when measured.
+    /// </summary>
+    public static IReadOnlyList<UsageQuotaDto> Build(
+        UsageStatistic? usage,
+        StorageUsageMeasurement? storage,
+        decimal storageQuotaGb)
+    {
+        var items = Definitions
             .Select(definition => new UsageQuotaDto(
                 definition.Code,
                 definition.Label,
@@ -43,4 +53,25 @@ public static class QuotaDefinitions
                 0m,
                 false))
             .ToList();
+
+        if (storage is not null)
+        {
+            const decimal bytesPerGigabyte = 1024m * 1024m * 1024m;
+            var usedGb = Math.Round(storage.TrackedBytes / bytesPerGigabyte, 2, MidpointRounding.AwayFromZero);
+            var limitGb = storageQuotaGb > 0 ? storageQuotaGb : 0m;
+            var percentUsed = limitGb > 0
+                ? Math.Clamp(Math.Round(usedGb / limitGb * 100m, 1, MidpointRounding.AwayFromZero), 0m, 100m)
+                : 0m;
+            items.Add(new UsageQuotaDto(
+                "storage",
+                "Storage",
+                usedGb,
+                limitGb,
+                "GB",
+                percentUsed,
+                limitGb > 0 && usedGb >= limitGb));
+        }
+
+        return items;
+    }
 }

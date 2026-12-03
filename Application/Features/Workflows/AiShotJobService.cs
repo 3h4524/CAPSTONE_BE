@@ -2,6 +2,7 @@ using APCS.Application.Abstractions.AI;
 using APCS.Application.Abstractions.Moderation;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Features.Entitlements;
 using APCS.Application.Features.Moderation;
 using APCS.Application.Features.Moderation.Common;
 using APCS.Common.Models;
@@ -44,7 +45,8 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
     IMediaStorage storage, IVeoVideoProvider provider, TimeProvider time,
     IAiVideoGenerationStrategyFactory? providerFactory = null, ILogger<AiShotJobService>? logger = null,
     ISceneVideoNotifier? sceneNotifier = null, ISystemApiKeyPool? systemKeys = null,
-    AiVideoCallbackUrls? callbacks = null) : IAiShotJobService
+    AiVideoCallbackUrls? callbacks = null, IPlanEntitlementService? entitlements = null,
+    SystemPlanUsage? systemPlanUsage = null) : IAiShotJobService
 {
     /// <summary>How often one scene is sent again without asking, and only after its provider said the dropped clip was free.</summary>
     public const int MaximumResubmissions = 1;
@@ -76,6 +78,61 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
             // The immutable scene source itself is checked above by id, hash, revision and approval.
             // Re-checking the prompt, references or original image would reject a valid approved
             // keyframe after harmless workflow edits and could strand an already paid run.
+            if (payload.EnforceSystemClipQuota)
+            {
+                var plan = entitlements is null ? null : await entitlements.GetAsync(job.UserId, ct);
+                if (plan?.IsTrial == true)
+                {
+                    if (systemPlanUsage is null)
+                    {
+                        var error = SystemPlanUsage.ConfigurationMissing("AI clip");
+                        Replace(job, payload, item with { Status = "failed", Failure = error.Message });
+                        await uow.SaveChangesAsync(ct);
+                        await tx.CommitAsync(ct);
+                        if (sceneNotifier != null) await sceneNotifier.ChangedAsync(job.WorkflowRunId, ct);
+                        return Result.Failure<AiShotProgressResponse>(error);
+                    }
+
+                    var trialReservation = await systemPlanUsage.ReserveAsync(job.UserId, "clip",
+                        PlanFeatures.DailyAiClipCap, PlanFeatures.MonthlyAiClips, ct);
+                    if (trialReservation.IsFailure)
+                    {
+                        Replace(job, payload, item with { Status = "failed", Failure = trialReservation.Error.Message });
+                        await uow.SaveChangesAsync(ct);
+                        await tx.CommitAsync(ct);
+                        if (sceneNotifier != null) await sceneNotifier.ChangedAsync(job.WorkflowRunId, ct);
+                        return Result.Failure<AiShotProgressResponse>(trialReservation.Error);
+                    }
+
+                    item = item with { QuotaReservationId = trialReservation.Value };
+                }
+                else
+                {
+                var limits = plan?.ConfiguredSystemQuota(PlanFeatures.DailyAiClipCap, PlanFeatures.MonthlyAiClips);
+                if (limits is not { } quotaLimits)
+                {
+                    var error = SystemPlanUsage.ConfigurationMissing("AI clip");
+                    Replace(job, payload, item with { Status = "failed", Failure = error.Message });
+                    await uow.SaveChangesAsync(ct);
+                    await tx.CommitAsync(ct);
+                    if (sceneNotifier != null) await sceneNotifier.ChangedAsync(job.WorkflowRunId, ct);
+                    return Result.Failure<AiShotProgressResponse>(error);
+                }
+                var reservation = Guid.NewGuid();
+                var reserved = await state.TryReserveSystemAiAsync(reservation, job.UserId,
+                    time.GetUtcNow().UtcDateTime, "clip", quotaLimits.Daily, quotaLimits.Monthly, ct);
+                if (!reserved)
+                {
+                    var message = $"Your plan includes {quotaLimits.Daily?.ToString() ?? "unlimited"} AI {(quotaLimits.Daily == 1 ? "clip" : "clips")} per UTC day and {quotaLimits.Monthly?.ToString() ?? "unlimited"} per UTC month. Try again after your allowance resets.";
+                    Replace(job, payload, item with { Status = "failed", Failure = message });
+                    await uow.SaveChangesAsync(ct);
+                    await tx.CommitAsync(ct);
+                    if (sceneNotifier != null) await sceneNotifier.ChangedAsync(job.WorkflowRunId, ct);
+                    return Result.Failure<AiShotProgressResponse>(Error.Conflict("SystemAiClipQuotaReached", message));
+                }
+                item = item with { QuotaReservationId = reservation };
+                }
+            }
             Replace(job, payload, item with { Status = "submitting" });
             await uow.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             if (sceneNotifier != null) await sceneNotifier.ChangedAsync(job.WorkflowRunId, ct);
@@ -412,6 +469,13 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
         if (loaded == null) return;
         var (job, payload, item) = loaded.Value;
         var next = item with { Status = status, Failure = failure };
+        // Here pending/failed means the provider did not accept the submission. An uncertain
+        // submission stays charged so a timeout cannot give the user an extra paid clip.
+        if (status is "pending" or "failed" && item.QuotaReservationId is { } reservation)
+        {
+            await state.ReleaseSystemAiAsync(reservation, ct);
+            next = next with { QuotaReservationId = null };
+        }
         if (retryAfter is not null)
         {
             var attempts = item.BusyAttempts + 1;

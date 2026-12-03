@@ -99,6 +99,8 @@ public partial class User
 
     public virtual ICollection<SupportTicket> SupportTicketUsers { get; set; } = new List<SupportTicket>();
 
+    public virtual ICollection<SystemAiClipReservation> SystemAiClipReservations { get; set; } = new List<SystemAiClipReservation>();
+
     public virtual ICollection<SystemApiKeyProvider> SystemApiKeyProviders { get; set; } = new List<SystemApiKeyProvider>();
 
     public virtual ICollection<SystemApiKey> SystemApiKeys { get; set; } = new List<SystemApiKey>();

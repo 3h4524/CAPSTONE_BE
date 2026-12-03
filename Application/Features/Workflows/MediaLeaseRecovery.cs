@@ -55,6 +55,7 @@ public sealed class MediaLeaseRecovery(IWorkflowStateRepository state, IUnitOfWo
                 {
                     job.Status = "failed";
                     job.ErrorMessage = ExhaustedMessage;
+                    await state.ReleaseSystemAiAsync(job.Id, ct);
                     await runtime.FailAsync(run, job.WorkflowNodeRunId, ExhaustedMessage, ct);
                     failed = true;
                 }

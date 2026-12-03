@@ -64,6 +64,10 @@ public sealed class ModelPhotoGenerationService(
     {
         if (currentUser.TryGetUserId() is not Guid userId)
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.Unauthenticated("create"));
+        if (!system && entitlements is not null &&
+            (await entitlements.GetAsync(userId, cancellationToken))?.UsesOnlySystemKeys == true)
+            return Result.Failure<MockupTemplateResponseDto>(Error.Conflict("ModelPhotoNotIncluded",
+                "This plan supports lifestyle edits with an existing model photo."));
         if (!ProductRules.IsValidType(request.ProductType))
             return Result.Failure<MockupTemplateResponseDto>(Error.Validation("Choose a supported product type."));
         if (request.Attributes is null)

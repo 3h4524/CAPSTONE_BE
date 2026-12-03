@@ -36,7 +36,7 @@ public sealed class ListingContentService(
     TimeProvider timeProvider,
     ILogger<ListingContentService> logger,
     IPlanEntitlementService entitlements,
-    IRepository<DesignImage>? designs = null) : IListingContentService
+    IRepository<DesignImage>? designs = null, SystemPlanUsage? systemPlanUsage = null) : IListingContentService
 {
     /// <summary>Longest design text and artwork prompt put in the listing prompt.</summary>
     internal const int MaxDesignTextLength = 200, MaxDesignPromptLength = 600;
@@ -153,6 +153,17 @@ public sealed class ListingContentService(
         var prompt = ListingPromptBuilder.Build(input, policyContext, listingContext);
         if (seoFeedback is not null)
             prompt = $"{prompt}\n\n{BuildSeoRegenerationInstructions(seoFeedback)}";
+        Guid? quotaReservationId = null;
+        var listingPlan = await entitlements.GetAsync(userId, cancellationToken);
+        if (listingPlan.UsesOnlySystemKeys)
+        {
+            if (systemPlanUsage is null)
+                return Result.Failure<ListingContentResponseDto>(SystemPlanUsage.ConfigurationMissing("listing"));
+            var quota = await systemPlanUsage.ReserveAsync(userId, "listing",
+                PlanFeatures.DailyListingCap, PlanFeatures.MonthlyListings, cancellationToken);
+            if (quota.IsFailure) return Result.Failure<ListingContentResponseDto>(quota.Error);
+            quotaReservationId = quota.Value;
+        }
         var stopwatch = Stopwatch.StartNew();
         GeminiTextGenerationResult generated;
         try
@@ -165,12 +176,16 @@ public sealed class ListingContentService(
         }
         catch (HttpRequestException error) when (error.StatusCode is System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.GatewayTimeout)
         {
+            if (systemPlanUsage is not null)
+                await systemPlanUsage.ReleaseAsync(quotaReservationId, CancellationToken.None);
             // Still overloaded after the provider's own retries: nothing was generated, so the seller can simply try again.
             logger.LogWarning(error, "Gemini was overloaded while generating the listing for product {ProductId}", productId);
             return Result.Failure<ListingContentResponseDto>(Error.Failure("ListingContent.ProviderBusy", "Gemini is overloaded right now. Wait a minute, then generate the listing again."));
         }
         catch (Exception error) when (error is HttpRequestException or InvalidOperationException)
         {
+            if (systemPlanUsage is not null)
+                await systemPlanUsage.ReleaseAsync(quotaReservationId, CancellationToken.None);
             // Refused or unusable for a reason the seller cannot act on (the key and model are the platform's).
             logger.LogError(error, "Gemini could not generate the listing for product {ProductId}", productId);
             return Result.Failure<ListingContentResponseDto>(Error.Failure("ListingContent.GenerationFailed", "Listing content could not be generated right now. Try again in a moment."));
@@ -183,6 +198,8 @@ public sealed class ListingContentService(
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
+            if (systemPlanUsage is not null)
+                await systemPlanUsage.ReleaseAsync(quotaReservationId, CancellationToken.None);
             // The model answered, but not with a title, a description and exactly 13 tags.
             logger.LogWarning(error, "Gemini returned an unusable listing for product {ProductId}", productId);
             return Result.Failure<ListingContentResponseDto>(Error.Failure("ListingContent.IncompleteResponse", "Gemini returned an incomplete listing. Generate it again."));
@@ -410,6 +427,15 @@ Regeneration rules:
 
         var tagRows = await tagItems.Query().Where(item => item.ListingTagId == tagSet.Id).OrderBy(item => item.Position).ToListAsync(cancellationToken);
         var tagValues = tagRows.Select(item => item.TagValue).ToArray();
+        var seoPlan = await entitlements.GetAsync(userId, cancellationToken);
+        if (seoPlan.UsesOnlySystemKeys || seoPlan.IsTrial)
+        {
+            if (systemPlanUsage is null)
+                return Result.Failure<ListingSeoScoreResponseDto>(SystemPlanUsage.ConfigurationMissing("SEO"));
+            var quota = await systemPlanUsage.ReserveAsync(userId, "seo",
+                PlanFeatures.DailySeoCap, PlanFeatures.MonthlySeoEvaluations, cancellationToken);
+            if (quota.IsFailure) return Result.Failure<ListingSeoScoreResponseDto>(quota.Error);
+        }
         var (overall, titleScore, tagsScore, descriptionScore, keywordOptimizationScore, tagRelevanceScore, keywordDensity,
             suggestions, recommendation, shouldRegenerate) = ListingSeoScorer.Evaluate(
                 title.CurrentTitle, description.CurrentDescription, tagValues, ParseKeywords(product.MainKeywords));

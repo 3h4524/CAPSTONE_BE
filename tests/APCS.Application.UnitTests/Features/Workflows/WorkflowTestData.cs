@@ -83,6 +83,7 @@ internal sealed class WorkflowTestData
         Runs = Repository(RunRows, x => x.Id);
         Runs.Setup(repository => repository.Query()).Returns(() => RunRows.AsQueryable().BuildMock());
         Nodes = Repository(NodeRows, x => x.Id);
+        Nodes.Setup(repository => repository.Query()).Returns(() => NodeRows.AsQueryable().BuildMock());
         Products = Repository(ProductRows, x => x.Id);
         Assets = Repository(AssetRows, x => x.Id);
         Videos = Repository(VideoRows, x => x.Id);
@@ -137,7 +138,8 @@ internal sealed class WorkflowTestData
             new(Shops.Object, Printify.Object), moderation: moderation,
             listingStreams: new(ListingStreams, current.Object, NullLogger<ListingStreamWriter>.Instance), attempts: Attempts.Object);
         MediaService = new(Jobs.Object, Nodes.Object, Assets.Object, Videos.Object, Scenes.Object, Exports.Object,
-            Items.Object, State.Object, Unit.Object, Storage.Object, Runtime, Time, localExports: LocalExports.Object);
+            Items.Object, State.Object, Unit.Object, Storage.Object, Runtime, Time, TestEntitlements.AllowAll(),
+            localExports: LocalExports.Object);
         MockupService = new(current.Object, Products.Object, Assets.Object, State.Object, Unit.Object, Storage.Object, new(), new(), Time);
         ArtifactService = new(current.Object, Runs.Object, Videos.Object, Scenes.Object, Exports.Object, Nodes.Object, Jobs.Object, Storage.Object, Time, mockups: Assets.Object);
         foreach (var version in new[] { 1, 2 })

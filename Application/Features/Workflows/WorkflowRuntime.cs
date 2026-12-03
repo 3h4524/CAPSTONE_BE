@@ -197,6 +197,14 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         var artworks = await AiOpeningCrop.LocateArtworksAsync(garmentLocator, product, config, approved, ct);
         var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap, garments, artworks);
         if (planned.IsFailure) return planned;
+        if (entitlements is not null && planned.Value.AiShots is { Count: > 0 } shots &&
+            (await entitlements.GetAsync(run.UserId, ct)).IsEnabled(Features.Entitlements.PlanFeatures.SystemLiteAiClips))
+        {
+            if (shots.Any(shot => shot.ProviderKey != AiVideoModel.ProviderKey ||
+                shot.ModelKey != AiVideoModel.LiteModelKey || shot.DurationSeconds > 6))
+                return Result.Failure<Storyboard>(Error.Conflict("SystemAiClipLimit",
+                    "This plan includes MiniMax H3 Lite clips of up to 6 seconds each."));
+        }
         var prepared = promptPreparation is null
             ? planned.Value
             : await promptPreparation.PrepareAsync(run.UserId, planned.Value, approved, ct);
@@ -312,7 +320,10 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                         // once they all are, so it only renders. Without it the worker makes them itself.
                         var makeClipsHere = clipPhase?.Value.Enabled == true && states.Any(state => state.Status != "stored");
                         scenesReady = states.All(state => state.Status == "stored");
-                        await EnqueueAsync(run, node, "render", new AiRenderJobPayload(video.Id, board, states), ct,
+                        var enforceClipQuota = entitlements is not null && board.AiShots is { Count: > 0 } &&
+                            (await entitlements.GetAsync(run.UserId, ct)).IsEnabled(Features.Entitlements.PlanFeatures.SystemLiteAiClips);
+                        await EnqueueAsync(run, node, "render", new AiRenderJobPayload(video.Id, board, states,
+                            EnforceSystemClipQuota: enforceClipQuota), ct,
                             makeClipsHere ? AiClipPhase.JobStatus : RendersOnDemand && scenesReady ? DeferredRender.JobStatus : "queued");
                         if (makeClipsHere) { node.Stage = AiClipPhase.Stage; node.Progress = AiClipPhase.StartProgress; }
                     }

@@ -81,11 +81,13 @@ public sealed class PlanRepository(AppDbContext dbContext)
         string name,
         string tier,
         Guid? excludePlanId,
+        bool isActive,
         CancellationToken cancellationToken = default) =>
         dbContext.SubscriptionPlans
             .AsNoTracking()
             .Where(plan => excludePlanId == null || plan.Id != excludePlanId)
             .AnyAsync(
-                plan => plan.Name.ToLower() == name.ToLower() || plan.Tier.ToLower() == tier.ToLower(),
+                plan => plan.Tier.ToLower() == tier.ToLower()
+                    || (isActive && plan.IsActive == true && plan.Name.ToLower() == name.ToLower()),
                 cancellationToken);
 }

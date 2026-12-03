@@ -8,6 +8,64 @@ public sealed class WorkflowStateRepository(AppDbContext db) : IWorkflowStateRep
 {
     public async Task LockOwnerAsync(Guid ownerId, CancellationToken cancellationToken) =>
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({ownerId.ToString()}, 0))", cancellationToken);
+
+    public async Task<bool> TryReserveSystemAiAsync(Guid reservationId, Guid userId, DateTime now, string kind,
+        int? daily, int? monthly, CancellationToken ct, int units = 1)
+    {
+        // Serialize reservations for this account across API instances within the caller's transaction.
+        var lockKey = $"system-ai-{kind}:{userId}";
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0))", ct);
+        var day = now.Date;
+        var month = day.AddDays(1 - day.Day);
+        var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO public.system_ai_clip_reservations (id, user_id, reserved_at, kind, units)
+            SELECT {reservationId}, {userId}, {now}, {kind}, {units}
+            WHERE EXISTS (
+                SELECT 1 FROM public.system_ai_clip_reservations
+                WHERE id = {reservationId} AND user_id = {userId} AND kind = {kind}
+            ) OR (
+                SELECT ({monthly} IS NULL OR COALESCE(sum(units), 0) + {units} <= {monthly})
+                    AND ({daily} IS NULL OR COALESCE(sum(units) FILTER (WHERE reserved_at >= {day}), 0) + {units} <= {daily})
+                FROM public.system_ai_clip_reservations
+                WHERE user_id = {userId} AND kind = {kind} AND reserved_at >= {month}
+            )
+            ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id
+            WHERE system_ai_clip_reservations.user_id = EXCLUDED.user_id
+              AND system_ai_clip_reservations.kind = EXCLUDED.kind
+            """, ct);
+        return inserted == 1;
+    }
+
+      public async Task<bool> TryReserveTrialAiAsync(Guid reservationId, Guid userId, DateTime now,
+          DateTime trialStartedAt, DateTime trialEndsAt, string kind, int daily, int total, CancellationToken ct, int units = 1)
+      {
+          var lockKey = $"trial-ai-{kind}:{userId}";
+          await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0))", ct);
+          var day = now.Date;
+          var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
+              INSERT INTO public.system_ai_clip_reservations (id, user_id, reserved_at, kind, units)
+              SELECT {reservationId}, {userId}, {now}, {kind}, {units}
+              WHERE EXISTS (
+                  SELECT 1 FROM public.system_ai_clip_reservations
+                  WHERE id = {reservationId} AND user_id = {userId} AND kind = {kind}
+              ) OR (
+                  SELECT COALESCE(sum(units), 0) + {units} <= {total}
+                      AND COALESCE(sum(units) FILTER (WHERE reserved_at >= {day}), 0) + {units} <= {daily}
+                  FROM public.system_ai_clip_reservations
+                  WHERE user_id = {userId} AND kind = {kind}
+                    AND reserved_at >= {trialStartedAt} AND reserved_at < {trialEndsAt}
+              )
+              ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id
+              WHERE system_ai_clip_reservations.user_id = EXCLUDED.user_id
+                AND system_ai_clip_reservations.kind = EXCLUDED.kind
+              """, ct);
+          return inserted == 1;
+      }
+
+    public async Task ReleaseSystemAiAsync(Guid reservationId, CancellationToken ct) =>
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM public.system_ai_clip_reservations WHERE id = {reservationId}", ct);
+
     public Task<WorkflowRun?> LockRunAsync(Guid id, CancellationToken ct) => db.WorkflowRuns.FromSqlInterpolated($"SELECT * FROM public.workflow_runs WHERE id = {id} FOR UPDATE").FirstOrDefaultAsync(ct);
     public Task<Workflow?> LockWorkflowAsync(Guid id, CancellationToken ct) => db.Workflows.FromSqlInterpolated($"SELECT * FROM public.workflows WHERE id = {id} FOR UPDATE").FirstOrDefaultAsync(ct);
     public Task<MockupImage?> LockMockupAsync(Guid id, CancellationToken ct) => db.MockupImages.FromSqlInterpolated($"SELECT * FROM public.mockup_images WHERE id = {id} FOR UPDATE").FirstOrDefaultAsync(ct);

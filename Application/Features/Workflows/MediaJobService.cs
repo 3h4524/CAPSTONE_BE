@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Features.Entitlements;
 using APCS.Common.Models;
 using APCS.Domain.Entities;
 using Microsoft.Extensions.Logging;
@@ -22,6 +23,7 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
     IRepository<MockupImage> assets, IRepository<PromoVideo> videos, IRepository<PromoVideoScene> scenes,
     IRepository<ExportPackage> exports, IRepository<ExportPackageItem> items,
     IWorkflowStateRepository state, IUnitOfWork uow, IMediaStorage storage, WorkflowRuntime runtime, TimeProvider time,
+    IPlanEntitlementService entitlements,
     IRepository<MusicTrack>? musicTracks = null, IVideoQualityJobService? qualityJobs = null,
     ILocalExportStore? localExports = null, IRepository<DesignImage>? designImages = null,
     ISceneVideoNotifier? sceneNotifier = null, IMediaLeaseRecovery? leaseRecovery = null,
@@ -55,6 +57,29 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
             ? await state.ClaimMediaAsync(id, version, time.GetUtcNow().UtcDateTime, token, ct)
             : await state.ClaimAsync(time.GetUtcNow().UtcDateTime, token, ct);
         if (job == null) { await tx.CommitAsync(ct); return Result.Success<WorkerJob?>(null); }
+        var plan = job.Kind is "export_zip" or "render"
+            ? await entitlements.GetAsync(job.UserId, ct) : null;
+        var operation = plan?.UsesOnlySystemKeys != true ? null : job.Kind == "export_zip" ? "zip" :
+            WorkflowJson.Read<RenderJobPayload>(job.Payload).Storyboard.Mode == "standard" ? "standard_video" : null;
+        if (operation is not null && plan?.UsesOnlySystemKeys == true)
+        {
+            var limits = operation == "zip"
+                ? plan.ConfiguredSystemQuota(PlanFeatures.DailyZipCap, PlanFeatures.MonthlyZipExports)
+                : plan.ConfiguredSystemQuota(PlanFeatures.DailyVideoCap, PlanFeatures.MonthlyStandardVideos);
+            if (limits is not { } configured)
+            {
+                await tx.CommitAsync(ct);
+                await FailAsync(job.Id, new(token, SystemPlanUsage.ConfigurationMissing(operation).Message), ct);
+                return Result.Success<WorkerJob?>(null);
+            }
+            if (!await state.TryReserveSystemAiAsync(job.Id, job.UserId, time.GetUtcNow().UtcDateTime,
+                    operation, configured.Daily, configured.Monthly, ct))
+            {
+                await tx.CommitAsync(ct);
+                await FailAsync(job.Id, new(token, SystemPlanUsage.LimitReached(operation, configured.Daily, configured.Monthly).Message), ct);
+                return Result.Success<WorkerJob?>(null);
+            }
+        }
         if (attempts is not null)
         {
             await MediaWorkflowAttempt.StartAsync(attempts, job, ct);
@@ -358,7 +383,11 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
         // Trying again by itself cannot change a refusal, a changed source or an uncertain submission.
         job.Status = failure.RetryWontHelp || job.Attempt >= job.MaximumAttempts ? "failed" : "queued";
         job.AvailableAt = time.GetUtcNow().AddSeconds(busy ? 70 * job.Attempt : 5 * job.Attempt).UtcDateTime;
-        if (job.Status == "failed") await runtime.FailAsync(run!, job.WorkflowNodeRunId, job.ErrorMessage, ct);
+        if (job.Status == "failed")
+        {
+            await state.ReleaseSystemAiAsync(job.Id, ct);
+            await runtime.FailAsync(run!, job.WorkflowNodeRunId, job.ErrorMessage, ct);
+        }
         await uow.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         if (job.Kind == "render" && sceneNotifier != null) await sceneNotifier.ChangedAsync(job.WorkflowRunId, ct);
         if (runNotifier != null) await runNotifier.RunChangedAsync(run!, ct);

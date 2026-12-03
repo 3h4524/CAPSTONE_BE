@@ -9,6 +9,10 @@ public interface IWorkflowStateRepository
     Task<Workflow?> LockWorkflowAsync(Guid workflowId, CancellationToken cancellationToken);
     Task<MockupImage?> LockMockupAsync(Guid mockupId, CancellationToken cancellationToken);
     Task<MediaJob?> LockJobAsync(Guid jobId, CancellationToken cancellationToken);
+    Task<bool> TryReserveSystemAiAsync(Guid reservationId, Guid userId, DateTime now, string kind, int? daily, int? monthly, CancellationToken ct, int units = 1);
+    Task<bool> TryReserveTrialAiAsync(Guid reservationId, Guid userId, DateTime now, DateTime trialStartedAt, DateTime trialEndsAt,
+        string kind, int daily, int total, CancellationToken ct, int units = 1);
+    Task ReleaseSystemAiAsync(Guid reservationId, CancellationToken ct);
     Task<MediaJob?> ClaimAsync(DateTime now, Guid token, CancellationToken cancellationToken) =>
         ClaimAsync(now, token, "media", cancellationToken);
     Task<MediaJob?> ClaimAsync(DateTime now, Guid token, string capability, CancellationToken cancellationToken);

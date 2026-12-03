@@ -1,5 +1,6 @@
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Features.Workflows;
+using APCS.Application.UnitTests.TestSupport;
 using APCS.Domain.Entities;
 using FluentAssertions;
 using Moq;
@@ -143,5 +144,6 @@ public sealed class MediaLeaseRecoveryTests
     private static MediaJobService Service(WorkflowTestData fixture, IMediaLeaseRecovery recovery) =>
         new(fixture.Jobs.Object, fixture.Nodes.Object, fixture.Assets.Object, fixture.Videos.Object, fixture.Scenes.Object,
             fixture.Exports.Object, fixture.Items.Object, fixture.State.Object, fixture.Unit.Object, fixture.Storage.Object,
-            fixture.Runtime, fixture.Time, localExports: fixture.LocalExports.Object, leaseRecovery: recovery);
+            fixture.Runtime, fixture.Time, TestEntitlements.AllowAll(),
+            localExports: fixture.LocalExports.Object, leaseRecovery: recovery);
 }

@@ -56,6 +56,7 @@ PayOS__TestAmountVnd=2000
 
 Gemini__Embeddings__ApiKey=${GEMINI_API_KEY}
 Gemini__TextGeneration__ApiKey=${GEMINI_API_KEY}
+GeminiStudioFrame__ApiKey=${GEMINI_API_KEY}
 Assistant__ApiKeys=${ASSISTANT_API_KEYS}
 Assistant__Model=gemini-3.5-flash-lite
 Gemini__TextGeneration__Model=gemini-3.5-flash-lite

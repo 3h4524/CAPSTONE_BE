@@ -58,7 +58,8 @@ public sealed class DesignGenerationService(
     IDesignJobNotifier? notifier = null,
     IRepository<WorkflowRunGroup>? runGroups = null,
     IRunGroupStartQueue? runGroupStarts = null,
-    IWorkflowRunNotifier? runNotifier = null) : IDesignGenerationService
+    IWorkflowRunNotifier? runNotifier = null,
+    SystemPlanUsage? systemPlanUsage = null) : IDesignGenerationService
 {
     // Products whose designs are printed as a standalone graphic on the item, not edge to edge. A mug's is on one side of it.
     private static readonly HashSet<string> GraphicPrintTypes = new(StringComparer.OrdinalIgnoreCase) { "tshirt", "hoodie", "tote_bag", "mug" };
@@ -413,9 +414,18 @@ public sealed class DesignGenerationService(
         // BR50: generating again consumes quota again.
         var subscription = await subscriptions.GetActiveWithPlanAsync(userId, cancellationToken);
         if (subscription is null) return Result.Failure<StartGenerationResponseDto>(DesignGenerationErrors.NoActivePlan());
-        var usage = await usageStatistics.GetCurrentPeriodAsync(userId, DateOnly.FromDateTime(now), cancellationToken);
-        if (variationCount > subscription.Plan.ImageGenerationQuota - (usage?.ImagesGenerated ?? 0))
-            return Result.Failure<StartGenerationResponseDto>(DesignGenerationErrors.InsufficientQuota());
+        var plan = await entitlements.GetAsync(userId, cancellationToken);
+        if (!plan.IsTrial && plan.Limit(PlanFeatures.MonthlyDesignImages) is not null)
+        {
+            var allowance = await entitlements.RequireAllowanceAsync(userId, UsageAllowances.DesignImages, variationCount, cancellationToken);
+            if (allowance.IsFailure) return Result.Failure<StartGenerationResponseDto>(allowance.Error);
+        }
+        else
+        {
+            var usage = await usageStatistics.GetCurrentPeriodAsync(userId, DateOnly.FromDateTime(now), cancellationToken);
+            if (variationCount > subscription.Plan.ImageGenerationQuota - (usage?.ImagesGenerated ?? 0))
+                return Result.Failure<StartGenerationResponseDto>(DesignGenerationErrors.InsufficientQuota());
+        }
 
         // A template or art style chosen here is the product's from now on, as the workflow's choice is when a job starts.
         if (request.DesignTemplateId is Guid templateId)
@@ -518,8 +528,8 @@ public sealed class DesignGenerationService(
         // On a plan with the platform's keys the images are made on those; the Seller's own key, when they have one that
         // works, takes over once the platform's are used up for the day.
         var useSystemKeys = await UsesSystemKeysAsync(job.UserId, providerName, cancellationToken);
-        var ownedKeys = await apiKeys.ListOwnedAsync(job.UserId, cancellationToken);
-        var providerKey = ownedKeys.FirstOrDefault(key =>
+        var systemOnly = (await entitlements.GetAsync(job.UserId, cancellationToken))?.UsesOnlySystemKeys == true;
+        var providerKey = systemOnly ? null : (await apiKeys.ListOwnedAsync(job.UserId, cancellationToken)).FirstOrDefault(key =>
             string.Equals(key.ServiceProvider, providerName, StringComparison.OrdinalIgnoreCase) && key.IsActive == true);
         if (providerKey is null && !useSystemKeys)
         {
@@ -971,14 +981,36 @@ public sealed class DesignGenerationService(
             // An image that needs no cut-out here can go from the provider straight to storage.
             var linkProvider = cutOut ? null : run.ImageProvider as IImageLinkProvider;
             ImageGenerationResult result;
+            Guid? quotaReservationId = null;
+            var timedOut = false;
             try
             {
-                result = await GenerateImageAsync(run, request.Prompt, transparent, enrich, linkProvider, providerTimeout.Token);
+                var quota = await WithDbAsync(async () =>
+                {
+                    var plan = await entitlements.GetAsync(run.Job.UserId, cancellationToken);
+                    if (!plan.UsesOnlySystemKeys) return Result.Success<Guid?>(null);
+                    if (systemPlanUsage is null)
+                        return Result.Failure<Guid?>(SystemPlanUsage.ConfigurationMissing("design image"));
+                    return await systemPlanUsage.ReserveAsync(run.Job.UserId, "design",
+                        PlanFeatures.DailyDesignImageCap, PlanFeatures.MonthlyDesignImages, cancellationToken);
+                }, cancellationToken);
+                if (quota.IsFailure)
+                {
+                    // Stop further variations in this run so remaining slots do not repeatedly hit the exhausted quota.
+                    run.Stop.TrySet(quota.Error.Message);
+                    result = ImageGenerationResult.Failed(quota.Error.Message, run.ImageProvider.Provider);
+                }
+                else
+                {
+                    quotaReservationId = quota.Value;
+                    result = await GenerateImageAsync(run, request.Prompt, transparent, enrich, linkProvider, providerTimeout.Token);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                timedOut = ex is OperationCanceledException;
                 // Never let one provider failure strand the whole job in "running".
-                result = ImageGenerationResult.Failed(ex is OperationCanceledException
+                result = ImageGenerationResult.Failed(timedOut
                     ? "Image generation timed out."
                     : $"Unexpected provider error: {ex.Message}", "unknown");
             }
@@ -986,6 +1018,10 @@ public sealed class DesignGenerationService(
 
             if (!result.IsSuccess)
             {
+                // Keep reservation on uncertain timeouts to prevent double-dipping; release on definite provider errors.
+                if (!timedOut && quotaReservationId is not null && systemPlanUsage is not null)
+                    await systemPlanUsage.ReleaseAsync(quotaReservationId, CancellationToken.None);
+
                 var stopsJob = result.StopsJob && run.Stop.TrySet(result.ErrorMessage ?? "The provider refused the account.");
                 await WithDbAsync(async () =>
                 {
@@ -1579,6 +1615,10 @@ public sealed class DesignGenerationService(
     /// </summary>
     private async Task<Error?> CheckImageKeyAsync(Guid userId, string provider, int images, DateTime now, CancellationToken cancellationToken)
     {
+        if ((await entitlements.GetAsync(userId, cancellationToken))?.UsesOnlySystemKeys == true)
+            return provider == ImageGenerationProviders.Ideogram && systemKeys?.HasKeys(provider) == true
+                ? null : Error.Conflict("SystemImageProviderUnavailable", "This plan uses the APCS Ideogram key. Choose Ideogram or try again when the system key is available.");
+
         if (await UsesSystemKeysAsync(userId, provider, cancellationToken))
         {
             var cap = await entitlements.RequireDailyCapacityAsync(userId, PlanFeatures.DailyDesignImageCap, images, cancellationToken);

@@ -43,6 +43,9 @@ public static class DependencyInjection
         services.AddValidatorsFromAssembly(assembly);
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<ISubscriptionService, SubscriptionService>();
+        services.AddScoped<SubscriptionStorageUsage>();
+        services.AddScoped<ISubscriptionStorageUsage>(sp => sp.GetRequiredService<SubscriptionStorageUsage>());
+        services.AddScoped<Features.Entitlements.SystemPlanUsage>();
         services.AddScoped<IUsageStatisticsService, UsageStatisticsService>();
         services.AddScoped<Features.SellerDashboard.ISellerDashboardService, Features.SellerDashboard.SellerDashboardService>();
         services.AddSingleton<Features.Entitlements.FeatureCatalogCache>();

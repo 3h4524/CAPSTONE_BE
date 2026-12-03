@@ -26,7 +26,7 @@ public sealed class ProductWorkflowPerformanceTests(TestContext testContext)
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
         var service = new ProductWorkflowPerformanceService(
-            new Repository<WorkflowRun>(db), new Repository<WorkflowNodeAttempt>(db), TimeProvider.System);
+            new Repository<WorkflowRun>(db), new Repository<WorkflowNodeRun>(db), new Repository<WorkflowNodeAttempt>(db), TimeProvider.System);
 
         var result = await service.GetAsync(null, null, null, 1, null, 1, ct);
         Assert.IsNotNull(result);

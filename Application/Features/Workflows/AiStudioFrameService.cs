@@ -10,6 +10,7 @@ using APCS.Application.Features.UsageStatistics;
 using APCS.Common.Models;
 using APCS.Domain.Entities;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace APCS.Application.Features.Workflows;
 
@@ -19,12 +20,21 @@ public interface IAiStudioFrameService
     Task<Result<AiStudioFrameGenerationResponse>> GenerateAsync(Guid productId, AiStudioFrameRequest request, CancellationToken ct);
 }
 
+public sealed class StudioFrameSystemKeyOptions
+{
+    public const string SectionName = "GeminiStudioFrame";
+    public string? ApiKey { get; set; }
+}
+
 /// <summary>Prepares, prices and reuses reviewed product studio keyframes for showcase scenes.</summary>
 public sealed class AiStudioFrameService(ICurrentUser user, IRepository<Product> products, IRepository<MockupImage> assets,
     IRepository<ApiUsageRecord> usage, IApiKeyRepository keys, IApiKeyCredentials credentials, IEnumerable<IImageGenerationProvider> imageProviders,
     IMediaStorage storage, IMockupAssetService mockups, IUnitOfWork uow, TimeProvider time,
     ILogger<AiStudioFrameService> logger, IPlanEntitlementService entitlements,
-    IContentModerationService? moderation = null) : IAiStudioFrameService
+    IContentModerationService? moderation = null,
+    IOptions<StudioFrameSystemKeyOptions>? systemKey = null,
+    IWorkflowStateRepository? workflowState = null,
+    SystemPlanUsage? systemPlanUsage = null) : IAiStudioFrameService
 {
     // Gemini is the provider that can make a frame from the product source and its reference images.
     private readonly IImageGenerationProvider images = imageProviders.First(provider => provider.Provider == ImageGenerationProviders.Gemini);
@@ -106,8 +116,15 @@ public sealed class AiStudioFrameService(ICurrentUser user, IRepository<Product>
         if (context.IsFailure) return Result.Failure<AiStudioFrameGenerationResponse>(context.Error);
         var (_, source, references, referenceMetadata, aspectRatio, fingerprint) = context.Value;
         var userId = user.UserId!.Value;
-        var key = (await keys.ListOwnedAsync(userId, ct)).FirstOrDefault(x => x.ServiceProvider == "gemini" && x.IsActive == true && x.LastCheckSucceeded == true);
-        if (key is null)
+        var plan = await entitlements.GetAsync(userId, ct);
+        var useSystemKey = plan?.IsEnabled(PlanFeatures.SystemStudioKeyframes) == true;
+        var platformKey = systemKey?.Value.ApiKey;
+        var sellerKey = useSystemKey ? null : (await keys.ListOwnedAsync(userId, ct))
+            .FirstOrDefault(x => x.ServiceProvider == "gemini" && x.IsActive == true && x.LastCheckSucceeded == true);
+        if (useSystemKey && (string.IsNullOrWhiteSpace(platformKey) || workflowState is null))
+            return Result.Failure<AiStudioFrameGenerationResponse>(Error.Conflict(
+                "SystemStudioFrameUnavailable", "Studio keyframe generation is temporarily unavailable. Try again later."));
+        if (!useSystemKey && sellerKey is null)
             return Result.Failure<AiStudioFrameGenerationResponse>(Error.Conflict("MissingApiKey", "Connect a valid Gemini API key before generating a studio keyframe."));
 
         ImageGenerationResult generated;
@@ -129,7 +146,34 @@ public sealed class AiStudioFrameService(ICurrentUser user, IRepository<Product>
                     return Result.Failure<AiStudioFrameGenerationResponse>(Error.Validation("The product source and reference images must total 40 MB or less."));
                 providerReferences.Add(new ImageReference(bytes, mimeType));
             }
-            generated = await images.ComposeAsync(credentials.Unprotect(key.KeyValueEncrypted),
+            var apiKey = useSystemKey ? platformKey!.Trim() : credentials.Unprotect(sellerKey!.KeyValueEncrypted);
+            if (plan?.IsTrial == true)
+            {
+                if (systemPlanUsage is null)
+                    return Result.Failure<AiStudioFrameGenerationResponse>(SystemPlanUsage.ConfigurationMissing("AI studio keyframe"));
+                // Trial caps apply regardless of whether this plan routes the frame through a platform or Seller key.
+                var trialQuota = await systemPlanUsage.ReserveAsync(userId, "keyframe",
+                    PlanFeatures.DailyStudioKeyframeCap, PlanFeatures.MonthlyStudioKeyframes, ct);
+                if (trialQuota.IsFailure)
+                    return Result.Failure<AiStudioFrameGenerationResponse>(trialQuota.Error);
+            }
+            else if (useSystemKey)
+            {
+                var quotaLimits = plan!.ConfiguredSystemQuota(PlanFeatures.DailyStudioKeyframeCap, PlanFeatures.MonthlyStudioKeyframes);
+                if (quotaLimits is not { } limits)
+                    return Result.Failure<AiStudioFrameGenerationResponse>(SystemPlanUsage.ConfigurationMissing("AI studio keyframe"));
+                // Keep the reservation after submission, including when Gemini's outcome is unknown.
+                // The transaction is closed before calling the provider.
+                await using var quota = await uow.BeginTransactionAsync(ct);
+                var reserved = await workflowState!.TryReserveSystemAiAsync(Guid.NewGuid(), userId,
+                    time.GetUtcNow().UtcDateTime, "keyframe", limits.Daily, limits.Monthly, ct);
+                if (!reserved)
+                    return Result.Failure<AiStudioFrameGenerationResponse>(Error.Conflict(
+                        "SystemStudioFrameQuotaReached",
+                        $"Your plan includes {limits.Daily?.ToString() ?? "unlimited"} studio {(limits.Daily == 1 ? "keyframe" : "keyframes")} per UTC day and {limits.Monthly?.ToString() ?? "unlimited"} per UTC month."));
+                await quota.CommitAsync(ct);
+            }
+            generated = await images.ComposeAsync(apiKey,
                 BuildPrompt(context.Value.Product.ProductType, source, aspectRatio, request.CustomPrompt,
                     request.TemplateCode, references), providerReferences, ct);
         }
@@ -189,6 +233,7 @@ public sealed class AiStudioFrameService(ICurrentUser user, IRepository<Product>
         {
             Id = id, ProductId = productId, ApiUsageRecordId = usageId, SourceType = MockupSources.AiGenerated,
             StorageProvider = "cloudinary", StorageKey = saved.StorageKey, StorageVersion = saved.Version, ContentHash = saved.Hash,
+            StorageBytes = saved.Bytes,
             MockupWidthPx = saved.Width, MockupHeightPx = saved.Height, Role = "VideoScene",
             ArtworkGroupKey = source.ArtworkGroupKey ?? productId.ToString(), MetadataRevision = MockupSources.FirstRevision,
             ApprovalStatus = "pending", Regions = AiStudioFrameIdentity.SerializeRegions(metadata), IsFinal = false, CreatedAt = now

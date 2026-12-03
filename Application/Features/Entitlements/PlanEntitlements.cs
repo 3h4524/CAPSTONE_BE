@@ -56,6 +56,17 @@ public sealed record PlanEntitlements(
     /// <summary>True on Free, where the monthly allowances apply.</summary>
     public bool IsFree => !HasPlan;
 
+    /// <summary>True when all AI operations must run exclusively on APCS platform keys.</summary>
+    public bool UsesOnlySystemKeys => IsEnabled(PlanFeatures.SystemKeysOnly);
+
+    /// <summary>Gets configured daily and monthly limits; null limits mean unlimited, and a null pair means missing configuration.</summary>
+    public (int? Daily, int? Monthly)? ConfiguredSystemQuota(string dailyCode, string monthlyCode)
+    {
+        if (!Features.TryGetValue(dailyCode, out var daily) || !Features.TryGetValue(monthlyCode, out var monthly))
+            return null;
+        return (daily.IsEnabled ? daily.LimitValue : 0, monthly.IsEnabled ? monthly.LimitValue : 0);
+    }
+
     /// <summary>Checks whether a flag feature is switched on.</summary>
     public bool IsEnabled(string code) => Features.TryGetValue(code, out var value) && value.IsEnabled;
 

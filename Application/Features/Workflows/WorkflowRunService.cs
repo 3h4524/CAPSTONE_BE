@@ -190,8 +190,10 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
         else if (request.Action == "cancel")
         {
             if (run.Status is "completed" or "cancelled") return Result.Failure<RunResponse>(Error.Conflict("RunFinished", "Run is already finished."));
-            run.Status = "cancelled"; run.CompletedAt = time.GetUtcNow().UtcDateTime;
-            foreach (var n in checkpoints.Where(x => x.Status != "succeeded")) n.Status = "cancelled";
+            var cancelledAt = time.GetUtcNow().UtcDateTime;
+            run.Status = "cancelled"; run.CompletedAt = cancelledAt;
+            foreach (var n in checkpoints.Where(x => x.Status != "succeeded"))
+            { n.Status = "cancelled"; n.UpdatedAt = cancelledAt; }
             foreach (var job in await jobs.FindAsync(x => x.WorkflowRunId == id && (x.Status == "queued" || x.Status == "leased" || x.Status == AiClipPhase.JobStatus || x.Status == DeferredRender.JobStatus), ct)) { job.Status = "cancelled"; job.LeaseToken = null; }
             await WorkflowRunStops.EndUnfinishedVideosAsync(videos, run.Id, ct, checkpoints.Any(x => x.NodeType == "generate-video" && x.Status == "succeeded"));
         }

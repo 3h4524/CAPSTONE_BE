@@ -15,7 +15,8 @@ public sealed record EntitlementsResponseDto(
     int MaxBatchSize,
     int MaxConcurrentJobs,
     bool PrioritySupport,
-    IReadOnlyList<EntitlementFeatureDto> Features);
+    IReadOnlyList<EntitlementFeatureDto> Features,
+    bool UsesOnlySystemKeys = false);
 
 /// <summary>
 /// One plan feature as it applies to the Seller.

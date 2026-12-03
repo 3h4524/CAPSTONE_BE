@@ -33,6 +33,8 @@ public sealed class UsageAllowanceServiceTests
         Repository(records),
         Repository(mockups),
         Repository(videos),
+        Repository(new List<SystemAiClipReservation>()),
+        Repository(new List<OpportunityAnalysisRun>()),
         new TestPlanSettings(),
         SubscriptionTestData.CreateTimeProvider());
 
@@ -166,6 +168,34 @@ public sealed class UsageAllowanceServiceTests
         });
 
     [TestMethod]
+    public async Task PaidMonthlyMediaLimits_ApplyOnlyWhenConfigured()
+    {
+        var legacy = Paid(monthlyListings: null);
+        var plan = legacy with
+        {
+            Features = new Dictionary<string, PlanFeatureValue>
+            {
+                [PlanFeatures.MonthlyDesignImages] = new(true, 40),
+                [PlanFeatures.MonthlyMockups] = new(true, 120),
+                [PlanFeatures.MonthlyStandardVideos] = new(true, 20)
+            }
+        };
+        var service = CreateService();
+
+        foreach (var (code, limit) in new[]
+        {
+            (UsageAllowances.DesignImages, 40),
+            (UsageAllowances.Mockups, 120),
+            (UsageAllowances.Videos, 20)
+        })
+        {
+            (await service.RequireAsync(UserId, plan, code, limit)).IsSuccess.Should().BeTrue();
+            (await service.RequireAsync(UserId, plan, code, limit + 1)).IsFailure.Should().BeTrue();
+            (await service.RequireAsync(UserId, legacy, code, limit + 1)).IsSuccess.Should().BeTrue();
+        }
+    }
+
+    [TestMethod]
     public async Task RequireAsync_OnAPaidPlanWithAMonthlyListingLimit_CountsOnlyThisMonth()
     {
         var starter = Paid(monthlyListings: 10);
@@ -195,5 +225,26 @@ public sealed class UsageAllowanceServiceTests
         starter.Items.Should().ContainSingle().Which.Should().Match<UsageAllowanceItem>(item => item.Used == 1 && item.Limit == 10);
         pro.Scope.Should().BeNull("no monthly limit, nothing counted");
         (await service.RequireAsync(UserId, Paid(monthlyListings: null), UsageAllowances.Listings)).IsSuccess.Should().BeTrue();
+    }
+
+    [TestMethod]
+    public void UsesOnlySystemKeys_And_SystemQuota_ReadPlanFeaturesForPaidAndTrialPlans()
+    {
+        var featureDriven = new PlanEntitlements(true, Guid.NewGuid(), "Custom System", "custom-system", false, null, 10, 2, false,
+            new Dictionary<string, PlanFeatureValue>
+            {
+                [PlanFeatures.SystemKeysOnly] = new(true, null),
+                [PlanFeatures.DailyZipCap] = new(true, 5),
+                [PlanFeatures.MonthlyZipExports] = new(true, 25),
+            });
+        var trial = featureDriven with { IsTrial = true };
+
+        featureDriven.UsesOnlySystemKeys.Should().BeTrue();
+        trial.UsesOnlySystemKeys.Should().BeTrue("trial follows the selected plan's key routing configuration");
+        featureDriven.ConfiguredSystemQuota(PlanFeatures.DailyZipCap, PlanFeatures.MonthlyZipExports).Should().Be(((int?)5, (int?)25));
+        featureDriven.ConfiguredSystemQuota(PlanFeatures.DailySeoCap, PlanFeatures.MonthlySeoEvaluations).Should().BeNull(
+            "a quota missing from the plan must be configured by an Admin instead of silently using code defaults");
+        (featureDriven with { Tier = "starter-system", Features = new Dictionary<string, PlanFeatureValue>() })
+            .UsesOnlySystemKeys.Should().BeFalse("system-key behavior is controlled by the feature assignment, not a tier name");
     }
 }
