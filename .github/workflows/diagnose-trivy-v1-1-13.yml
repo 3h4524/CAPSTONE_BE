@@ -17,8 +17,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: apcs-api
-            dockerfile: API/Dockerfile
           - image: apcs-media-worker
             dockerfile: media-worker/Dockerfile
     env:
@@ -48,17 +46,23 @@ jobs:
           echo "$TRIVY_SHA256  /tmp/trivy.tar.gz" | sha256sum -c -
           sudo tar xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy
 
+      - name: Locate the installed npm package
+        run: |
+          docker run --rm --network none --entrypoint find "diagnostic:$IMAGE" \
+            / -xdev -type f -path '*/http-proxy-middleware/package.json' -print
+
       - name: Scan image and print finding metadata
         run: |
           ./deploy/scripts/security-audit.sh trivyignore > /tmp/trivyignore
           scan_status=0
           trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
-            --ignorefile /tmp/trivyignore --format json --output /tmp/trivy-report.json \
+            --list-all-pkgs --ignorefile /tmp/trivyignore --format json --output /tmp/trivy-report.json \
             "diagnostic:$IMAGE" || scan_status=$?
           if [ -s /tmp/trivy-report.json ]; then
             jq -c '
               .Results[]? as $result |
-              ($result.Vulnerabilities[]? | {kind: "vulnerability", target: $result.Target, id: .VulnerabilityID, package: .PkgName, installed: .InstalledVersion, fixed: .FixedVersion, severity: .Severity}),
+              ($result.Vulnerabilities[]? | {kind: "vulnerability", target: $result.Target, id: .VulnerabilityID, package: .PkgName, packagePath: .PkgPath, purl: .PkgIdentifier.PURL, layer: .Layer.Digest, installed: .InstalledVersion, fixed: .FixedVersion, severity: .Severity}),
+              ($result.Packages[]? | select(.Name == "http-proxy-middleware") | {kind:"package", target:$result.Target, name:.Name, version:.Version, file:.FilePath, locations:.Locations, layer:.Layer.Digest}),
               ($result.Secrets[]? | {kind: "secret", rule: .RuleID, startLine: .StartLine, endLine: .EndLine, severity: .Severity})
             ' /tmp/trivy-report.json
           fi
