@@ -1,4 +1,6 @@
 using System.Linq.Expressions;
+using APCS.Application.Features.BatchMockups.Common;
+using APCS.Application.Features.BatchMockups.Dtos.Response;
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Caching;
 using APCS.Application.Abstractions.Commerce;
@@ -449,6 +451,115 @@ public sealed class PrintifyServiceTests
         result.Value.Warnings.Should().BeEmpty();
     }
 
+    [TestMethod]
+    public async Task CreateProductAsync_MugShownOnSeveralPlaces_PrintsTheDesignOnEachApprovedOne_InTheOnePrintArea()
+    {
+        var service = Create();
+        printify.Setup(x => x.GetVariantsAsync("token", 6, 99, It.IsAny<CancellationToken>())).ReturnsAsync(
+        [
+            new PrintifyCatalogVariant(101, "11oz", null, "11oz", [new("front", 2475, 1155)]),
+            new PrintifyCatalogVariant(102, "11oz b", null, "11oz", [new("front", 2475, 1155)]),
+        ]);
+        ShownOnTemplate(box: null);
+        string Config(string place, double x) => WrapPlaces.With(MockupRules.WithCurve("""{"x":650,"y":500,"width":740,"height":950,"unit":"px"}""",
+            new MockupCurve(650, 500, 740, 950, 88, 12, 20), new MockupPrintBox(x, 0, 0.298, 1)), place);
+        var (leftId, rightId, mainId) = (Guid.NewGuid(), Guid.NewGuid(), mockup.MockupTemplate!.Id);
+        mockup.MockupTemplate.PrintAreaConfig = MockupRules.WithViewLinks(Config("center", 0.351), new Dictionary<string, Guid> { ["left"] = leftId, ["right"] = rightId }, null);
+        MockupImage Side(Guid id, string place, double x, string status) => new()
+        {
+            Id = Guid.NewGuid(), ProductId = productId, StorageKey = place, DesignImageId = design.Id, ApprovalStatus = status, ApprovedRevision = 1, MetadataRevision = 1,
+            CreatedAt = clock.GetUtcNow().UtcDateTime, MockupTemplateId = id, BatchJobProduct = mockup.BatchJobProduct,
+            MockupTemplate = new MockupTemplate { Id = id, Name = place, ProductType = "mug", BaseImageUrl = "u", Kind = "garment",
+                PrintAreaConfig = MockupRules.WithViewLinks(MockupRules.WithView(Config(place, x), place), null, mainId) },
+        };
+        var left = Side(leftId, "left", 0.046, "approved");
+        moreMockups.Add(left);
+        moreMockups.Add(Side(rightId, "right", 0.656, "rejected"));
+
+        // Whichever is asked for, each approved place is printed once; the rejected one is not.
+        var result = await service.CreateProductAsync(productId, CreateRequest() with { PlacementMockupId = left.Id, PrintMockupSides = true, Position = "front" }, cancellationToken: TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        printify.Verify(x => x.CreateProductAsync("token", 777, It.Is<PrintifyNewProduct>(product =>
+            product.Position == "front" && Math.Abs(product.X - 0.195) < 0.001
+            && product.MorePlacements != null && product.MorePlacements.Count == 1
+            && product.MorePlacements[0].Position == "front" && Math.Abs(product.MorePlacements[0].X - 0.5) < 0.001), It.IsAny<CancellationToken>()), Times.Once);
+        result.Value.Warnings.Should().NotContain(warning => warning.Contains("does not print"));
+    }
+
+    // The approved mock-up shows a mug whose design the job arranges on its print.
+    private void ArrangedOnMug(params WrapItemDto[] items)
+    {
+        printify.Setup(x => x.GetVariantsAsync("token", 6, 99, It.IsAny<CancellationToken>())).ReturnsAsync(
+        [
+            new PrintifyCatalogVariant(101, "11oz", null, "11oz", [new("front", 2475, 904)]),
+            new PrintifyCatalogVariant(102, "11oz b", null, "11oz", [new("front", 2475, 904)]),
+        ]);
+        ShownOnTemplate(box: null);
+        mockup.MockupTemplate!.PrintAreaConfig = WrapPlaces.With(MockupRules.WithCurve("""{"x":632,"y":627,"width":746,"height":935,"unit":"px"}""",
+            new MockupCurve(632, 627, 746, 935, 88, 28, 56, 0.8543), new MockupPrintBox(0.344, 0, 0.312, 1)), "center");
+        var root = new System.Text.Json.Nodes.JsonObject();
+        WrapLayouts.Write(root, new Dictionary<Guid, IReadOnlyList<WrapItemDto>> { [mockup.MockupTemplate.Id] = items });
+        mockup.BatchJobProduct!.BatchJob.Config = root.ToJsonString();
+    }
+
+    [TestMethod]
+    public async Task CreateProductAsync_MugArrangedOnItsPrint_PrintsEveryCopyWhereItIs()
+    {
+        var service = Create();
+        ArrangedOnMug(new WrapItemDto(0.6, 0.1, 0.2, 0.8), new WrapItemDto(0.1, 0.2, 0.1, 0.6, 15));
+
+        var result = await service.CreateProductAsync(productId, CreateRequest() with { PlacementMockupId = mockup.Id, PrintMockupSides = true, Position = "front" },
+            cancellationToken: TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        printify.Verify(x => x.CreateProductAsync("token", 777, It.Is<PrintifyNewProduct>(product =>
+            Math.Abs(product.X - 0.15) < 0.001 && Math.Abs(product.Y - 0.5) < 0.001 && product.Angle == 15 && product.Scale <= 0.101
+            && product.MorePlacements != null && product.MorePlacements.Count == 1 && product.MorePlacements[0].Position == "front"
+            && Math.Abs(product.MorePlacements[0].X - 0.7) < 0.001 && product.MorePlacements[0].Scale <= 0.201), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task CreateProductAsync_MugWithAPattern_SendsThePictureItsMockupsShow()
+    {
+        var service = Create();
+        IReadOnlyList<WrapItemDto> items = [new(0.4, 0.25, 0.2, 0.5, 0, new WrapPatternDto(WrapLayouts.BrickHorizontal, 0.1, 0.1))];
+        ArrangedOnMug([.. items]);
+        (design.StorageKey, design.ImageUrl) = ("design-images/abc", "https://res.cloudinary.com/demo/image/upload/v1/apcs/design-images/abc.png");
+        printify.Setup(x => x.UploadImageAsync("token", It.IsAny<string>(), It.Is<string>(url => url.Contains("-wrap-")), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrintifyUploadedImage("img-2", 2700, 985));
+
+        var result = await service.CreateProductAsync(productId, CreateRequest() with { PlacementMockupId = mockup.Id, PrintMockupSides = true, Position = "front" },
+            cancellationToken: TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        var sheet = WrapLayouts.SheetOf(design.Id, items, 2.74).StorageKey;
+        printify.Verify(x => x.UploadImageAsync("token", It.IsAny<string>(), $"https://res.cloudinary.com/demo/image/upload/v1/apcs/{sheet}.png", It.IsAny<CancellationToken>()), Times.Once);
+        printify.Verify(x => x.CreateProductAsync("token", 777, It.Is<PrintifyNewProduct>(product =>
+            product.X == 0.5 && product.Y == 0.5 && product.Scale == 1 && product.MorePlacements == null), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task CreateProductAsync_MugMockup_PrintsTheDesignOnTheSideOfTheWrapItShows()
+    {
+        var service = Create();
+        printify.Setup(x => x.GetVariantsAsync("token", 6, 99, It.IsAny<CancellationToken>())).ReturnsAsync(
+        [
+            new PrintifyCatalogVariant(101, "11oz", null, "11oz", [new("front", 2475, 1155)]),
+            new PrintifyCatalogVariant(102, "11oz b", null, "11oz", [new("front", 2475, 1155)]),
+        ]);
+        ShownOnTemplate(box: null);
+        // The photo shows the left of the print, over its whole height.
+        mockup.MockupTemplate!.PrintAreaConfig = MockupRules.WithCurve("""{"x":650,"y":500,"width":740,"height":950,"unit":"px"}""",
+            new MockupCurve(650, 500, 740, 950, 110, 12, 20), new MockupPrintBox(0.01, 0, 0.372, 1));
+
+        var result = await service.CreateProductAsync(productId, CreateRequest() with { PlacementMockupId = mockup.Id }, cancellationToken: TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        printify.Verify(x => x.CreateProductAsync("token", 777, It.Is<PrintifyNewProduct>(product =>
+            Math.Abs(product.X - 0.196) < 0.001 && product.Y == 0.5 && product.Scale <= 0.372 && product.Scale > 0.3), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     /// <summary>
     /// A back photo of the template <see cref="ShownOnTemplate"/> made, linked as its back side, with an approved mock-up
     /// of the design moved to the top half of its print area.
@@ -763,10 +874,11 @@ public sealed class PrintifyServiceTests
         var ranked = PrintifyService.RankBlueprints(
         [
             new PrintifyBlueprint(1, "Kids Heavy Cotton Tee", "Gildan", "5000B", null),
-            new PrintifyBlueprint(2, "Unisex Softstyle T-Shirt", "Gildan", "64000", null),
+            new PrintifyBlueprint(2, "Unisex Softstyle T-Shirt", "Gildan", "64000", "https://img/1", ["https://img/1", "https://img/2"]),
             new PrintifyBlueprint(3, "Mug 11oz", "Generic", "Mug", null),
         ], "gildan 64000");
 
         ranked.Should().ContainSingle().Which.Id.Should().Be(2);
+        ranked[0].ImageUrls.Should().Equal("https://img/1", "https://img/2");
     }
 }

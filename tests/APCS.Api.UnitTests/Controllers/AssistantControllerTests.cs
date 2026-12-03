@@ -213,13 +213,14 @@ public sealed class AssistantControllerTests
     }
 
     [TestMethod]
-    public void StreamMessage_IsNotLimitedByTheChatRatePolicy()
+    [DataRow(nameof(AssistantController.Chat))]
+    [DataRow(nameof(AssistantController.StreamMessage))]
+    public void AssistantEndpoint_UsesTheSharedRateLimit(string action)
     {
-        var method = typeof(AssistantController).GetMethod(nameof(AssistantController.StreamMessage))!;
+        var method = typeof(AssistantController).GetMethod(action)!;
 
         method.GetCustomAttributes(typeof(EnableRateLimitingAttribute), true).Should().BeEmpty();
-        typeof(AssistantController).GetMethod(nameof(AssistantController.Chat))!
-            .GetCustomAttributes(typeof(EnableRateLimitingAttribute), true).Should().ContainSingle();
+        method.GetCustomAttributes(typeof(DisableRateLimitingAttribute), true).Should().BeEmpty();
     }
 
     [TestMethod]

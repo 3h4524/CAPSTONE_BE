@@ -69,6 +69,18 @@ public sealed class BatchMockupsController(IMockupTemplateService service) : Con
         CancellationToken cancellationToken) =>
         (await service.SaveOverridesAsync(batchJobId, request, cancellationToken)).ToActionResult(this);
 
+    /// <summary>Arranges one design on the print of a round product, apart from the job's arrangement, and returns the job's mock-ups.</summary>
+    [HttpPut("wrap")]
+    [ProducesResponseType(typeof(GenerateAllMockupsResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SaveDesignWrap(
+        Guid batchJobId,
+        [FromBody] SaveDesignWrapRequestDto request,
+        CancellationToken cancellationToken) =>
+        (await service.SaveDesignWrapAsync(batchJobId, request, cancellationToken)).ToActionResult(this);
+
     /// <summary>Puts one of the job's mock-ups back on the job's settings and returns the job's mock-ups.</summary>
     [HttpDelete("overrides/{slotKey}")]
     [ProducesResponseType(typeof(GenerateAllMockupsResultDto), StatusCodes.Status200OK)]

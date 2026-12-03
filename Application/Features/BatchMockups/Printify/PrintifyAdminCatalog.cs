@@ -83,7 +83,7 @@ public sealed class PrintifyAdminCatalog(
     }
 
     internal Task<IReadOnlyList<PrintifyBlueprint>> BlueprintsAsync(string token, CancellationToken cancellationToken) =>
-        CachedAsync("printify:blueprints:v1", () => printify.GetBlueprintsAsync(token, cancellationToken), cancellationToken);
+        CachedAsync("printify:blueprints:v2", () => printify.GetBlueprintsAsync(token, cancellationToken), cancellationToken);
 
     internal async Task<IReadOnlyList<PrintifyProvider>> ProvidersAsync(string token, long blueprintId, CancellationToken cancellationToken)
     {

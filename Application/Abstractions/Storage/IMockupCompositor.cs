@@ -46,13 +46,18 @@ public sealed record MockupPoint(double X, double Y);
 /// <param name="DesignHeightPx">The design image's own height.</param>
 /// <param name="Rotation">Degrees the design is turned about the print area's center, clockwise; 0 keeps it straight.</param>
 /// <param name="Corners">Where the design's four corners go instead (top-left, top-right, bottom-right, bottom-left).</param>
+/// <param name="OnPrint">
+/// On a round product (<see cref="MockupLayers.Wrap"/>), the box of its print the design is fitted into instead of
+/// <paramref name="Area"/>: wherever on the photo that is, or in part, or not at all.
+/// </param>
 public sealed record MockupPlacement(
     string OverlayStorageKey,
     MockupPosition Area,
     int? DesignWidthPx,
     int? DesignHeightPx,
     double Rotation = 0,
-    IReadOnlyList<MockupPoint>? Corners = null);
+    IReadOnlyList<MockupPoint>? Corners = null,
+    MockupPrintBox? OnPrint = null);
 
 /// <summary>Turning rectangles on a photo.</summary>
 public static class MockupGeometry
@@ -132,6 +137,11 @@ public static class MockupGeometry
 /// More print areas the same design goes in, each fitted as the first one is: one per person on a photo of several
 /// people all wearing the mock-up. The garment is recolored once for all of them.
 /// </param>
+/// <param name="Curve">
+/// For a round product, the cylinder the designs are bent around; <paramref name="DisplacementMapKey"/> is then its map
+/// (<see cref="IMockupMapService.CurveMap"/>) instead of the fabric's.
+/// </param>
+/// <param name="Wrap">For a round product arranged on its print laid flat, what the photo shows of that print.</param>
 public sealed record MockupLayers(
     int? DesignWidthPx,
     int? DesignHeightPx,
@@ -145,4 +155,6 @@ public sealed record MockupLayers(
     int? BasePhotoWidthPx = null,
     int? BasePhotoHeightPx = null,
     IReadOnlyList<MockupPoint>? DesignCorners = null,
-    IReadOnlyList<MockupPosition>? MorePlacements = null);
+    IReadOnlyList<MockupPosition>? MorePlacements = null,
+    MockupCurve? Curve = null,
+    MockupWrap? Wrap = null);

@@ -1,5 +1,6 @@
 using System.Globalization;
 using APCS.Application.Abstractions.Commerce;
+using APCS.Application.Abstractions.Storage;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
@@ -42,6 +43,8 @@ public sealed class PrintifyMockupCalibrator(IHttpClientFactory clients) : IPrin
         }
         return buffer.ToArray();
     }
+
+    public string? PhotoUrl(string url) => MockupUrl(url)?.AbsoluteUri;
 
     /// <summary>
     /// A Printify mock-up URL asking for the 2048 px photo, or null for any other address (another host, plain http,
@@ -128,6 +131,145 @@ public sealed class PrintifyMockupCalibrator(IHttpClientFactory clients) : IPrin
         return new(area, width, height, null);
     }
 
+    /// <summary>The share of the strip's columns that may show no print: the line of the cross and a reflection.</summary>
+    internal const double MaximumBrokenShare = 0.15;
+
+    /// <summary>How far, in degrees, a strip may be turned from the camera and still be used.</summary>
+    internal const double FacingTolerance = 6;
+
+    public CurvedAreaDetection DetectCurvedArea(byte[] calibration, byte[] blank, double angle)
+    {
+        using var sheet = Image.Load<Rgb24>(calibration);
+        using var bare = Image.Load<Rgb24>(blank);
+        int width = sheet.Width, height = sheet.Height;
+        double? turn = null;
+        var printed = 0.0;
+        CurvedAreaDetection Problem(string message) => new(null, 0, 0, width, height, message, turn, printed);
+        if (bare.Width != width || bare.Height != height)
+            return Problem("The two photos of this camera are not the same size.");
+        if (Math.Min(width, height) < MinimumPhotoSide)
+            return Problem($"The photo is {width}x{height} px; a template needs at least {MinimumPhotoSide} px on its shorter side.");
+
+        var magenta = new bool[width * height];
+        var columns = new int[width];
+        var total = 0;
+        sheet.ProcessPixelRows(bare, (printedRows, bareRows) =>
+        {
+            for (var y = 0; y < printedRows.Height; y++)
+            {
+                var row = printedRows.GetRowSpan(y);
+                var bareRow = bareRows.GetRowSpan(y);
+                for (var x = 0; x < row.Length; x++)
+                {
+                    if (!IsTintedMagenta(row[x], bareRow[x])) continue;
+                    magenta[y * width + x] = true;
+                    columns[x]++;
+                    total++;
+                }
+            }
+        });
+        printed = (double)total / (width * height);
+        if (printed < 0.005)
+            return Problem("The print does not show on this photo.");
+
+        // The strip's columns: those nearly as full of magenta as its fullest one.
+        var (left, right) = Span(columns, columns.Max() / 3);
+        var stripWidth = right - left + 1;
+        if (stripWidth < width / 10)
+            return Problem("The print faces away on this photo.");
+        var tops = new int[stripWidth];
+        var bottoms = new int[stripWidth];
+        var broken = 0;
+        for (var i = 0; i < stripWidth; i++)
+        {
+            (tops[i], bottoms[i]) = LongestRun(magenta, width, height, left + i);
+            if (bottoms[i] - tops[i] + 1 < columns.Max() / 3)
+                broken++;
+        }
+        // The upright line of the cross has no magenta of its own, nor has the brightest of a glossy product's reflections;
+        // more than that is something in front of the print.
+        if (broken > stripWidth * MaximumBrokenShare)
+            return Problem("The print is partly hidden on this photo.");
+
+        // The median, which the few columns of the cross do not move.
+        double Level(int[] values, double from, double to)
+        {
+            var part = values.Skip((int)(stripWidth * from)).Take(Math.Max(1, (int)(stripWidth * (to - from)))).Order().ToArray();
+            return part[part.Length / 2];
+        }
+        var (leftTop, rightTop) = (Level(tops, 0.04, 0.08), Level(tops, 0.92, 0.96));
+        var (leftBottom, rightBottom) = (Level(bottoms, 0.04, 0.08), Level(bottoms, 0.92, 0.96));
+        var middleTop = (Level(tops, 0.38, 0.43) + Level(tops, 0.57, 0.62)) / 2;
+        var middleBottom = (Level(bottoms, 0.38, 0.43) + Level(bottoms, 0.57, 0.62)) / 2;
+        // The sheet's cross is in the middle of the strip: where it shows elsewhere, the strip is seen from the side.
+        if (CrossAt(sheet, left, stripWidth, (int)middleTop, (int)middleBottom) is not { } cross)
+            return Problem("The print faces away on this photo.");
+        // A strip of h degrees each way turned by t shows its middle tan(t)·tan(h/2)/2 of its width from its center.
+        turn = Math.Atan(2 * (cross - 0.5) / Math.Tan(angle / 4 * Math.PI / 180)) * 180 / Math.PI;
+        if (Math.Abs(turn.Value) > FacingTolerance)
+            return Problem("The print faces away on this photo.");
+
+        var tall = (leftBottom - leftTop + rightBottom - rightTop) / 2;
+        if (tall < height / 20.0 || Math.Abs(leftTop - rightTop) > tall * 0.04 || Math.Abs(leftBottom - rightBottom) > tall * 0.04)
+            return Problem("The product is tilted on this photo.");
+
+        // A bow is read between two points, so it is scaled up to what the curve makes of them.
+        var reference = new MockupCurve(left, 0, stripWidth, Math.Max(1, (int)tall), angle, 1, 1);
+        var atEdge = reference.BowAt(left + stripWidth * 0.06);
+        var atMiddle = reference.BowAt(left + stripWidth * 0.405);
+        var topBow = (middleTop - (leftTop + rightTop) / 2) / (atMiddle - atEdge);
+        var bottomBow = (middleBottom - (leftBottom + rightBottom) / 2) / (atMiddle - atEdge);
+        var top = (int)Math.Round(middleTop - topBow * atMiddle);
+        var bottom = (int)Math.Round(middleBottom - bottomBow * atMiddle);
+        var area = new PrintAreaOnPhoto(left, top, stripWidth, bottom - top + 1);
+
+        var bowRoom = (int)Math.Ceiling(Math.Max(Math.Abs(topBow), Math.Abs(bottomBow)));
+        if (!SameFraming(sheet, bare, new PrintAreaOnPhoto(area.X, area.Y - bowRoom, area.Width, area.Height + 2 * bowRoom)))
+            return Problem("The two photos of this camera are framed differently.");
+        return new CurvedAreaDetection(area, topBow, bottomBow, width, height, null, turn, printed);
+    }
+
+    // The magenta of a column from its first to its last row, across the dark line of the cross.
+    private static (int Top, int Bottom) LongestRun(bool[] magenta, int width, int height, int x)
+    {
+        int bestTop = 0, bestBottom = -1, top = -1, last = -1;
+        var bridge = Math.Max(6, height / 60);
+        for (var y = 0; y < height; y++)
+        {
+            if (!magenta[y * width + x]) continue;
+            if (top < 0 || y - last > bridge)
+                top = y;
+            last = y;
+            if (last - top > bestBottom - bestTop)
+                (bestTop, bestBottom) = (top, last);
+        }
+        return (bestTop, bestBottom);
+    }
+
+    // Where the upright line of the sheet's cross is, as a share of the strip's width: the columns that are dark between
+    // the top of the strip and its middle. The sheet's marker is not dark over that much of them.
+    private static double? CrossAt(Image<Rgb24> sheet, int left, int stripWidth, int top, int bottom)
+    {
+        var rows = Enumerable.Range(0, 9).Select(i => top + (int)((bottom - top) * (0.12 + i * 0.03))).Where(y => y >= 0 && y < sheet.Height).ToList();
+        // Dark beside what is next to it on the same row, whatever light falls there: a reflection lightens the line too.
+        var reach = Math.Max(4, stripWidth / 12);
+        var dark = new List<int>();
+        for (var x = left + stripWidth / 10; x < left + stripWidth * 9 / 10; x++)
+        {
+            var column = x;
+            var count = rows.Count(y =>
+            {
+                var beside = Math.Min(Light(sheet[Math.Max(0, column - reach), y]), Light(sheet[Math.Min(sheet.Width - 1, column + reach), y]));
+                return beside > 60 && Light(sheet[column, y]) < beside * 0.65;
+            });
+            if (count * 3 >= rows.Count * 2)
+                dark.Add(x);
+        }
+        return dark.Count == 0 ? null : (dark.Average() + 0.5 - left) / stripWidth;
+    }
+
+    private static int Light(Rgb24 pixel) => Math.Max(pixel.R, pixel.B);
+
     public FabricMeasurement? MeasureFabric(byte[] colorPhoto, byte[] whitePhoto, PrintAreaOnPhoto area)
     {
         using var color = Image.Load<Rgb24>(colorPhoto);
@@ -156,7 +298,16 @@ public sealed class PrintifyMockupCalibrator(IHttpClientFactory clients) : IPrin
         return buffer.ToArray();
     }
 
-    internal static bool IsMagenta(Rgb24 pixel) => pixel.R > 180 && pixel.B > 180 && pixel.G < 90;
+    // Printify prints the sheet into the fabric: on a Natural tote bag it loses some of its blue and, in a fold, some of both.
+    internal static bool IsMagenta(Rgb24 pixel) => pixel.R > 150 && pixel.B > 140 && pixel.G < 90;
+
+    // The sheet on a glossy product: a reflection lightens it and a shadow darkens it, but it keeps more red and blue than
+    // green, and more than the bare product has there.
+    internal static bool IsTintedMagenta(Rgb24 printed, Rgb24 bare)
+    {
+        var tint = Math.Min(printed.R, printed.B) - printed.G;
+        return tint > 40 && tint - (Math.Min(bare.R, bare.B) - bare.G) > 40;
+    }
 
     // The first and last index whose count reaches the threshold.
     private static (int From, int To) Span(int[] counts, int threshold)

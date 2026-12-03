@@ -23,7 +23,8 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
     Features.Entitlements.IPlanEntitlementService? entitlements = null,
     ILogger<WorkflowRuntime>? logger = null,
     Abstractions.Storage.IGarmentLocator? garmentLocator = null,
-    IRepository<WorkflowRunGroup>? runGroups = null)
+    IRepository<WorkflowRunGroup>? runGroups = null,
+    BatchMockups.Common.ICurrentMockups? currentMockups = null)
 {
     /// <summary>Generate Video ends once the scenes are ready, and the final video is rendered later, when a step needs it.</summary>
     public bool RendersOnDemand => deferredRender?.Value.Enabled == true;
@@ -193,7 +194,8 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
             ? null
             : await experiences.RetrieveForScenesAsync(run.UserId, product, config, ct);
         var garments = await AiOpeningCrop.LocateGarmentsAsync(garmentLocator, product, config, approved, ct);
-        var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap, garments);
+        var artworks = await AiOpeningCrop.LocateArtworksAsync(garmentLocator, product, config, approved, ct);
+        var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap, garments, artworks);
         if (planned.IsFailure) return planned;
         var prepared = promptPreparation is null
             ? planned.Value
@@ -587,7 +589,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         var stored = await assets.FindAsync(x => x.ProductId == run.ProductId && x.DeletedAt == null && x.ContentHash != null, ct);
         var design = run.ArtworkGroupKey ?? VideoStoryboardPlanner.KnownArtworkGroup(stored, mockupConfig.ArtworkGroupKey);
         MockupAutoApproval.Approve(design is null ? stored : stored.Where(x => x.ArtworkGroupKey == design).ToArray(),
-            run.UserId, time.GetUtcNow().UtcDateTime);
+            run.UserId, time.GetUtcNow().UtcDateTime, await BatchMockups.Common.CurrentMockupsExtensions.ReplacedAsync(currentMockups, stored.ToArray(), ct));
 
         var generate = checkpoints.SingleOrDefault(x => x.NodeType == "generate-video");
         var videoConfig = generate is null ? null : WorkflowJson.Read<GenerateVideoConfig>(generate.InputSnapshot);
@@ -616,7 +618,10 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         }
 
         var hasConfiguredSelection = config.MockupIds is { Count: > 0 };
-        var selected = approved.Where(x => !hasConfiguredSelection || config.MockupIds!.Contains(x.Id) || referencedIds.Contains(x.Id)).ToArray();
+        // Named by nobody, the ones of an earlier setup of the product are not picked up again.
+        var replaced = await BatchMockups.Common.CurrentMockupsExtensions.ReplacedAsync(currentMockups, owned.ToArray(), ct);
+        var selected = approved.Where(x => hasConfiguredSelection ? config.MockupIds!.Contains(x.Id) || referencedIds.Contains(x.Id)
+            : !replaced.Contains(x.Id) || referencedIds.Contains(x.Id)).ToArray();
         var selectedIds = selected.Select(x => x.Id).ToHashSet();
         var selectedBaseAssets = selected.Where(x => AiStudioFrameIdentity.Read(x.Regions) is null).ToArray();
         var availableFrames = approved.Where(frame =>

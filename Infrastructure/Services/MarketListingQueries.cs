@@ -52,9 +52,6 @@ public sealed class MarketListingQueries(AppDbContext dbContext) : IMarketListin
                 SELECT old.id FROM market_listing_snapshots old
                 WHERE old.observed_at < {cutoff} AND NOT old.is_synthetic
                   AND (old.raw_payload ? 'title' OR old.description IS NOT NULL)
-                  AND EXISTS (SELECT 1 FROM market_listing_snapshots newer
-                              WHERE newer.platform = old.platform AND newer.external_listing_id = old.external_listing_id
-                                AND newer.observed_at > old.observed_at)
                 LIMIT {batchSize})
             """, cancellationToken);
     }

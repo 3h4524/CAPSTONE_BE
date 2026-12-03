@@ -14,6 +14,8 @@ namespace APCS.Application.Features.BatchMockups.Dtos.Response;
 /// </param>
 /// <param name="Removed">The mock-ups the job's settings would make that were removed for their product alone.</param>
 /// <param name="TemplatePlacements">Where the job puts the design on its templates, keyed by template id.</param>
+/// <param name="TemplateWraps">How the job arranges the design on the print of its round products, keyed by template id.</param>
+/// <param name="DesignWraps">The arrangements of single designs, keyed by design id and then template id.</param>
 public sealed record GenerateAllMockupsResultDto(
     int GeneratedCount,
     int NoDesignImageCount,
@@ -22,4 +24,6 @@ public sealed record GenerateAllMockupsResultDto(
     IReadOnlyList<MockupImageResponseDto> Images,
     int NoApprovedImageCount = 0,
     IReadOnlyList<RemovedMockupSlotDto>? Removed = null,
-    IReadOnlyDictionary<Guid, MockupTemplatePlacementDto>? TemplatePlacements = null);
+    IReadOnlyDictionary<Guid, MockupTemplatePlacementDto>? TemplatePlacements = null,
+    IReadOnlyDictionary<Guid, IReadOnlyList<WrapItemDto>>? TemplateWraps = null,
+    IReadOnlyDictionary<Guid, IReadOnlyDictionary<Guid, IReadOnlyList<WrapItemDto>>>? DesignWraps = null);

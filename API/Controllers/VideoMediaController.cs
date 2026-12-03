@@ -22,6 +22,8 @@ public sealed class VideoMediaController(IMockupAssetService mockups, IVideoArti
     public async Task<IActionResult> Templates(CancellationToken ct) => (await planning.ListTemplatesAsync(ct)).ToActionResult(this);
     [HttpGet("workflows/ai-video-templates")]
     public async Task<IActionResult> AiTemplates(CancellationToken ct) => (await planning.ListAiTemplatesAsync(ct)).ToActionResult(this);
+    [HttpGet("workflows/ai-video-backgrounds")]
+    public IActionResult AiBackgrounds() => Ok(AiVideoBackgrounds.Catalog());
     [HttpGet("workflows/video-packs")]
     public async Task<IActionResult> VideoPacks(CancellationToken ct) => (await planning.ListVideoPacksAsync(ct)).ToActionResult(this);
     [HttpGet("workflows/ai-character-models")]

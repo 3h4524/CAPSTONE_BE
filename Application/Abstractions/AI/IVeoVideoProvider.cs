@@ -37,6 +37,25 @@ public interface IVeoVideoProvider
     Task<string> StartAsync(string apiKey, string sourceImageUrl, string prompt, string aspectRatio,
         int durationSeconds, bool people, Region? sourceCrop, string? callbackUrl, CancellationToken ct) =>
         StartAsync(apiKey, sourceImageUrl, prompt, aspectRatio, durationSeconds, people, sourceCrop, ct);
+    /// <param name="referenceImage">
+    /// Sends the approved image as a reference to the product rather than as the opening frame; no crop is applied. A
+    /// provider that cannot make a video from a reference refuses it before any request.
+    /// </param>
+    Task<string> StartAsync(string apiKey, string sourceImageUrl, string prompt, string aspectRatio,
+        int durationSeconds, bool people, Region? sourceCrop, string? callbackUrl, bool referenceImage, CancellationToken ct) =>
+        referenceImage
+            ? throw new AiVideoNotSubmittedException("This AI video model cannot make a video from a reference image.")
+            : StartAsync(apiKey, sourceImageUrl, prompt, aspectRatio, durationSeconds, people, sourceCrop, callbackUrl, ct);
+    /// <param name="backgroundImageUrl">
+    /// A public image of the location the product is filmed in, sent after the product as reference image 2; null sends
+    /// none. A provider that cannot take it refuses it before any request.
+    /// </param>
+    Task<string> StartAsync(string apiKey, string sourceImageUrl, string prompt, string aspectRatio,
+        int durationSeconds, bool people, Region? sourceCrop, string? callbackUrl, bool referenceImage,
+        string? backgroundImageUrl, CancellationToken ct) =>
+        backgroundImageUrl is null
+            ? StartAsync(apiKey, sourceImageUrl, prompt, aspectRatio, durationSeconds, people, sourceCrop, callbackUrl, referenceImage, ct)
+            : throw new AiVideoNotSubmittedException("This AI video model cannot film the product in a chosen background.");
     Task<VeoOperationResult> PollAsync(string apiKey, string operationName, CancellationToken ct);
     Task<byte[]> DownloadAsync(string apiKey, string videoUri, CancellationToken ct);
 }

@@ -108,7 +108,9 @@ public static class DependencyInjection
         services.AddScoped<Features.Workflows.IVideoPromptPreparationService, Features.Workflows.VideoPromptPreparationService>();
         services.AddScoped<Features.Workflows.IVideoExperienceContextService, Features.Workflows.VideoExperienceContextService>();
         services.AddScoped<Features.Workflows.WorkflowRuntime>();
+        services.AddScoped<Features.BatchMockups.Common.ICurrentMockups, Features.BatchMockups.Common.CurrentMockups>();
         services.AddScoped<Features.Workflows.IPrintifyMockupMatcher, Features.Workflows.PrintifyMockupMatcher>();
+        services.AddScoped<Features.Workflows.ISellerSecrets, Features.Workflows.SellerSecrets>();
         services.AddScoped<Features.Workflows.IWorkflowPublishService, Features.Workflows.WorkflowPublishService>();
         services.AddScoped<Features.Workflows.IWorkflowService, Features.Workflows.WorkflowService>();
         services.AddScoped<Features.Workflows.IWorkflowRunService, Features.Workflows.WorkflowRunService>();

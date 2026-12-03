@@ -24,6 +24,7 @@ public sealed record MockupPrintifyConfig(IReadOnlyDictionary<string, PrintifyPr
 /// <summary>One Printify product: a blueprint made by one provider in some colors and sizes, printed in one area.</summary>
 /// <param name="Colors">Printify's own color names, mapped from the template colors chosen for the mock-ups.</param>
 /// <param name="Position">The print area, <c>front</c> unless chosen.</param>
+/// <param name="NoColorOption">The product is made in no color to choose (a plain mug), so <paramref name="Colors"/> is empty.</param>
 public sealed record PrintifyProductSetup(
     long? BlueprintId,
     string? BlueprintTitle,
@@ -31,4 +32,5 @@ public sealed record PrintifyProductSetup(
     string? PrintProviderTitle,
     IReadOnlyList<string>? Colors,
     IReadOnlyList<string>? Sizes,
-    string? Position = null);
+    string? Position = null,
+    bool NoColorOption = false);

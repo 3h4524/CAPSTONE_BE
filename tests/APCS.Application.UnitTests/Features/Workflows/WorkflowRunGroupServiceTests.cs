@@ -1028,6 +1028,37 @@ public sealed class WorkflowRunGroupServiceTests
     }
 
     [TestMethod]
+    public async Task StartAsync_ModelPhotoChosenForAMug_MakesNoneAndSaysNothing()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var mine = data.AddOwnModel();
+        data.ModelPhotosSucceed();
+        data.Preview.ProductType = "mug";
+        var workflow = data.AddWorkflow();
+        RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["mug"] = mine.Id });
+
+        var started = (await data.Service.StartAsync(workflow.Id, new(4, "mug-photo"), TestContext.CancellationToken)).Value;
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        started.Targets.Should().ContainSingle().Which.ModelPhoto.Should().BeNull();
+        started.Notice.Should().BeNull();
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ScenesWithAPersonOfAToteBag_DressesTheSystemsTshirtModel()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var model = data.AddSystemModel();
+        data.ModelPhotosSucceed();
+        data.Preview.ProductType = "tote_bag";
+        var workflow = data.AddWorkflow(data.PersonConfig());
+
+        (await data.Service.StartAsync(workflow.Id, new(4, "tote-person"), TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(data.Preview.Id, data.PreviewMockups[0].Id, model.Id, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
     public async Task StartAsync_ModelPhotoChosenWithoutAVideo_IsMadeForTheMockupApproval()
     {
         var data = new RunGroupTestData(previewApproved: false, background: true);
@@ -1265,6 +1296,26 @@ public sealed class WorkflowRunGroupServiceTests
 
         claim!.PreparesPrompts.Should().BeFalse();
         data.Base.JobRows.Should().ContainSingle(job => job.Kind == "render");
+    }
+
+    [TestMethod]
+    public async Task GetAsync_DesignWritingItsListing_ReportsTheListingStepForTheCanvas()
+    {
+        var data = new RunGroupTestData();
+        data.Base.ListingSucceeds();
+        var group = await data.StartAsync();
+        await data.Service.ConfirmAsync(group.Id, new(1), default);
+        var run = data.Base.RunRows.Single();
+        data.Base.AddListingStep(run);
+        var claim = (await data.GroupPlanner.ClaimNextAsync(_ => { }, default))!;
+
+        var writing = (await data.Service.GetAsync(group.Id, default)).Value.Targets.Single().Listing;
+        await data.GroupPlanner.WriteListingAsync(claim, _ => { }, default);
+        var written = (await data.Service.GetAsync(group.Id, default)).Value.Targets.Single().Listing;
+
+        writing.Should().NotBeNull();
+        (writing!.Status, writing.Stage).Should().Be(("running", WorkflowRuntime.WritingListingStage));
+        written!.Status.Should().Be("succeeded");
     }
 
     [TestMethod]
