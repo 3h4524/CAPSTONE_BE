@@ -6,14 +6,15 @@ import { createServer } from "node:http";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { cpus } from "node:os";
+import { availableParallelism } from "node:os";
 import { processOutput } from "./process";
 import { inspectVideo } from "./qa";
 import { directSceneArguments, finalVideoSceneArguments } from "./direct-scene";
 import type { MediaQa, RenderProps, SceneRenderProps } from "./contracts";
 
 // Remotion refuses a concurrency above the machine's core count, so a one-core host cannot render with 2.
-export const renderConcurrency = Math.max(1, Math.min(2, cpus().length));
+// availableParallelism() counts the CPUs this process may use, which cpus() overstates under an affinity mask.
+export const renderConcurrency = Math.max(1, Math.min(2, availableParallelism()));
 
 const x264Presets = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"] as const;
 type X264Preset = typeof x264Presets[number];
