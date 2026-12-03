@@ -138,7 +138,17 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         if (listing is not { Status: "running", Stage: WritingListingStage }) return;
         Record(listing, result);
         if (run.Status == "running") await AdvanceAsync(run, ct);
+        // A run that went on to wait for the seller (Review Video, a scene to fix) is not advanced, but Push to Printify,
+        // which only waited for the listing, starts now rather than once the seller goes on with the video.
+        else if (run.Status is "waiting_for_review" or "waiting_for_input")
+            StartPrintify(await nodes.FindAsync(x => x.WorkflowRunId == run.Id, ct));
     }
+
+    /// <summary>
+    /// Push to Printify retried on its own: only that step starts again (once Mockup Approval passed and no listing is
+    /// being written), and the video steps are left as they are, whatever they are doing.
+    /// </summary>
+    public void RestartPrintify(IReadOnlyList<WorkflowNodeRun> checkpoints) => StartPrintify(checkpoints);
 
     /// <summary>Whether the step's AI scene prompts still have to be written: AI scenes with no prompts kept for these settings.</summary>
     private static bool NeedsPromptPreparation(WorkflowNodeRun generate)
@@ -368,8 +378,11 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                     var videoScenes = approvedVideo is null ? []
                         : (await scenes.FindAsync(x => x.PromoVideoId == approvedVideo.Id, ct)).OrderBy(x => x.SceneOrder).ToArray();
                     var exportProduct = await products.GetByIdAsync(run.ProductId, ct);
-                    var approvedRows = await assets.FindAsync(x => x.ProductId == run.ProductId && x.DeletedAt == null &&
-                        x.ApprovalStatus == "approved" && x.ApprovedRevision == x.MetadataRevision, ct);
+                    // As Publish to Etsy and Push to Printify take them: a composite replaced by a newer one, or made for a
+                    // setup of the product that is gone, stays out of the package.
+                    var approvedRows = await BatchMockups.Common.CurrentMockupsExtensions.SellableAsync(currentMockups,
+                        await assets.FindAsync(x => x.ProductId == run.ProductId && x.DeletedAt == null &&
+                            x.ApprovalStatus == "approved" && x.ApprovedRevision == x.MetadataRevision, ct), ct);
                     var templateIds = approvedRows.Select(x => x.MockupTemplateId).OfType<Guid>().Distinct().ToArray();
                     var aiTemplates = mockupTemplates is null || templateIds.Length == 0 ? new HashSet<Guid>()
                         : (await mockupTemplates.FindAsync(x => templateIds.Contains(x.Id) && x.AiGenerated, ct)).Select(x => x.Id).ToHashSet();

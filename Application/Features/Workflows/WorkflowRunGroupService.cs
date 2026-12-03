@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using APCS.Application.Abstractions.AI;
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.BackgroundJobs;
 using APCS.Application.Abstractions.Moderation;
@@ -113,7 +114,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     IRunGroupStartQueue? startQueue = null, IRepository<PromoVideo>? videos = null,
     IContentModerationService? moderation = null, IGeneratedMockupSourceService? generatedMockups = null,
     IOwnerScopes? ownerScopes = null, ILogger<WorkflowRunGroupService>? logger = null,
-    ICurrentMockups? currentMockups = null) : IWorkflowRunGroupService
+    ICurrentMockups? currentMockups = null, ISystemApiKeyPool? systemKeys = null) : IWorkflowRunGroupService
 {
     /// <summary>Videos one group makes at most.</summary>
     public const int MaximumTargets = 10;
@@ -121,7 +122,10 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     /// <summary>Products whose mock-ups are stored at the same time (each stores up to twelve at once itself).</summary>
     public const int StoreConcurrency = 3;
 
-    /// <summary>Model photos one group makes at the same time.</summary>
+    /// <summary>
+    /// Model photos one group makes at the same time on the Seller's own key. On the platform's keys the key page sets it
+    /// instead (<see cref="PhotosAtOnceAsync"/>).
+    /// </summary>
     public const int ModelPhotoConcurrency = 4;
 
     /// <summary>The same while the group's designs are being made: those ask Ideogram for eight of the ten one key may have in flight.</summary>
@@ -133,8 +137,39 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     /// <summary>After this long the group goes on with the designs made so far.</summary>
     internal static readonly TimeSpan DesignsTimeout = TimeSpan.FromMinutes(30);
 
-    /// <summary>Model photos made at the same time by every group together: eight, within the ten one key may have in flight.</summary>
+    /// <summary>
+    /// Model photos made at the same time by every group together on Sellers' own keys: eight, within the ten one key may
+    /// have in flight. Photos on the platform's keys are held by the key pool instead, to the key page's requests at a time.
+    /// </summary>
     private static readonly SemaphoreSlim ModelPhotoSlots = new(8, 8);
+
+    /// <summary>How the model photos of one pass are made: how many at a time, and whether on the platform's keys.</summary>
+    /// <param name="Pooled">On the platform's keys: the key pool holds each photo to the key page's requests at a time.</param>
+    private sealed record PhotoPace(int AtOnce, bool Pooled)
+    {
+        public static readonly PhotoPace OwnKey = new(ModelPhotoConcurrency, false);
+    }
+
+    /// <summary>
+    /// How many model photos the group makes at the same time once its designs are made. On the platform's Ideogram keys
+    /// the key page sets it: every key usable today with its requests at a time (the pool holds every request to that,
+    /// designs included), and all of them at once when the page sets no limit. On the Seller's own key nothing counts its
+    /// other requests (a design job, another run), so it stays at <see cref="ModelPhotoConcurrency"/>.
+    /// </summary>
+    private async Task<PhotoPace> PhotosAtOnceAsync(Guid userId, int photos, CancellationToken ct)
+    {
+        // As LifestyleMockupService chooses the key a model photo is made with.
+        if (systemKeys?.HasKeys(ImageGenerationProviders.Ideogram) != true
+            || !(await entitlements.GetAsync(userId, ct)).IsEnabled(PlanFeatures.SystemImageKeys))
+            return PhotoPace.OwnKey;
+        return await systemKeys.RequestsAtOnceTodayAsync(ImageGenerationProviders.Ideogram, ct) switch
+        {
+            // Every platform key is used up or refused today: the photos go to the Seller's own key, if they have one.
+            0 => PhotoPace.OwnKey,
+            null => new(Math.Max(1, photos), true),
+            { } places => new(places, true),
+        };
+    }
 
     private static readonly string[] FinishedRun = ["completed", "failed", "cancelled"];
 
@@ -354,7 +389,10 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         var problems = new List<string>();
         var work = new List<Task>();
         using var storing = new SemaphoreSlim(StoreConcurrency);
-        using var dressing = new SemaphoreSlim(ModelPhotosWhileDesigning, ModelPhotoConcurrency);
+        // Few photos while the designs are being made, as those ask the same key; the rest once they are made.
+        var pace = await PhotosAtOnceAsync(group.UserId, MaximumTargets, ct);
+        var whileDesigning = Math.Min(ModelPhotosWhileDesigning, pace.AtOnce);
+        using var dressing = new SemaphoreSlim(whileDesigning);
         using var starting = new SemaphoreSlim(1, 1);
 
         async Task StoreAsync(Guid productId)
@@ -372,7 +410,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
             {
                 // Stopped meanwhile: no photo is paid for a run that does not go on.
                 if (!(await Own(service => service.ReadDesignsAsync(group.Id, checkPlan: false, ct))).Waiting) return;
-                if (await MakePhotoAsync(group, photo, scopes, ct) is { } problem) lock (problems) problems.Add(problem);
+                if (await MakePhotoAsync(group, photo, scopes, pace.Pooled, ct) is { } problem) lock (problems) problems.Add(problem);
             }
             finally { dressing.Release(); }
         }
@@ -419,7 +457,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
                 designs = await Own(service => service.ReadDesignsAsync(group.Id, checkPlan: false, ct));
             }
             // The designs no longer ask Ideogram for anything.
-            dressing.Release(ModelPhotoConcurrency - ModelPhotosWhileDesigning);
+            if (pace.AtOnce > whileDesigning) dressing.Release(pace.AtOnce - whileDesigning);
         }
         finally
         {
@@ -467,9 +505,10 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     }
 
     /// <summary>Makes one model photo in a scope of its own and tells the seller's screen; returns why it could not be made.</summary>
-    private async Task<string?> MakePhotoAsync(WorkflowRunGroup group, PlannedModelPhoto photo, IOwnerScopes scopes, CancellationToken ct)
+    /// <param name="pooled">On the platform's keys: the key pool holds the photo to the key page's limit, not <see cref="ModelPhotoSlots"/>.</param>
+    private async Task<string?> MakePhotoAsync(WorkflowRunGroup group, PlannedModelPhoto photo, IOwnerScopes scopes, bool pooled, CancellationToken ct)
     {
-        await ModelPhotoSlots.WaitAsync(ct);
+        if (!pooled) await ModelPhotoSlots.WaitAsync(ct);
         try
         {
             var generated = await scopes.RunAsync(group.UserId, services => services.GetRequiredService<ILifestyleMockupService>()
@@ -478,7 +517,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         }
         finally
         {
-            ModelPhotoSlots.Release();
+            if (!pooled) ModelPhotoSlots.Release();
         }
         if (notifier != null) await notifier.GroupChangedAsync(group.Id, ct);
         return null;
@@ -502,6 +541,7 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         var all = await PlanModelPhotosAsync(group, includeUnstored: true, ct);
         // A product made ready already had its one paid attempt at each photo.
         var plan = new ModelPhotoPlan(all.Photos.Where(photo => !done.Contains(photo.ProductId)).ToArray(), all.Problems);
+        var pace = await PhotosAtOnceAsync(group.UserId, plan.Photos.Count, ct);
         var productIds = (await ScopeAsync(group, ct)).Where(id => !done.Contains(id)).ToArray();
         var early = autoApprove && await StartsProductByProductAsync(group, ct);
 
@@ -549,11 +589,11 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
             });
         var failed = new string?[plan.Photos.Count];
         var dressing = Parallel.ForEachAsync(Enumerable.Range(0, plan.Photos.Count),
-            new ParallelOptions { MaxDegreeOfParallelism = ModelPhotoConcurrency, CancellationToken = ct },
+            new ParallelOptions { MaxDegreeOfParallelism = pace.AtOnce, CancellationToken = ct },
             async (index, token) =>
             {
                 var photo = plan.Photos[index];
-                failed[index] = await MakePhotoAsync(group, photo, scopes, token);
+                failed[index] = await MakePhotoAsync(group, photo, scopes, pace.Pooled, token);
                 // A photo that could not be made does not hold the product up: its design is left out with the reason.
                 await ReadyAsync(photo.ProductId, token);
             });
@@ -609,7 +649,8 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     private async Task<RunGroupResponse> AutoConfirmAsync(WorkflowRunGroup group, IReadOnlyList<string> photoProblems, CancellationToken ct)
     {
         await ApproveWaitingAsync(group, ct);
-        var confirmed = await ConfirmGroupAsync(group.Id, new(group.Revision), leaveOutProblems: true, ct);
+        // A model photo that could not be made does not hold the run up, but the seller is told why that design has none.
+        var confirmed = await ConfirmGroupAsync(group.Id, new(group.Revision), leaveOutProblems: true, ct, notes: photoProblems);
         if (confirmed.IsSuccess) return confirmed.Value;
         return await MapAsync(await SaveNoticeAsync(group, string.Join(" ", photoProblems.Append(confirmed.Error.Message)), ct), ct);
     }
@@ -994,8 +1035,9 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
     /// plan was checked for every design of the group before (StartsProductByProductAsync), so only the features each
     /// design's settings need are checked here.
     /// </param>
+    /// <param name="notes">What else the seller is told once the group runs: the model photos that could not be made (auto mode).</param>
     private async Task<Result<RunGroupResponse>> ConfirmGroupAsync(Guid groupId, RunGroupRevisionRequest? request, bool leaveOutProblems,
-        CancellationToken ct, Guid? onlyProduct = null)
+        CancellationToken ct, Guid? onlyProduct = null, IReadOnlyList<string>? notes = null)
     {
         await using var tx = await uow.BeginTransactionAsync(ct);
         var group = await state.LockRunGroupAsync(groupId, ct);
@@ -1041,7 +1083,12 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         if (onlyProduct is null)
         {
             group.Status = "running";
-            group.ErrorMessage = leftOut is { Count: > 0 } ? Clip("Left out of the run: " + string.Join(" ", leftOut)) : null;
+            // What the seller should know about the run that started: designs left out, model photos not made.
+            var told = new List<string>();
+            if (leftOut is { Count: > 0 }) told.Add("Left out of the run: " + string.Join(" ", leftOut));
+            // Also for a design left out for want of its model photo: this says why the photo is missing.
+            if (notes is not null) told.AddRange(notes.Distinct());
+            group.ErrorMessage = told.Count > 0 ? Clip(string.Join(" ", told)) : null;
         }
         await uow.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
