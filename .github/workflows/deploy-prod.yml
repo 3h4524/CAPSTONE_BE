@@ -190,15 +190,44 @@ jobs:
 
       - name: Scan images for vulnerabilities and secrets
         run: |
-          ./deploy/scripts/security-audit.sh trivyignore > /tmp/trivyignore
+          report_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$report_dir"' EXIT
+          ./deploy/scripts/security-audit.sh trivyignore > "$report_dir/trivyignore"
           failed=0
           for image in apcs-api apcs-media-worker; do
-            trivy image --quiet --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --ignorefile /tmp/trivyignore \
-              --format table --output "/tmp/$image.txt" "$REGISTRY/$image:$RELEASE_TAG" || failed=1
-            { echo "## Trivy: $image"; echo '```'; cat "/tmp/$image.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            report="$report_dir/$image.json"
+            scan_status=0
+            trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+              --ignorefile "$report_dir/trivyignore" --format json --output "$report" \
+              "$REGISTRY/$image:$RELEASE_TAG" || { scan_status=$?; failed=1; }
+            if ! findings="$(jq -sr '
+              if length != 1 or (.[0].SchemaVersion | type) != "number" then
+                error("Invalid Trivy report")
+              else
+                .[0].Results[]?
+              end as $result |
+              ($result.Vulnerabilities[]? | [
+                "VULNERABILITY", .Severity, .VulnerabilityID, .PkgName,
+                "installed=\(.InstalledVersion // "unknown")", "fixed=\(.FixedVersion // "unknown")",
+                "location=\(.PkgPath // $result.Target)"
+              ] | @tsv),
+              ($result.Secrets[]? | [
+                "SECRET", .Severity, .RuleID, "location=\($result.Target)",
+                "lines=\(.StartLine)-\(.EndLine)"
+              ] | @tsv)
+            ' "$report" 2>/dev/null)"; then
+              findings="Trivy did not produce a readable JSON report for $image."
+              failed=1
+            fi
+            {
+              printf '## Trivy results for %s\n\n```text\n' "$image"
+              printf 'Scanner exit code %s\n' "$scan_status"
+              printf '%s\n' "${findings:-No matching findings in the report.}"
+              printf '```\n\n'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
           done
           if [ "$failed" -ne 0 ]; then
-            echo "::error::Trivy found fixable HIGH/CRITICAL vulnerabilities or leaked secrets. Upgrade the package or base image, or add an entry with a reason and an expiry date to security-acceptances.json."
+            echo "::error::The Trivy image scan failed. See the results for each image above."
             exit 1
           fi
 
