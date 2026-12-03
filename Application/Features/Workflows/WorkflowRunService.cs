@@ -182,10 +182,15 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
         }
         if (onlyPrintify)
         {
-            // The video part may still be working or waiting for review: only a run that failed because of Printify
-            // goes back to running.
-            if (run.Status == "failed") { run.Status = "running"; run.ErrorMessage = null; }
-            await runtime.AdvanceAsync(run, ct, listingStream);
+            // Only a run that failed because of Printify goes back to running: its video part had finished, and the run
+            // ends with Printify. Otherwise the video part is still working or waits for the seller (a review, a scene to
+            // fix), and is left as it is: advancing it here would plan and queue the video without the seller's go-ahead.
+            if (run.Status == "failed")
+            {
+                run.Status = "running"; run.ErrorMessage = null;
+                await runtime.AdvanceAsync(run, ct, listingStream);
+            }
+            else runtime.RestartPrintify(checkpoints);
         }
         else if (request.Action == "cancel")
         {
@@ -435,8 +440,10 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
         WorkflowRunStops.Reopen(run, checkpoints, now);
         if (run.RunGroupId is Guid groupId && await state.LockRunGroupAsync(groupId, ct) is { Status: "cancelled" } group)
         {
-            // Going on with one design's run brings its stopped batch run back to running.
-            group.Status = "running"; group.CompletedAt = null; group.Revision++; group.UpdatedAt = now;
+            // Going on with one design's run brings its stopped batch run back to running, or to Mockup Approval when it was
+            // stopped there with other designs still to start: their runs are started from there.
+            group.Status = WorkflowRunGroupService.StoppedAtMockupApproval(group) ? "waiting_for_targets" : "running";
+            group.CompletedAt = null; group.Revision++; group.UpdatedAt = now;
         }
         run.Status = "running";
         await runtime.AdvanceAsync(run, ct, listingStream);

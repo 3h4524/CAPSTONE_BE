@@ -26,7 +26,8 @@ public sealed class VideoPlanningService(ICurrentUser user, IRepository<Product>
     GenerateVideoConfigValidator validator, WorkflowCapabilityRegistry capabilities,
     VideoStoryboardPlanner planner, IVideoExperienceContextService? experiences = null,
     IVideoPromptPreparationService? promptPreparation = null, IRunTargetConfigResolver? targetResolver = null,
-    ICultureAccessor? cultureAccessor = null, Abstractions.Storage.IGarmentLocator? garmentLocator = null) : IVideoPlanningService
+    ICultureAccessor? cultureAccessor = null, Abstractions.Storage.IGarmentLocator? garmentLocator = null,
+    BatchMockups.Common.ICurrentMockups? currentMockups = null) : IVideoPlanningService
 {
     public async Task<Result<Storyboard>> PreviewAsync(Guid productId, PreviewStoryboardRequest request, CancellationToken ct)
     {
@@ -75,9 +76,9 @@ public sealed class VideoPlanningService(ICurrentUser user, IRepository<Product>
             var identity = AiStudioFrameIdentity.Read(frame.Regions);
             if (identity is not null) requestedIds.Add(identity.SourceMockupId);
         }
-        // The automatic pick skips a composite that a newer one of the same template and color replaces; an image named
+        // The automatic pick skips a composite that a newer one of the same template and color, or of another template, replaces; an image named
         // explicitly stays (a batch design's names were already moved to its current images by the target resolver).
-        var superseded = APCS.Application.Features.BatchMockups.Common.MockupSources.Superseded(owned);
+        var superseded = await BatchMockups.Common.CurrentMockupsExtensions.ReplacedAsync(currentMockups, owned.ToArray(), ct);
         var selected = request.MockupIds.Count == 0
             ? approved.Where(x => requestedIds.Contains(x.Id)).Concat(approved.Where(x => !superseded.Contains(x.Id)).Take(8)).DistinctBy(x => x.Id).ToList()
             : approved.Where(x => requestedIds.Contains(x.Id)).ToList();
@@ -87,7 +88,8 @@ public sealed class VideoPlanningService(ICurrentUser user, IRepository<Product>
             : await experiences.RetrieveForScenesAsync(user.UserId!.Value, product, request.Config, ct);
         var sources = selected.DistinctBy(x => x.Id).ToArray();
         var garments = await AiOpeningCrop.LocateGarmentsAsync(garmentLocator, product, request.Config, sources, ct);
-        var planned = planner.Plan(product, sources, request.Config, aiTemplates, experienceMap, garments);
+        var artworks = await AiOpeningCrop.LocateArtworksAsync(garmentLocator, product, request.Config, sources, ct);
+        var planned = planner.Plan(product, sources, request.Config, aiTemplates, experienceMap, garments, artworks);
         if (planned.IsFailure) return planned;
         var prepared = promptPreparation is null
             ? planned.Value
@@ -138,7 +140,8 @@ public sealed class VideoPlanningService(ICurrentUser user, IRepository<Product>
     public async Task<Result<IReadOnlyList<AiVideoTemplateDefinition>>> ListAiTemplatesAsync(CancellationToken ct)
     {
         var rows = await LoadAiTemplatesAsync(ct);
-        var catalog = AiVideoPromptCompiler.Catalog(rows);
+        // Hidden templates are not offered for new scenes; scenes already saved with one still plan from the full catalog.
+        var catalog = AiVideoPromptCompiler.OfferedCatalog(rows);
         if (cultureAccessor is null)
             return Result.Success(catalog);
 

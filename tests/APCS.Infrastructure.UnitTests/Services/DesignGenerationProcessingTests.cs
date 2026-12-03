@@ -867,9 +867,10 @@ public sealed class DesignGenerationProcessingTests
     }
 
     [TestMethod]
-    [DataRow("mug", "", true)]
+    [DataRow("phone_case", "", true)]
     [DataRow("poster", "  ", true)]
-    [DataRow("mug", "A watercolor of {subject}.", false)]
+    [DataRow("phone_case", "A watercolor of {subject}.", false)]
+    [DataRow("mug", "", false, DisplayName = "A mug is printed on one side of it, as a graphic")]
     [DataRow("tshirt", "", false)]
     public async Task ProcessBatchJobAsync_EdgeToEdgePrintFromNoTemplate_AsksForTheArtworkItself_NotAPhoto(
         string productType, string systemPrompt, bool asked)

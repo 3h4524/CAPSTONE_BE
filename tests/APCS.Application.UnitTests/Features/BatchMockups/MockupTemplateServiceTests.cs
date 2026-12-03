@@ -1,3 +1,4 @@
+using System.Text.Json;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.UnitTests.TestSupport;
 using APCS.Application.Abstractions.Authentication;
@@ -289,6 +290,345 @@ public sealed class MockupTemplateServiceTests
         images.Verify(x => x.DeleteImageAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [TestMethod]
+    public async Task CreateAsync_NameOfADeletedTemplate_IsFree_AndTheDeletedOneIsRenamed()
+    {
+        var deleted = MakeTemplate(Guid.NewGuid(), "mug");
+        deleted.Name = "Ceramic Mug";
+        deleted.IsActive = false;
+        var templates = TemplateRepository(deleted);
+        var added = CaptureAdded(templates);
+
+        var result = await CreateService(Guid.NewGuid(), templates: templates, images: MockImages(uploadResult: new PublicImageUploadResult("https://cdn/x.jpg", 2000, 2000)))
+            .CreateAsync(new CreateMockupTemplateRequestDto("ceramic mug", "mug", 100, 100, 500, 500, SampleFile()), cancellationToken: TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        added.Should().ContainSingle().Which.Name.Should().Be("ceramic mug");
+        deleted.Name.Should().Be($"Ceramic Mug (deleted {deleted.Id.ToString("N")[..8]})");
+        deleted.IsActive.Should().BeFalse();
+        // Saved before the new one, as the database allows one template of a name.
+        templates.Verify(x => x.UpdateAsync(deleted, true, It.IsAny<CancellationToken>()), Times.Once);
+        TemplateNames.Given(deleted.Name).Should().Be("Ceramic Mug");
+    }
+
+    [TestMethod]
+    public void DeletedName_FitsTheLongestNameThereCanBe() =>
+        TemplateNames.Deleted(new string('x', MockupRules.MaximumNameLength), Guid.NewGuid()).Should().HaveLength(MockupRules.MaximumNameLength)
+            .And.EndWith(")");
+
+    // ---- The places of a round product ----
+
+    // A mug with a photo of its center (the template), left and right, an approved design, and the job to make it in.
+    private static (BatchJob Job, BatchJobProduct Row, Product Product, DesignImage Image, MockupTemplate[] Photos) MugOfThreePlaces(Guid userId)
+    {
+        var jobId = Guid.NewGuid();
+        var (row, product, image) = MakeProductRow(userId, jobId, "mug");
+        var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        MockupTemplate Photo(int index, string place, string view)
+        {
+            var photo = MakeTemplate(ids[index], "mug");
+            photo.Name = place;
+            photo.PrintMapsVersion = 7;
+            photo.PrintMapsSourceUrl = photo.BaseImageUrl;
+            (photo.OutputWidthPx, photo.OutputHeightPx) = (2000, 2000);
+            var config = WrapPlaces.With(MockupRules.WithCurve(MockupRules.WithView("""{"x":632,"y":627,"width":746,"height":935,"unit":"px"}""", view),
+                new MockupCurve(632, 627, 746, 935, 88, 28, 56, 0.8543), new MockupPrintBox(index == 0 ? 0.344 : index == 1 ? 0.032 : 0.655, 0, 0.312, 1)), place);
+            photo.PrintAreaConfig = MockupRules.WithViewLinks(config,
+                index == 0 ? new Dictionary<string, Guid> { ["left"] = ids[1], ["right"] = ids[2] } : null, index == 0 ? null : ids[0]);
+            return photo;
+        }
+        var job = new BatchJob { Id = jobId, UserId = userId, Name = "B", Status = "completed", Config = "{}" };
+        return (job, row, product, image, [Photo(0, "center", "front"), Photo(1, "left", "left"), Photo(2, "right", "right")]);
+    }
+
+    private static WrapItemDto CopyAt(double center) => new(Math.Round(center - 0.1, 5), 0.1, 0.2, 0.8);
+
+    [TestMethod]
+    [DataRow(null, "left,right", DisplayName = "Both sides of the handle, unless arranged")]
+    [DataRow("0.5", "center")]
+    [DataRow("0.2,0.5,0.8", "center,left,right")]
+    [DataRow("0.15,0.22", "left", DisplayName = "Two copies on one place")]
+    public async Task GenerateAllAsync_RoundProduct_MakesAMockupOfEachPhotoACopyIsOn_OneOfThemLeading(string? copies, string expected)
+    {
+        var userId = Guid.NewGuid();
+        var (job, row, product, image, photos) = MugOfThreePlaces(userId);
+        var mockupImages = MockRepo<MockupImage>();
+        var added = CaptureAdded(mockupImages);
+        var (compositor, calls) = RecordingCompositor();
+        var service = CreateService(userId, templates: TemplateRepository(photos), batches: MockBatches(job), rows: MockRows(row),
+            products: MockProducts(product), designImages: MockDesignImages(image), mockupImages: mockupImages, compositor: compositor);
+        var wraps = copies is null ? null
+            : new Dictionary<Guid, IReadOnlyList<WrapItemDto>> { [photos[0].Id] = copies.Split(',').Select(center => CopyAt(double.Parse(center, System.Globalization.CultureInfo.InvariantCulture))).ToList() };
+
+        var applied = await service.ApplyAsync(job.Id, new ApplyMockupTemplatesRequestDto([photos[0].Id], TemplateWraps: wraps), TestContext.CancellationToken);
+        var result = await service.GenerateAllAsync(job.Id, TestContext.CancellationToken);
+
+        applied.IsSuccess.Should().BeTrue(applied.IsFailure ? applied.Error.Message : null);
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        added.Select(mockup => photos.Single(photo => photo.Id == mockup.MockupTemplateId).Name).Should().BeEquivalentTo(expected.Split(','));
+        var lead = expected.Contains("right") ? photos[2] : expected.Contains("left") ? photos[1] : photos[0];
+        added.Where(mockup => mockup.Role == MockupSources.DefaultRole).Select(mockup => mockup.MockupTemplateId).Should().Equal(lead.Id);
+        // Every photo is made from all the copies: those beside it are seen at its edges. Both are kept for Printify.
+        var kept = WrapLayouts.Read(job.Config)[photos[0].Id];
+        calls.Should().OnlyContain(placements => placements.Count == kept.Count && placements.All(placement => placement.OnPrint != null));
+        result.Value.TemplateWraps![photos[0].Id].Should().Equal(kept);
+    }
+
+    [TestMethod]
+    public async Task GenerateAllAsync_RoundProduct_MeasuresTheEdgesOfEachPhotoOnce()
+    {
+        var userId = Guid.NewGuid();
+        var (job, row, product, image, photos) = MugOfThreePlaces(userId);
+        var maps = MockMapService();
+        maps.Setup(x => x.MakeRimAsync(It.IsAny<string>(), It.IsAny<MockupCurve>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, MockupCurve curve, string _, CancellationToken _) => new MockupRim(curve, 499, 478));
+        // One that can't be measured is made without its edges.
+        maps.Setup(x => x.MakeRimAsync(It.IsAny<string>(), It.IsAny<MockupCurve>(), It.Is<string>(key => key.Contains(photos[2].Id.ToString("N"))), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("gone"));
+        var mockupImages = MockRepo<MockupImage>();
+        var added = CaptureAdded(mockupImages);
+        var service = CreateService(userId, templates: TemplateRepository(photos), batches: MockBatches(job), rows: MockRows(row),
+            products: MockProducts(product), designImages: MockDesignImages(image), mockupImages: mockupImages, compositor: RecordingCompositor().Compositor, mapService: maps);
+
+        await service.ApplyAsync(job.Id, new ApplyMockupTemplatesRequestDto([photos[0].Id]), TestContext.CancellationToken);
+        await service.GenerateAllAsync(job.Id, TestContext.CancellationToken);
+        await service.GenerateAllAsync(job.Id, TestContext.CancellationToken);
+
+        added.Should().NotBeEmpty();
+        MockupRules.RimOf(photos[0])!.Top.Should().Be(499);
+        MockupRules.Layers(photos[1], image, null).Wrap!.RimMapKey.Should().EndWith("-7-rim");
+        MockupRules.Layers(photos[2], image, null).Wrap!.Rim.Should().BeNull();
+        maps.Verify(x => x.MakeRimAsync(It.IsAny<string>(), It.IsAny<MockupCurve>(), It.Is<string>(key => key.Contains(photos[0].Id.ToString("N"))), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    [DataRow("left")]
+    [DataRow(null, DisplayName = "A round product with no places")]
+    public async Task CreateAsync_RoundProductWithPlaces_HasItsEdgesMeasuredAtOnce(string? place)
+    {
+        var templates = TemplateRepository();
+        var added = CaptureAdded(templates);
+        var maps = MugMaps();
+        maps.Setup(x => x.MakeRimAsync(It.IsAny<string>(), It.IsAny<MockupCurve>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, MockupCurve curve, string _, CancellationToken _) => new MockupRim(curve, 390, 380));
+
+        var result = await CreateService(Guid.NewGuid(), templates: templates, images: MockImages(new PublicImageUploadResult("https://cdn/mug.jpg", 2000, 2000)), mapService: maps)
+            .CreateAsync(new CreateMockupTemplateRequestDto("Mug", "mug", 700, 700, 600, 600, SampleFile(), Curve: new MockupCurve(700, 700, 600, 600, 88, 20, 30, 1),
+                PrintifyBox: new MockupPrintBox(0.3, 0, 0.3, 1), Place: place), system: true, TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        (MockupRules.RimOf(added.Single())?.Top).Should().Be(place is null ? null : 390);
+    }
+
+    [TestMethod]
+    [DataRow(700, true)]
+    [DataRow(720, false, DisplayName = "Moved, what was measured no longer holds")]
+    public async Task UpdateAsync_RoundProduct_KeepsWhatWasMeasuredOfItsEdges(int x, bool kept)
+    {
+        var template = MugTemplate(Guid.NewGuid(), new MockupCurve(700, 700, 600, 600, 88, 20, 30, 1));
+        (template.UserId, template.IsSystemTemplate) = (null, true);
+        template.PrintAreaConfig = MockupRules.WithRim(WrapPlaces.With(template.PrintAreaConfig, "center"),
+            new MockupRim(MockupRules.CurveOf(template.PrintAreaConfig)!, 390, 380), template.PrintMapsVersion!.Value);
+
+        var templates = TemplateRepository(template);
+        SetupGetById(templates, template.Id, template);
+
+        var result = await CreateService(Guid.NewGuid(), templates: templates, mapService: MugMaps())
+            .UpdateAsync(template.Id, new UpdateMockupTemplateRequestDto("Mug", "mug", x, 700, 600, 600, null), system: true, TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        // Moved on its photo, the product is bent where it is now: its edges are measured again with the next mock-up.
+        (MockupRules.RimOf(template) is not null).Should().Be(kept);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task GenerateAllAsync_APattern_IsLaidOnEveryPhotoAsOnePicture(bool made)
+    {
+        var userId = Guid.NewGuid();
+        var (job, row, product, image, photos) = MugOfThreePlaces(userId);
+        var maps = MockMapService();
+        var copies = 0;
+        var setup = maps.Setup(x => x.EnsureWrapSheetAsync(image.ImageUrl, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(),
+            It.IsAny<Func<int, int, IEnumerable<(double X, double Y, double Width, double Height, double Rotation)>>>(), It.IsAny<CancellationToken>()));
+        if (made)
+            setup.Callback((string _, string _, string _, int _, int _, Func<int, int, IEnumerable<(double X, double Y, double Width, double Height, double Rotation)>> of, CancellationToken _) =>
+                copies = of(100, 100).Count()).Returns(Task.CompletedTask);
+        else
+            setup.ThrowsAsync(new HttpRequestException("gone"));
+        var mockupImages = MockRepo<MockupImage>();
+        var added = CaptureAdded(mockupImages);
+        var (compositor, calls) = RecordingCompositor();
+        var service = CreateService(userId, templates: TemplateRepository(photos), batches: MockBatches(job), rows: MockRows(row),
+            products: MockProducts(product), designImages: MockDesignImages(image), mockupImages: mockupImages, compositor: compositor, mapService: maps);
+        IReadOnlyList<WrapItemDto> items = [CopyAt(0.5) with { Height = 0.4, Pattern = new WrapPatternDto(WrapLayouts.Grid) }];
+
+        await service.ApplyAsync(job.Id, new ApplyMockupTemplatesRequestDto([photos[0].Id],
+            TemplateWraps: new Dictionary<Guid, IReadOnlyList<WrapItemDto>> { [photos[0].Id] = items }), TestContext.CancellationToken);
+        var result = await service.GenerateAllAsync(job.Id, TestContext.CancellationToken);
+
+        added.Should().HaveCount(made ? 3 : 0);
+        result.Value.Errors.Should().HaveCount(made ? 0 : 1);
+        if (!made)
+            return;
+        copies.Should().BeGreaterThan(8);
+        calls.Should().OnlyContain(placements => placements.Count == 1 && placements[0].OverlayStorageKey.StartsWith($"design-images/{image.Id:N}-wrap-")
+            && placements[0].OnPrint == new MockupPrintBox(0, 0, 1, 1) && placements[0].DesignWidthPx == WrapLayouts.SheetWidthPx);
+    }
+
+    [TestMethod]
+    public async Task ApplyAsync_AnArrangementOffThePrint_IsRefused()
+    {
+        var userId = Guid.NewGuid();
+        var (job, row, product, _, photos) = MugOfThreePlaces(userId);
+
+        var result = await CreateService(userId, templates: TemplateRepository(photos), batches: MockBatches(job), rows: MockRows(row), products: MockProducts(product))
+            .ApplyAsync(job.Id, new ApplyMockupTemplatesRequestDto([photos[0].Id],
+                TemplateWraps: new Dictionary<Guid, IReadOnlyList<WrapItemDto>> { [photos[0].Id] = [CopyAt(1.4)] }), TestContext.CancellationToken);
+
+        result.Error.Code.Should().Be(APCS.Common.Constants.ErrorCodes.Validation);
+        job.Config.Should().Be("{}");
+    }
+
+    [TestMethod]
+    public async Task SaveDesignWrapAsync_ArrangesThatDesignAlone_AndTakesItBack()
+    {
+        var userId = Guid.NewGuid();
+        var (job, row, product, image, photos) = MugOfThreePlaces(userId);
+        var mockupImages = MockRepo<MockupImage>();
+        var added = CaptureAdded(mockupImages);
+        var service = CreateService(userId, templates: TemplateRepository(photos), batches: MockBatches(job), rows: MockRows(row),
+            products: MockProducts(product), designImages: MockDesignImages(image), mockupImages: mockupImages, compositor: RecordingCompositor().Compositor);
+        await service.ApplyAsync(job.Id, new ApplyMockupTemplatesRequestDto([photos[0].Id]), TestContext.CancellationToken);
+
+        var saved = await service.SaveDesignWrapAsync(job.Id, new SaveDesignWrapRequestDto(image.Id, photos[0].Id, [CopyAt(0.5)]), TestContext.CancellationToken);
+
+        saved.IsSuccess.Should().BeTrue(saved.IsFailure ? saved.Error.Message : null);
+        added.Should().ContainSingle().Which.MockupTemplateId.Should().Be(photos[0].Id);
+        saved.Value.DesignWraps![image.Id][photos[0].Id].Should().Equal(CopyAt(0.5));
+        added.Clear();
+
+        var back = await service.SaveDesignWrapAsync(job.Id, new SaveDesignWrapRequestDto(image.Id, photos[0].Id, null), TestContext.CancellationToken);
+        back.Value.DesignWraps.Should().BeEmpty();
+        added.Select(mockup => mockup.MockupTemplateId).Should().BeEquivalentTo(new Guid?[] { photos[1].Id, photos[2].Id });
+    }
+
+    [TestMethod]
+    [DataRow("items")]
+    [DataRow("side")]
+    [DataRow("design")]
+    [DataRow("user")]
+    public async Task SaveDesignWrapAsync_WhatCannotBeArranged_IsRefused(string wrong)
+    {
+        var userId = Guid.NewGuid();
+        var (job, row, product, image, photos) = MugOfThreePlaces(userId);
+        job.Config = "{\"mockupTemplateIds\":[\"" + photos[0].Id + "\"]}";
+        var service = CreateService(wrong == "user" ? null : userId, templates: TemplateRepository(photos), batches: MockBatches(job), rows: MockRows(row),
+            products: MockProducts(product), designImages: MockDesignImages(image));
+        var before = job.Config;
+
+        var result = await service.SaveDesignWrapAsync(job.Id, new SaveDesignWrapRequestDto(wrong == "design" ? Guid.NewGuid() : image.Id,
+            wrong == "side" ? photos[1].Id : photos[0].Id, wrong == "items" ? [] : [CopyAt(0.5)]), TestContext.CancellationToken);
+
+        result.IsFailure.Should().BeTrue();
+        job.Config.Should().Be(before);
+    }
+
+    // ---- A round product ----
+
+    private static readonly MockupRoundness MugRoundness = new(110, 0.03);
+
+    private static Mock<IMockupMapService> MugMaps()
+    {
+        var maps = MockMapService(width: 2000, height: 2000);
+        maps.Setup(x => x.CurveMap(It.IsAny<MockupCurve>(), 2000, 2000)).Returns([7, 7]);
+        maps.Setup(x => x.PrepareRoundAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PreparedBasePhoto([1], null, new GarmentMaskStats(0.5, 0.9), 2000, 2000));
+        return maps;
+    }
+
+    private static MockupTemplate MugTemplate(Guid userId, MockupCurve? curve) => new()
+    {
+        Id = Guid.NewGuid(), UserId = userId, Name = "Mug", ProductType = "mug", BaseImageUrl = "https://cdn/mug.jpg", IsActive = true, Kind = "garment",
+        PrintAreaConfig = MockupRules.WithCurve("""{"x":700,"y":700,"width":600,"height":600,"unit":"px"}""", curve, null),
+        OutputWidthPx = 2000, OutputHeightPx = 2000, PrintMapsVersion = 7, PrintMapsSourceUrl = "https://cdn/mug.jpg", GarmentIsLight = true
+    };
+
+    [TestMethod]
+    public async Task CreateAsync_RoundProduct_KeepsItsCurveAndStoresTheCurvesMapInsteadOfTheFabrics()
+    {
+        var templates = TemplateRepository();
+        var added = CaptureAdded(templates);
+        var maps = MugMaps();
+
+        var result = await CreateService(Guid.NewGuid(), templates: templates, images: MockImages(uploadResult: new PublicImageUploadResult("https://cdn/mug.jpg", 2000, 2000)), mapService: maps)
+            .CreateAsync(new CreateMockupTemplateRequestDto("Mug", "mug", 700, 700, 600, 600, SampleFile(), Roundness: MugRoundness), cancellationToken: TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        MockupRules.CurveOf(added.Single().PrintAreaConfig).Should().Be(new MockupCurve(700, 700, 600, 600, 110, 18, 18));
+        maps.Verify(x => x.StoreHelpersAsync(It.IsAny<string>(), It.Is<PreparedBasePhoto>(photo => photo.DisplacementPng!.SequenceEqual(new byte[] { 7, 7 })), It.IsAny<CancellationToken>()), Times.Once);
+        maps.Verify(x => x.PrepareAsync(It.IsAny<byte[]>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        MockupRules.Layers(added.Single(), new DesignImage { StorageKey = "d", ImageWidthPx = 10, ImageHeightPx = 10 }, null).Curve.Should().NotBeNull();
+    }
+
+    [TestMethod]
+    [DataRow(1300, 110.0, 0.03, DisplayName = "No room beside it for the unrolled print")]
+    [DataRow(700, 170.0, 0.03, DisplayName = "More of the mug than can be seen")]
+    [DataRow(700, 110.0, 0.5, DisplayName = "More bow than a photo has")]
+    public async Task CreateAsync_RoundProductThatCannotBeBent_IsRefusedAndNothingIsSaved(int x, double angle, double bow)
+    {
+        var templates = TemplateRepository();
+        var added = CaptureAdded(templates);
+
+        var result = await CreateService(Guid.NewGuid(), templates: templates, images: MockImages(uploadResult: new PublicImageUploadResult("https://cdn/mug.jpg", 2000, 2000)), mapService: MugMaps())
+            .CreateAsync(new CreateMockupTemplateRequestDto("Mug", "mug", x, 700, 680, 600, SampleFile(), Roundness: new(angle, bow)), cancellationToken: TestContext.CancellationToken);
+
+        result.IsFailure.Should().BeTrue();
+        added.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task UpdateAsync_RoundProductBentAnotherWay_MakesItsMapAgain_AndKeptAsItIsDoesNot()
+    {
+        var userId = Guid.NewGuid();
+        var template = MugTemplate(userId, new MockupCurve(700, 700, 600, 600, 110, 10, 26));
+        var maps = MugMaps();
+        maps.Setup(x => x.DownloadAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync([1]);
+        var templates = TemplateRepository(template);
+        SetupGetById(templates, template.Id, template);
+        var service = CreateService(userId, templates: templates, mapService: maps);
+
+        // The form shows 110 degrees and the mean of the two bows: saved unchanged, the finer measured curve stays.
+        (await service.UpdateAsync(template.Id, new UpdateMockupTemplateRequestDto("Mug", "mug", 700, 700, 600, 600, null, Roundness: MugRoundness), cancellationToken: TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+        MockupRules.CurveOf(template.PrintAreaConfig)!.BottomBow.Should().Be(26);
+        maps.Verify(x => x.StoreHelpersAsync(It.IsAny<string>(), It.IsAny<PreparedBasePhoto>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        (await service.UpdateAsync(template.Id, new UpdateMockupTemplateRequestDto("Mug", "mug", 700, 700, 600, 600, null, Roundness: new(90, 0.05)), cancellationToken: TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+        MockupRules.CurveOf(template.PrintAreaConfig).Should().Be(new MockupCurve(700, 700, 600, 600, 90, 30, 30));
+        maps.Verify(x => x.StoreHelpersAsync(It.IsAny<string>(), It.IsAny<PreparedBasePhoto>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        (await service.UpdateAsync(template.Id, new UpdateMockupTemplateRequestDto("Mug", "mug", 700, 700, 600, 600, null, Roundness: new(0, 0)), cancellationToken: TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+        MockupRules.CurveOf(template.PrintAreaConfig).Should().BeNull();
+    }
+
+    [TestMethod]
+    public async Task UpdateAsync_RoundProductWhosePhotoCannotBeRead_IsRefused_RatherThanBentAsItWas()
+    {
+        var userId = Guid.NewGuid();
+        var template = MugTemplate(userId, null);
+        var maps = MugMaps();
+        maps.Setup(x => x.DownloadAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new HttpRequestException("gone"));
+
+        var templates = TemplateRepository(template);
+        SetupGetById(templates, template.Id, template);
+
+        var result = await CreateService(userId, templates: templates, mapService: maps)
+            .UpdateAsync(template.Id, new UpdateMockupTemplateRequestDto("Mug", "mug", 700, 700, 600, 600, null, Roundness: MugRoundness), cancellationToken: TestContext.CancellationToken);
+
+        result.Error.Message.Should().Contain("round product");
+    }
+
     // ---- UpdateAsync / DeleteAsync ----
 
     [TestMethod]
@@ -556,6 +896,102 @@ public sealed class MockupTemplateServiceTests
         result.IsSuccess.Should().BeFalse();
         result.Error.Code.Should().Be("BatchMockups.JobNotReady");
     }
+
+    [TestMethod]
+    public async Task GenerateForFinishedDesignsAsync_MakesOnlyTheProductsWhoseDesignIsDone()
+    {
+        var (userId, job, templateId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var (doneRow, doneProduct, doneImage) = MakeProductRow(userId, job, "tshirt");
+        var (row, product, image) = MakeProductRow(userId, job, "tshirt");
+        doneRow.Status = "approved";
+        row.Status = "generating_image";
+        doneImage.ApprovalStatus = image.ApprovalStatus = "approved";
+        var mockupImages = MockRepo<MockupImage>();
+        var added = CaptureAdded(mockupImages);
+
+        var result = await CreateService(userId, templates: TemplateRepository(MakeTemplate(templateId, "tshirt")),
+                batches: MockBatches(GeneratingJob(job, userId, templateId)), rows: MockRows(doneRow, row), products: MockProducts(doneProduct, product),
+                designImages: MockDesignImages(doneImage, image), mockupImages: mockupImages, compositor: StubCompositor())
+            .GenerateForFinishedDesignsAsync(job, TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        added.Should().ContainSingle().Which.DesignImageId.Should().Be(doneImage.Id);
+    }
+
+    [TestMethod]
+    public async Task GenerateForFinishedDesignsAsync_DesignsTheSellerReviews_LeavesTheMockupsToThem()
+    {
+        var (userId, job) = (Guid.NewGuid(), Guid.NewGuid());
+
+        var result = await CreateService(userId, batches: MockBatches(GeneratingJob(job, userId, Guid.NewGuid(), requireApproval: true)))
+            .GenerateForFinishedDesignsAsync(job, TestContext.CancellationToken);
+
+        result.IsFailure.Should().BeTrue();
+    }
+
+    [TestMethod]
+    [DataRow(false, 10, false, true)]
+    [DataRow(true, 10, false, false)]
+    [DataRow(false, 1, false, false)]
+    [DataRow(false, 10, true, false)]
+    public async Task CanMakeAsDesignsFinishAsync_NeedsAutomaticApprovalFewEnoughProductsAndAPlanForAllOfThem(
+        bool requireApproval, int maximumProducts, bool allowanceUsedUp, bool expected)
+    {
+        var (userId, job, templateId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var (first, _, _) = MakeProductRow(userId, job, "tshirt");
+        var (second, _, _) = MakeProductRow(userId, job, "tshirt");
+        var entitlements = TestSupport.TestEntitlements.AllowAll();
+        if (allowanceUsedUp) entitlements.AllowancesUsedUp.Add(APCS.Application.Features.Entitlements.UsageAllowances.Mockups);
+
+        var can = await CreateService(userId, templates: TemplateRepository(MakeTemplate(templateId, "tshirt")),
+                batches: MockBatches(GeneratingJob(job, userId, templateId, requireApproval)), rows: MockRows(first, second), entitlements: entitlements)
+            .CanMakeAsDesignsFinishAsync(job, maximumProducts, TestContext.CancellationToken);
+
+        can.Should().Be(expected);
+    }
+
+    [TestMethod]
+    public async Task GenerateAllAsync_AskedTwiceAtOnce_MakesEachMockupOnce()
+    {
+        var (userId, job, templateId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var (row, product, image) = MakeProductRow(userId, job, "tshirt");
+        var saved = new List<MockupImage>();
+        var waiting = new List<MockupImage>();
+        var mockupImages = new Mock<IRepository<MockupImage>>();
+        mockupImages.Setup(x => x.Query()).Returns(() => saved.ToArray().AsQueryable().BuildMock());
+        mockupImages.Setup(x => x.AddAsync(It.IsAny<MockupImage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback((MockupImage added, bool _, CancellationToken _) => waiting.Add(added)).Returns(Task.CompletedTask);
+        var saving = new TaskCompletionSource();
+        var letSave = new TaskCompletionSource();
+        var unitOfWork = new Mock<IUnitOfWork>();
+        unitOfWork.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).Returns(async () =>
+        {
+            saving.TrySetResult();
+            await letSave.Task;
+            saved.AddRange(waiting);
+            waiting.Clear();
+            return 1;
+        });
+        var service = CreateService(userId, templates: TemplateRepository(MakeTemplate(templateId, "tshirt")),
+            batches: MockBatches(GeneratingJob(job, userId, templateId, requireApproval: null)), rows: MockRows(row), products: MockProducts(product),
+            designImages: MockDesignImages(image), mockupImages: mockupImages, compositor: StubCompositor(), unitOfWork: unitOfWork);
+
+        var first = service.GenerateAllAsync(job, TestContext.CancellationToken);
+        await saving.Task;
+        var second = service.GenerateAllAsync(job, TestContext.CancellationToken);
+        letSave.SetResult();
+        await Task.WhenAll(first, second);
+
+        saved.Should().ContainSingle();
+    }
+
+    private static BatchJob GeneratingJob(Guid id, Guid userId, Guid templateId, bool? requireApproval = false) => new()
+    {
+        Id = id, UserId = userId, Name = "B", Status = "running",
+        Config = JsonSerializer.Serialize(requireApproval is { } required
+            ? new Dictionary<string, object> { ["mockupTemplateIds"] = new[] { templateId }, ["requireApproval"] = required }
+            : new Dictionary<string, object> { ["mockupTemplateIds"] = new[] { templateId } })
+    };
 
     [TestMethod]
     public async Task GenerateAllForJobAsync_WhenNoTemplatesSelected_ChangesNothing()
@@ -2352,6 +2788,91 @@ public sealed class MockupTemplateServiceTests
         batch.Config.Should().NotContain(MockupRules.TemplatePlacementsConfigKey);
 
         (await Service().ApplyAsync(batchId, At(550, 550), cancellationToken: TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+    }
+
+    // A Printify hoodie with a photo of its back, whose print area is (500, 500) 400 x 400 on each photo.
+    private static (MockupTemplate Front, MockupTemplate Back) PrintifyFrontAndBack(Guid frontId)
+    {
+        var front = PrintifyTemplate(frontId);
+        var back = MakeTemplate(Guid.NewGuid(), "tshirt");
+        front.PrintAreaConfig = MockupRules.WithViewLinks(front.PrintAreaConfig, new Dictionary<string, Guid> { [MockupRules.ViewBack] = back.Id }, null);
+        back.UserId = null;
+        back.PrintAreaConfig = $$"""{"x":500,"y":500,"width":400,"height":400,"view":"back","mainTemplateId":"{{frontId}}"}""";
+        return (front, back);
+    }
+
+    [TestMethod]
+    public async Task ApplyAsync_APrintPositionOnTheBack_IsKept_AndHeldToTheBacksPrintArea()
+    {
+        var userId = Guid.NewGuid();
+        var batchId = Guid.NewGuid();
+        var frontId = Guid.NewGuid();
+        var (front, back) = PrintifyFrontAndBack(frontId);
+        var batch = new BatchJob { Id = batchId, UserId = userId, Name = "B", Status = "completed", Config = "{}" };
+        var batches = MockBatches(batch);
+        batches.Setup(r => r.UpdateAsync(It.IsAny<BatchJob>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        MockupTemplateService Service() => CreateService(userId, templates: TemplateRepository(front, back), batches: batches, rows: MockRows());
+        ApplyMockupTemplatesRequestDto At(Guid photoId, int x, int y) => new([frontId],
+            TemplatePlacements: new Dictionary<Guid, MockupTemplatePlacementDto> { [photoId] = new(x, y, 200, 200) });
+
+        // The back is held to its own print area, by the Printify product its front is linked to.
+        (await Service().ApplyAsync(batchId, At(back.Id, 800, 800), cancellationToken: TestContext.CancellationToken)).IsFailure.Should().BeTrue();
+        batch.Config.Should().NotContain(MockupRules.TemplatePlacementsConfigKey);
+
+        (await Service().ApplyAsync(batchId, At(back.Id, 550, 650), cancellationToken: TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+        MockupRules.ReadTemplatePlacements(batch.Config).Should().ContainSingle().Which.Should()
+            .Be(new KeyValuePair<Guid, MockupTemplatePlacementDto>(back.Id, new(550, 650, 200, 200)));
+    }
+
+    [TestMethod]
+    public async Task ApplyAsync_APrintPositionOfAPhotoTheTemplatesDoNotHave_IsLeftOut()
+    {
+        var userId = Guid.NewGuid();
+        var batchId = Guid.NewGuid();
+        var frontId = Guid.NewGuid();
+        var (front, back) = PrintifyFrontAndBack(frontId);
+        // The side was taken off the template after the seller moved the design on it.
+        back.IsActive = false;
+        var batch = new BatchJob { Id = batchId, UserId = userId, Name = "B", Status = "completed", Config = "{}" };
+        var batches = MockBatches(batch);
+        batches.Setup(r => r.UpdateAsync(It.IsAny<BatchJob>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+
+        var result = await CreateService(userId, templates: TemplateRepository(front, back), batches: batches, rows: MockRows())
+            .ApplyAsync(batchId, new ApplyMockupTemplatesRequestDto([frontId], TemplatePlacements: new Dictionary<Guid, MockupTemplatePlacementDto>
+            {
+                [back.Id] = new(550, 550, 200, 200),
+                [Guid.NewGuid()] = new(550, 550, 200, 200),
+            }), cancellationToken: TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.TemplatePlacements.Should().BeEmpty();
+        batch.Config.Should().NotContain(MockupRules.TemplatePlacementsConfigKey);
+    }
+
+    [TestMethod]
+    public async Task GenerateAllAsync_TheJobsPrintPositionOnTheBack_MovesTheBackAlone()
+    {
+        var userId = Guid.NewGuid();
+        var batchJobId = Guid.NewGuid();
+        var frontId = Guid.NewGuid();
+        var (front, back) = PrintifyFrontAndBack(frontId);
+        var (row, product, image) = MakeProductRow(userId, batchJobId, "tshirt");
+        var batches = MockBatches(new BatchJob
+        {
+            Id = batchJobId, UserId = userId, Name = "B", Status = "completed",
+            Config = $"{{\"mockupTemplateIds\":[\"{frontId:D}\"],\"mockupTemplatePlacements\":{{\"{back.Id:D}\":{{\"x\":550,\"y\":650,\"width\":200,\"height\":200,\"rotation\":0}}}}}}",
+        });
+        var positions = new List<MockupPosition>();
+        var compositor = new Mock<IMockupCompositor>();
+        compositor.Setup(x => x.BuildCompositeUrl(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<MockupPosition>(), It.IsAny<MockupLayers?>()))
+            .Returns<string, string, MockupPosition, MockupLayers?>((_, _, position, _) => { positions.Add(position); return $"https://cdn/{Guid.NewGuid():N}.jpg"; });
+
+        var result = await CreateService(userId, templates: TemplateRepository(front, back), batches: batches,
+                rows: MockRows(row), products: MockProducts(product), designImages: MockDesignImages(image), mockupImages: MockRepo<MockupImage>(), compositor: compositor)
+            .GenerateAllAsync(batchJobId, cancellationToken: TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        positions.Should().BeEquivalentTo([new MockupPosition(500, 500, 400, 400), new MockupPosition(550, 650, 200, 200)]);
     }
 
     [TestMethod]

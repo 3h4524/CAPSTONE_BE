@@ -19,8 +19,12 @@ namespace APCS.Application.Features.BatchMockups.Dtos.Request;
 /// not listed prints its template's default: the main area the mock-up's design, the others nothing.
 /// </param>
 /// <param name="TemplatePlacements">
-/// Where this job puts the design on the main print area of the selected templates, keyed by template id. A template
-/// not listed uses its own print area.
+/// Where this job puts the design on the main print area of the selected templates and of their other sides, keyed by
+/// the id of the template or of the side. One not listed uses its own print area; one of any other template is left out.
+/// </param>
+/// <param name="TemplateWraps">
+/// How this job arranges the design on the print of a round product laid flat, keyed by template id. One not listed has it
+/// on both sides of the handle, or on all the places its template has.
 /// </param>
 public sealed record ApplyMockupTemplatesRequestDto(
     IReadOnlyList<Guid> TemplateIds,
@@ -28,4 +32,5 @@ public sealed record ApplyMockupTemplatesRequestDto(
     IReadOnlyDictionary<Guid, IReadOnlyList<string>>? TemplateColors = null,
     IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, string>>? TemplateBackgrounds = null,
     IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, MockupAreaSourceDto>>? AreaSources = null,
-    IReadOnlyDictionary<Guid, MockupTemplatePlacementDto>? TemplatePlacements = null);
+    IReadOnlyDictionary<Guid, MockupTemplatePlacementDto>? TemplatePlacements = null,
+    IReadOnlyDictionary<Guid, IReadOnlyList<WrapItemDto>>? TemplateWraps = null);

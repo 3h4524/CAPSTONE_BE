@@ -199,6 +199,44 @@ public sealed class WorkflowRunServiceTests
     }
 
     [TestMethod]
+    [DataRow("waiting_for_input")]
+    [DataRow("waiting_for_review")]
+    public async Task Retry_PrintifyFailedWhileTheVideoWaitsForTheSeller_RestartsOnlyPrintify(string waiting)
+    {
+        var fixture = new WorkflowTestData();
+        var product = fixture.AddProduct();
+        fixture.AddAsset(product);
+        var workflow = fixture.AddPublishWorkflow(product);
+        var started = (await fixture.RunService.StartAsync(workflow.Id, new(4, "printify-retry"), default)).Value;
+        await fixture.RunService.ActionAsync(started.Id, new(started.Revision, "resume_mockups"), default);
+        var run = fixture.RunRows.Single(x => x.Id == started.Id);
+        var steps = fixture.NodeRows.Where(x => x.WorkflowRunId == run.Id).ToArray();
+        var generate = steps.Single(x => x.NodeType == "generate-video");
+        var review = steps.Single(x => x.NodeType == "review-video");
+        var printify = steps.Single(x => x.NodeType == "publish-printify");
+        // Planning failed (the seller fixes a scene) or the video waits for review, and Printify failed beside it.
+        fixture.JobRows.Clear(); fixture.VideoRows.Clear();
+        if (waiting == "waiting_for_input") { generate.Status = "waiting_for_input"; generate.OutputSnapshot = "{}"; }
+        else { generate.Status = "succeeded"; review.Status = "waiting_for_review"; }
+        run.Status = waiting;
+        printify.Status = "failed"; printify.ErrorMessage = "Printify is down.";
+        fixture.Quotes.Invocations.Clear();
+
+        var result = await fixture.RunService.ActionAsync(run.Id, new(run.Revision, "retry"), default);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        printify.Status.Should().Be("running");
+        printify.Attempt.Should().Be(2);
+        run.Status.Should().Be(waiting);
+        generate.Status.Should().Be(waiting == "waiting_for_input" ? "waiting_for_input" : "succeeded");
+        review.Status.Should().Be(waiting == "waiting_for_input" ? "pending" : "waiting_for_review");
+        // Nothing of the video is planned, queued or paid for by retrying Printify.
+        fixture.JobRows.Should().BeEmpty();
+        fixture.VideoRows.Should().BeEmpty();
+        fixture.Quotes.Invocations.Should().BeEmpty();
+    }
+
+    [TestMethod]
     public async Task ResumeMockups_StartsPrintifyAndTheVideoTogether_RightAfterMockupApproval()
     {
         var fixture = new WorkflowTestData();

@@ -24,9 +24,12 @@ public sealed class BatchService(
     IValidator<SaveProductDto> productValidator,
     IContentModerationService? moderation = null) : IBatchService
 {
-    // The product text that reaches the design prompt, checked before it is saved.
-    private async Task<Error?> ModerateProductAsync(SaveProductDto request, Guid? productId, bool blocklistOnly,
-        CancellationToken cancellationToken)
+    /// <summary>Products an import checks at the same time: each full check may wait on one Gemini call.</summary>
+    internal const int ImportModerationConcurrency = 8;
+
+    // The product text that reaches the design prompt, checked in full (blocklist and Gemini) before it is saved, however
+    // the product arrives: added, edited or imported from a file.
+    private async Task<Error?> ModerateProductAsync(SaveProductDto request, Guid? productId, CancellationToken cancellationToken)
     {
         if (moderation is null) return null;
         var verdict = await moderation.CheckTextAsync(
@@ -34,8 +37,7 @@ public sealed class BatchService(
                 request.ProductDescription, request.DesignText, request.CustomPrompt),
             new ModerationContext(currentUser.UserId, ModerationFeatures.DesignGeneration, ModerationDirection.Input,
                 ModerationSubjects.Product, productId),
-            cancellationToken,
-            blocklistOnly);
+            cancellationToken);
         return verdict.IsBlocked ? ModerationErrors.Blocked(verdict) : null;
     }
 
@@ -222,7 +224,7 @@ public sealed class BatchService(
         var name = request.Name.Trim();
         if (await products.Query().AnyAsync(x => x.BatchId == batchId && x.DeletedAt == null && x.Name.ToLower() == name.ToLower(), cancellationToken))
             return Result.Failure<ProductDto>(Error.Conflict("Products.Duplicate", "A product with this name already exists in this batch."));
-        if (await ModerateProductAsync(request, null, false, cancellationToken) is { } blocked) return Result.Failure<ProductDto>(blocked);
+        if (await ModerateProductAsync(request, null, cancellationToken) is { } blocked) return Result.Failure<ProductDto>(blocked);
         var keywords = NormalizeKeywords(request.Keywords);
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var product = new Product { Id = Guid.NewGuid(), UserId = userId, BatchId = batchId, Name = name,
@@ -249,7 +251,7 @@ public sealed class BatchService(
             .Select(x => x.Name).ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var seenNames = new HashSet<string>(existingNames, StringComparer.OrdinalIgnoreCase);
         var errors = new List<BatchProductImportErrorDto>();
-        var inserted = new List<Product>();
+        var accepted = new List<(int Row, string Name, SaveProductDto Item)>();
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
         for (var index = 0; index < request.Products.Count; index++)
@@ -282,10 +284,23 @@ public sealed class BatchService(
                 continue;
             }
 
-            // The keyword filter only: Gemini checks each product in full before its designs are generated.
-            if (await ModerateProductAsync(item, null, true, cancellationToken) is { } blocked)
+            accepted.Add((row, name, item));
+        }
+
+        // Each product goes through the same full content check as one added by hand, a few at a time so a large file does
+        // not wait on its Gemini calls one after another. A blocked product is reported on its row and left out.
+        var blocked = new Error?[accepted.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, accepted.Count),
+            new ParallelOptions { MaxDegreeOfParallelism = ImportModerationConcurrency, CancellationToken = cancellationToken },
+            async (index, token) => blocked[index] = await ModerateProductAsync(accepted[index].Item, null, token));
+
+        var inserted = new List<Product>();
+        for (var index = 0; index < accepted.Count; index++)
+        {
+            var (row, name, item) = accepted[index];
+            if (blocked[index] is { } blockedError)
             {
-                errors.Add(new BatchProductImportErrorDto(row, name, blocked.Message));
+                errors.Add(new BatchProductImportErrorDto(row, name, blockedError.Message));
                 continue;
             }
 
@@ -296,6 +311,7 @@ public sealed class BatchService(
                 Notes = Clean(item.SourceNotes), InputDescription = BuildInputDescription(name, item.ProductType, niche, keywords, item.ProductDescription),
                 DesiredDesignText = Clean(item.DesignText), CustomPrompt = Clean(item.CustomPrompt), ProcessingStatus = "pending", CreatedAt = now });
         }
+        errors.Sort((left, right) => left.Row.CompareTo(right.Row));
 
         foreach (var product in inserted) await products.AddAsync(product, cancellationToken: cancellationToken);
         if (inserted.Count > 0) await unitOfWork.SaveChangesAsync(cancellationToken);
@@ -315,7 +331,7 @@ public sealed class BatchService(
         var name = request.Name.Trim();
         if (await products.Query().AnyAsync(x => x.Id != productId && x.BatchId == batchId && x.DeletedAt == null && x.Name.ToLower() == name.ToLower(), cancellationToken))
             return Result.Failure<ProductDto>(Error.Conflict("Products.Duplicate", "A product with this name already exists in this batch."));
-        if (await ModerateProductAsync(request, productId, false, cancellationToken) is { } blocked) return Result.Failure<ProductDto>(blocked);
+        if (await ModerateProductAsync(request, productId, cancellationToken) is { } blocked) return Result.Failure<ProductDto>(blocked);
         var keywords = NormalizeKeywords(request.Keywords);
         product.Name = name; product.ProductType = request.ProductType; product.NicheCategory = Clean(request.Niche);
         product.MainKeywords = string.Join(", ", keywords); product.Notes = Clean(request.SourceNotes);

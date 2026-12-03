@@ -12,6 +12,8 @@ namespace APCS.Infrastructure.UnitTests.Services;
 [TestClass]
 public sealed class PrintifyClientHttpTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private readonly List<HttpRequestMessage> requests = [];
     private readonly List<string> bodies = [];
     private Func<HttpRequestMessage, HttpResponseMessage> respond = _ => Json("{}");
@@ -51,6 +53,21 @@ public sealed class PrintifyClientHttpTests
         shops.Should().Equal(new PrintifyShop(5, "Old", "disconnected"), new PrintifyShop(777, "APCSCo", "etsy"));
         requests[0].Headers.Authorization!.Parameter.Should().Be("token");
         Path().Should().Be("/v1/shops.json");
+    }
+
+    [TestMethod]
+    public async Task GetBlueprintsAsync_KeepsTheFirstPictures()
+    {
+        var many = string.Join(',', Enumerable.Range(1, 30).Select(index => $"\"https://img/{index}\""));
+        respond = _ => Json($$"""[{"id":6,"title":"Hoodie","images":[{{many}}]},{"id":7,"title":"Bare","images":[null,""]},{"id":8,"title":"None"}]""");
+
+        var blueprints = await Create().GetBlueprintsAsync("t", default);
+
+        blueprints[0].ImageUrls.Should().Equal(Enumerable.Range(1, 8).Select(index => $"https://img/{index}"));
+        blueprints[0].ImageUrl.Should().Be("https://img/1");
+        blueprints[1].ImageUrls.Should().BeEmpty();
+        blueprints[1].ImageUrl.Should().BeNull();
+        blueprints[2].ImageUrls.Should().BeEmpty();
     }
 
     [TestMethod]
@@ -150,6 +167,22 @@ public sealed class PrintifyClientHttpTests
         placeholders[1].GetProperty("images")[0].GetProperty("scale").GetDouble().Should().Be(0.6);
         placeholders[0].GetProperty("images")[0].GetProperty("angle").GetInt32().Should().Be(20);
         placeholders[1].GetProperty("images")[0].GetProperty("angle").GetInt32().Should().Be(-15);
+    }
+
+    [TestMethod]
+    public async Task CreateProductAsync_PlacedTwiceInOnePrintArea_IsThatAreaWithTwoImages()
+    {
+        respond = _ => Json(ProductJson);
+
+        await Create().CreateProductAsync("t", 777, new PrintifyNewProduct("Cat Mug", "Hot.", ["cat"], 503, 99,
+            [new PrintifyVariantPrice(101, 2499, true)], "img-1", "front", 0.25, 0.2, 0.5,
+            [new PrintifyPlacement("front", 0.25, 0.8, 0.5)]), TestContext.CancellationToken);
+
+        using var body = JsonDocument.Parse(bodies[0]);
+        var placeholders = body.RootElement.GetProperty("print_areas")[0].GetProperty("placeholders");
+        placeholders.GetArrayLength().Should().Be(1);
+        placeholders[0].GetProperty("position").GetString().Should().Be("front");
+        placeholders[0].GetProperty("images").EnumerateArray().Select(image => image.GetProperty("x").GetDouble()).Should().Equal(0.2, 0.8);
     }
 
     [TestMethod]

@@ -1,4 +1,5 @@
 using APCS.Application.Abstractions.Persistence;
+using APCS.Application.Common;
 using APCS.Application.Features.Shops;
 using APCS.Application.Features.Shops.Common;
 using APCS.Application.Features.Shops.Dtos.Request;
@@ -42,10 +43,21 @@ public sealed class WorkflowPublishService(
     ILogger<WorkflowPublishService> logger,
     IListingPace? pace = null,
     IPrintifyMockupMatcher? matcher = null,
-    IWorkflowRunNotifier? runNotifier = null) : IWorkflowPublishService
+    IWorkflowRunNotifier? runNotifier = null,
+    ListingPaceReservations? reservations = null,
+    ISellerSecrets? secrets = null) : IWorkflowPublishService
 {
+    // Runs of one product (one per design) look for the product already made before making it: one at a time, or both would make it.
+    private static readonly KeyedTurns ProductTurns = new();
+
     /// <summary>How often a product Printify is publishing is checked.</summary>
     internal static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// How long a step whose seller's keys this server cannot read is left to the server that can, before this one fails
+    /// it. Servers sharing a database each look for unfinished steps; the one that started the step takes it at once.
+    /// </summary>
+    internal static readonly TimeSpan UnreadableKeysGrace = TimeSpan.FromMinutes(30);
 
     /// <summary>After this long without an Etsy listing the step fails, for the seller to look on Printify.</summary>
     internal static readonly TimeSpan GiveUpAfter = TimeSpan.FromMinutes(15);
@@ -79,8 +91,17 @@ public sealed class WorkflowPublishService(
 
     public async Task<TimeSpan?> ProcessAsync(Guid nodeRunId, CancellationToken cancellationToken)
     {
+        if (await nodes.Query().Where(node => node.Id == nodeRunId).Select(node => (Guid?)node.WorkflowRun.ProductId)
+                .SingleOrDefaultAsync(cancellationToken) is not { } productId)
+            return null;
+        using var turn = await ProductTurns.TakeAsync(productId, cancellationToken);
+        return await ProcessInTurnAsync(nodeRunId, cancellationToken);
+    }
+
+    private async Task<TimeSpan?> ProcessInTurnAsync(Guid nodeRunId, CancellationToken cancellationToken)
+    {
         var snapshot = await nodes.Query().Where(node => node.Id == nodeRunId)
-            .Select(node => new { node.NodeType, node.Status, node.InputSnapshot, node.OutputSnapshot, node.WorkflowRunId, node.Attempt, RunStatus = node.WorkflowRun.Status, node.WorkflowRun.ProductId, node.WorkflowRun.DefinitionSnapshot, node.WorkflowRun.Product.ProductType, node.WorkflowRun.UserId })
+            .Select(node => new { node.NodeType, node.Status, node.InputSnapshot, node.OutputSnapshot, node.WorkflowRunId, node.Attempt, RunStatus = node.WorkflowRun.Status, node.WorkflowRun.ProductId, node.WorkflowRun.DefinitionSnapshot, node.WorkflowRun.Product.ProductType, node.WorkflowRun.UserId, node.UpdatedAt })
             .SingleOrDefaultAsync(cancellationToken);
         if (snapshot is not { Status: "running" } || !WorkflowCapabilityRegistry.PublishSteps.Contains(snapshot.NodeType)
             || !Works(snapshot.NodeType, snapshot.RunStatus))
@@ -88,26 +109,55 @@ public sealed class WorkflowPublishService(
 
         // The step is waiting for the final video to be rendered: the run starts it once the file exists.
         if (IsWaitingForRender(snapshot.OutputSnapshot)) return null;
+        // Another server sharing the database found the step, but the seller's keys were saved with a key ring it does
+        // not have: the step is left to the server that started it. Failed only once none has taken it for a long time.
+        var unreadable = secrets is null ? null : await secrets.UnreadableAsync(snapshot.UserId,
+            snapshot.NodeType == WorkflowCapabilityRegistry.PrintifyStep, AddsEtsyListing(snapshot.NodeType, snapshot.InputSnapshot), cancellationToken);
+        if (unreadable is not null && time.GetUtcNow().UtcDateTime - snapshot.UpdatedAt < UnreadableKeysGrace)
+        {
+            logger.LogInformation("Publish step {NodeRunId} is left to another server: the seller's {Secret} cannot be read here.", nodeRunId, unreadable);
+            return null;
+        }
         var current = ReadState(snapshot.OutputSnapshot);
         Outcome outcome;
-        try
+        // The place this step holds in the shop's pace while its listing is on its way: other steps of the seller run beside it.
+        IDisposable? hold = null;
+        // Failed without trying: no server could read the seller's keys all this time.
+        if (unreadable is not null)
+            outcome = Outcome.Fail(UnreadableMessage(snapshot.NodeType, unreadable));
+        else
         {
-            // A new listing waits its turn instead of failing: the step carries on by itself once the shop may list again.
-            // A product only made on Printify adds no Etsy listing, so it never waits for the shop's pace.
-            if (current.Stage != "publishing" && pace is not null && AddsEtsyListing(snapshot.NodeType, snapshot.InputSnapshot)
-                && await pace.CheckAsync(snapshot.UserId, cancellationToken) is { Allowed: false, RetryAtUtc: { } retryAt }
-                // Without listing content the product stops on Printify, which adds no Etsy listing either.
-                && !(snapshot.NodeType == WorkflowCapabilityRegistry.PrintifyStep && await LacksListingAsync(snapshot.WorkflowRunId, snapshot.ProductId, cancellationToken)))
-                outcome = Outcome.Wait(current, retryAt);
-            else
-            outcome = snapshot.NodeType == "publish-printify"
-                ? await PrintifyAsync(snapshot.WorkflowRunId, snapshot.ProductId, snapshot.InputSnapshot, Source(snapshot.DefinitionSnapshot), snapshot.ProductType, current, cancellationToken)
-                : await EtsyAsync(snapshot.ProductId, snapshot.InputSnapshot, cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            logger.LogError(exception, "Publish step {NodeRunId} stopped unexpectedly.", nodeRunId);
-            outcome = Outcome.Fail("Publishing stopped unexpectedly. Retry this step.");
+            try
+            {
+                // A new listing waits its turn instead of failing: the step carries on by itself once the shop may list again.
+                // A product only made on Printify adds no Etsy listing, so it never waits for the shop's pace.
+                ListingPaceDecision? paced = null;
+                if (current.Stage != "publishing" && pace is not null && AddsEtsyListing(snapshot.NodeType, snapshot.InputSnapshot))
+                {
+                    if (reservations is null)
+                        paced = await pace.CheckAsync(snapshot.UserId, cancellationToken);
+                    else
+                        (paced, hold) = await reservations.ReserveAsync(snapshot.UserId, going => pace.CheckAsync(snapshot.UserId, going, cancellationToken), cancellationToken);
+                }
+                if (paced is { Allowed: false, RetryAtUtc: { } retryAt }
+                    // Without listing content the product stops on Printify, which adds no Etsy listing either.
+                    && !(snapshot.NodeType == WorkflowCapabilityRegistry.PrintifyStep && await LacksListingAsync(snapshot.WorkflowRunId, snapshot.ProductId, cancellationToken)))
+                    outcome = Outcome.Wait(current, retryAt);
+                else
+                outcome = snapshot.NodeType == "publish-printify"
+                    ? await PrintifyAsync(snapshot.WorkflowRunId, snapshot.ProductId, snapshot.InputSnapshot, Source(snapshot.DefinitionSnapshot), snapshot.ProductType, current, cancellationToken)
+                    : await EtsyAsync(snapshot.ProductId, snapshot.InputSnapshot, cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogError(exception, "Publish step {NodeRunId} stopped unexpectedly.", nodeRunId);
+                outcome = Outcome.Fail("Publishing stopped unexpectedly. Retry this step.");
+            }
+            finally
+            {
+                // Sent by now, or not sent at all: either way the pace reads it from the upload logs from here on.
+                hold?.Dispose();
+            }
         }
 
         await using var transaction = await unitOfWork.BeginTransactionAsync(cancellationToken);
@@ -166,6 +216,10 @@ public sealed class WorkflowPublishService(
         };
     }
 
+    internal static string UnreadableMessage(string nodeType, string secret) =>
+        $"{(nodeType == WorkflowCapabilityRegistry.PrintifyStep ? "Push to Printify" : "Publish to Etsy")}: your {secret} was saved on another server and cannot be read here. "
+        + (secret == SellerSecrets.EtsyShop ? "Connect your Etsy shop again on the Shop page" : "Enter the key again on the API Keys page") + ", then retry this step.";
+
     /// <summary>Whether the step adds a listing to the seller's Etsy shop: Publish to Etsy, or Push to Printify publishing to Etsy.</summary>
     internal static bool AddsEtsyListing(string nodeType, string input)
     {
@@ -190,6 +244,7 @@ public sealed class WorkflowPublishService(
         var config = WorkflowJson.Read<PrintifyPublishConfig>(input);
         var fromMockup = false;
         string? madeAs = null;
+        Guid? shownBy = null;
         IReadOnlyList<string> matchWarnings = [];
         if (source is { HasProducts: true })
         {
@@ -211,6 +266,7 @@ public sealed class WorkflowPublishService(
                 config = config.WithSetup(matched.Setup);
                 fromMockup = true;
                 madeAs = matched.Summary;
+                shownBy = matched.MockupId;
                 matchWarnings = matched.Warnings;
             }
             else if (config.BlueprintId is not > 0)
@@ -234,7 +290,7 @@ public sealed class WorkflowPublishService(
         var catalog = await printify.GetCatalogAsync(config.BlueprintId!.Value, config.PrintProviderId!.Value, cancellationToken);
         if (catalog.IsFailure)
             return Outcome.Fail(catalog.Error.Message);
-        var colors = config.Colors!.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var colors = (config.Colors ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var sizes = config.Sizes!.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var variantIds = catalog.Value.Variants
             .Where(variant => (variant.Color is null || colors.Contains(variant.Color)) && (variant.Size is null || sizes.Contains(variant.Size)))
@@ -247,12 +303,12 @@ public sealed class WorkflowPublishService(
 
         // Set on Apply mock-up, the print follows the mock-ups: where and how large the design sits on the garment's front,
         // and on each other side (back, sleeves) the approved mock-ups show it on.
-        var placementMockup = fromMockup ? draft.Value.Mockups.FirstOrDefault() : null;
+        var placementMockup = fromMockup ? shownBy ?? draft.Value.Mockups.Select(mockup => (Guid?)mockup.Id).FirstOrDefault() : null;
         var created = await printify.CreateProductAsync(productId, new CreatePrintifyProductRequestDto(
             design.Id, config.BlueprintId.Value, config.BlueprintTitle, config.PrintProviderId.Value, config.PrintProviderTitle,
             variantIds, draft.Value.Title, string.IsNullOrWhiteSpace(draft.Value.Description) ? draft.Value.ProductName : draft.Value.Description,
             draft.Value.Tags, PrintifyService.DefaultPrice, Position: config.Position,
-            PlacementMockupId: placementMockup?.Id, PrintMockupSides: fromMockup, KeepExistingText: noListing), cancellationToken);
+            PlacementMockupId: placementMockup, PrintMockupSides: fromMockup, KeepExistingText: noListing), cancellationToken);
         if (created.IsFailure)
             return Outcome.Fail(created.Error.Message);
         var product = created.Value;

@@ -2,7 +2,9 @@ using System.Text.Json;
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.BackgroundJobs;
 using APCS.Application.Abstractions.Persistence;
+using APCS.Application.Features.BatchMockups;
 using APCS.Application.Features.BatchMockups.Common;
+using APCS.Application.Features.BatchMockups.Dtos.Response;
 using APCS.Application.Features.Entitlements;
 using APCS.Application.Features.Workflows;
 using APCS.Application.UnitTests.TestSupport;
@@ -595,10 +597,353 @@ public sealed class WorkflowRunGroupServiceTests
         await data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken).WaitAsync(Soon * 2, TestContext.CancellationToken);
 
         data.Lifestyle.Verify(x => x.GenerateForVideoAsync(data.Preview.Id, data.PreviewMockups[0].Id, It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
-        // Approving and starting the videos is done last, in a scope of its own, as the owner: storing, the photo, then that.
-        data.Scopes!.ActedAs.Should().HaveCount(3).And.OnlyContain(x => x == WorkflowTestData.Owner);
+        // Approving and starting the videos is done in scopes of their own, as the owner: storing, the photo, starting the
+        // product once both are done, then letting the group go on.
+        data.Scopes!.ActedAs.Should().HaveCount(4).And.OnlyContain(x => x == WorkflowTestData.Owner);
         data.GroupRows.Single().Status.Should().Be("running");
         data.Base.RunRows.Should().ContainSingle();
+    }
+
+    [TestMethod]
+    [DataRow(true, 6, DisplayName = "Platform keys: as many as the key page allows")]
+    [DataRow(false, WorkflowRunGroupService.ModelPhotoConcurrency, DisplayName = "The Seller's own key: four")]
+    public async Task PrepareAsync_ManyModelPhotos_MakesAsManyAtOnceAsTheKeysAllow(bool platformKeys, int expected)
+    {
+        // Six products, one design each, every one needing its model photo; the platform's one key takes six at a time.
+        var pool = new FakeSystemApiKeyPool("ideogram", ("key-a", 100)) { PerKey = 6 };
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true, systemKeys: platformKeys ? pool : null);
+        data.AddSystemModel();
+        data.QuotesCost(3.20m);
+        for (var i = 1; i <= 5; i++) data.AddDesign(data.AddProduct($"Tee {i}"), 1, approved: false);
+        var (inFlight, most) = (0, 0);
+        var sync = new object();
+        var crowded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        data.Lifestyle.Setup(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Guid productId, Guid garmentId, Guid _, CancellationToken token) =>
+            {
+                lock (sync)
+                {
+                    most = Math.Max(most, ++inFlight);
+                    if (inFlight >= 6) crowded.TrySetResult();
+                }
+                // Each photo waits until all six are being made, or a moment: one held to fewer never gets there.
+                await Task.WhenAny(crowded.Task, Task.Delay(TimeSpan.FromMilliseconds(300), token));
+                lock (sync) inFlight--;
+                return data.MakePhoto(productId, garmentId);
+            });
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.PersonConfig(), gateMode: "auto").Id, new(4, "photos-at-once"),
+            TestContext.CancellationToken)).Value;
+
+        await data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken).WaitAsync(Soon * 2, TestContext.CancellationToken);
+
+        most.Should().Be(expected);
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Exactly(6));
+    }
+
+    [TestMethod]
+    public async Task PrepareAsync_AutoWithAModelPhotoThatFails_StartsTheRunAndSaysWhy()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        data.AddSystemModel();
+        data.QuotesCost(3.20m);
+        var kids = data.AddProduct("Kids Tee");
+        data.AddDesign(kids, 1, approved: false);
+        data.Lifestyle.Setup(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid productId, Guid garmentId, Guid _, CancellationToken _) => productId == kids.Id
+                ? Result.Failure<MockupResponse>(Error.Failure("LifestyleGenerationFailed", "Ideogram could not generate the lifestyle image. Try again."))
+                : data.MakePhoto(productId, garmentId));
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.PersonConfig(), gateMode: "auto").Id, new(4, "photo-fails"),
+            TestContext.CancellationToken)).Value;
+
+        await data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken).WaitAsync(Soon * 2, TestContext.CancellationToken);
+
+        var finished = data.GroupRows.Single();
+        finished.Status.Should().Be("running");
+        // Its scenes show a person, so the kids tee is left out; the seller is also told why its model photo is missing.
+        data.Base.RunRows.Should().ContainSingle().Which.ProductId.Should().Be(data.Preview.Id);
+        finished.ErrorMessage.Should().StartWith("Left out of the run: Kids Tee")
+            .And.Contain("Kids Tee · Design 1: its model photo could not be made. Ideogram could not generate");
+    }
+
+    [TestMethod]
+    public async Task PrepareAsync_AutoWithScopes_StartsAProductsRunWhileAnotherProductIsStillBeingMadeReady()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        data.AddSystemModel();
+        data.QuotesCost(3.20m);
+        var kids = data.AddProduct("Kids Tee");
+        data.AddDesign(kids, 1, approved: false);
+        // Passed through to the service, telling when the first product's runs have started.
+        var previewStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scoped = new Mock<IWorkflowRunGroupService>();
+        scoped.Setup(x => x.StartReadyProductAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Guid groupId, Guid productId, CancellationToken token) =>
+            {
+                await data.Service.StartReadyProductAsync(groupId, productId, token);
+                if (productId == data.Preview.Id) previewStarted.TrySetResult();
+            });
+        scoped.Setup(x => x.FinishPreparingAsync(It.IsAny<Guid>(), It.IsAny<bool>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .Returns((Guid groupId, bool auto, IReadOnlyList<string> problems, CancellationToken token) =>
+                data.Service.FinishPreparingAsync(groupId, auto, problems, token));
+        data.Scopes!.Services[typeof(IWorkflowRunGroupService)] = scoped.Object;
+        Guid[]? runsMeanwhile = null;
+        string? statusMeanwhile = null;
+        data.Lifestyle.Setup(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Guid productId, Guid garmentId, Guid _, CancellationToken token) =>
+            {
+                if (productId == kids.Id)
+                {
+                    // The kids tee's model photo takes long: the other product does not wait for it.
+                    await previewStarted.Task.WaitAsync(Soon, token);
+                    runsMeanwhile = data.Base.RunRows.Select(x => x.ProductId).ToArray();
+                    statusMeanwhile = data.GroupRows.Single().Status;
+                }
+                return data.MakePhoto(productId, garmentId);
+            });
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.PersonConfig(), gateMode: "auto").Id, new(4, "product-by-product"),
+            TestContext.CancellationToken)).Value;
+
+        await data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken).WaitAsync(Soon * 2, TestContext.CancellationToken);
+
+        runsMeanwhile.Should().Equal(data.Preview.Id);
+        // Its export may not go before the kids tee's run exists, so the group waits at Mockup Approval until then.
+        statusMeanwhile.Should().Be("waiting_for_targets");
+        var finished = data.GroupRows.Single();
+        finished.Status.Should().Be("running");
+        finished.ErrorMessage.Should().BeNull();
+        data.Base.RunRows.Select(x => x.ProductId).Should().BeEquivalentTo([data.Preview.Id, kids.Id]);
+        data.Base.RunRows.Select(x => x.IdempotencyKey).Should().OnlyHaveUniqueItems();
+        data.Base.RunRows.Should().OnlyContain(x => x.Status == "queued");
+    }
+
+    [TestMethod]
+    public async Task StartAsync_WhileTheDesignsAreBeingMade_FollowsThem()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        var job = data.DesignJob(data.Preview);
+
+        var result = await data.Service.StartAsync(data.AddWorkflow(gateMode: "auto").Id, new(4, "early", job.Id), TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        data.StartQueue!.Requests.Should().ContainSingle().Which.AutoApprove.Should().BeTrue();
+    }
+
+    [TestMethod]
+    [DataRow("manual", true)]
+    [DataRow("auto", false)]
+    public async Task StartAsync_WhileTheDesignsAreBeingMade_RefusedWhenItCannotFollowThem(string gateMode, bool mockupsAllowed)
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        var job = data.DesignJob(data.Preview);
+        data.JobMockups.Setup(x => x.CanMakeAsDesignsFinishAsync(job.Id, WorkflowRunGroupService.MaximumTargets, It.IsAny<CancellationToken>())).ReturnsAsync(mockupsAllowed);
+
+        var result = await data.Service.StartAsync(data.AddWorkflow(gateMode: gateMode).Id, new(4, "early", job.Id), TestContext.CancellationToken);
+
+        result.Error.Code.Should().Be("DesignsNotReady");
+        data.GroupRows.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task StartAsync_AgainWhileTheDesignsAreBeingMade_ReturnsTheRunThatFollowsThem()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        var job = data.DesignJob(data.Preview);
+        var workflow = data.AddWorkflow(gateMode: "auto");
+        var first = await data.Service.StartAsync(workflow.Id, new(4, "one", job.Id), TestContext.CancellationToken);
+
+        var second = await data.Service.StartAsync(workflow.Id, new(4, "two", job.Id), TestContext.CancellationToken);
+
+        second.Value.Id.Should().Be(first.Value.Id);
+        data.GroupRows.Should().ContainSingle();
+    }
+
+    [TestMethod]
+    public async Task PrepareAsync_StartedWithItsDesigns_StartsAProductsRunWhileAnotherDesignIsStillBeingMade()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        data.AddSystemModel();
+        data.QuotesCost(3.20m);
+        data.ModelPhotosSucceed();
+        var kids = data.AddProduct("Kids Tee");
+        var job = data.DesignJob(data.Preview, kids);
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.PersonConfig(), gateMode: "auto").Id, new(4, "with-designs", job.Id),
+            TestContext.CancellationToken)).Value;
+        var preparing = data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken);
+
+        data.DesignDone(job, data.Preview);
+        await data.AdvanceUntilAsync(() => data.Base.RunRows.Count > 0);
+        data.Base.RunRows.Should().ContainSingle().Which.ProductId.Should().Be(data.Preview.Id);
+        job.Status.Should().Be("running", "the kids tee's design is still being made");
+        data.GroupRows.Single().Status.Should().Be("waiting_for_targets");
+
+        data.AddDesign(kids, 1, approved: false);
+        data.DesignDone(job, kids);
+        job.Status = "completed";
+        await data.AdvanceUntilAsync(() => preparing.IsCompleted);
+        await preparing;
+
+        data.GroupRows.Single().Status.Should().Be("running");
+        data.Base.RunRows.Select(x => x.ProductId).Should().BeEquivalentTo([data.Preview.Id, kids.Id]);
+        data.Base.RunRows.Select(x => x.IdempotencyKey).Should().OnlyHaveUniqueItems();
+        foreach (var product in new[] { data.Preview, kids })
+        {
+            data.Lifestyle.Verify(x => x.GenerateForVideoAsync(product.Id, It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
+            data.Imports.Verify(x => x.ImportAsync(product.Id, It.IsAny<CancellationToken>()), Times.Once);
+        }
+    }
+
+    [TestMethod]
+    public async Task PrepareAsync_StartedWithItsDesigns_TriesAFailedModelPhotoOnceOnly()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        data.AddSystemModel();
+        data.QuotesCost(3.20m);
+        data.Lifestyle.Setup(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Failure<MockupResponse>(Error.Validation("Ideogram refused.")));
+        var job = data.DesignJob(data.Preview);
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.PersonConfig(), gateMode: "auto").Id, new(4, "photo-fails", job.Id),
+            TestContext.CancellationToken)).Value;
+        var preparing = data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken);
+        data.DesignDone(job, data.Preview);
+        job.Status = "completed";
+
+        await data.AdvanceUntilAsync(() => preparing.IsCompleted);
+        await preparing;
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
+        data.GroupRows.Single().ErrorMessage.Should().Contain("Ideogram refused.");
+    }
+
+    [TestMethod]
+    public async Task PrepareAsync_StartedWithItsDesigns_MockupsRefusedMeanwhile_StartsThemOnceTheDesignsAreDone()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        var job = data.DesignJob(data.Preview);
+        data.JobMockups.Setup(x => x.GenerateForFinishedDesignsAsync(job.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Failure<GenerateAllMockupsResultDto>(Error.Validation("Not now.")));
+        var group = (await data.Service.StartAsync(data.AddWorkflow(gateMode: "auto").Id, new(4, "refused", job.Id), TestContext.CancellationToken)).Value;
+        var preparing = data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken);
+        data.DesignDone(job, data.Preview);
+        job.Status = "completed";
+
+        await data.AdvanceUntilAsync(() => preparing.IsCompleted);
+        await preparing;
+
+        data.GroupRows.Single().Status.Should().Be("running");
+        data.Base.RunRows.Should().ContainSingle();
+    }
+
+    [TestMethod]
+    public async Task PrepareAsync_StoppedWhileTheDesignsAreBeingMade_MakesNothingMore()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        data.AddSystemModel();
+        var job = data.DesignJob(data.Preview);
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.PersonConfig(), gateMode: "auto").Id, new(4, "stopped", job.Id),
+            TestContext.CancellationToken)).Value;
+        var preparing = data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken);
+        (await data.Service.CancelAsync(group.Id, new(1), TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+        data.DesignDone(job, data.Preview);
+
+        await data.AdvanceUntilAsync(() => preparing.IsCompleted);
+        await preparing;
+
+        data.GroupRows.Single().Status.Should().Be("cancelled");
+        data.Base.RunRows.Should().BeEmpty();
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task PrepareAsync_NoDesignCouldBeMade_WaitsAndSaysWhyInsteadOfRunningOnOlderMockups()
+    {
+        var data = new RunGroupTestData(previewApproved: true, background: true, scopes: true);
+        var job = data.DesignJob(data.Preview);
+        var group = (await data.Service.StartAsync(data.AddWorkflow(gateMode: "auto").Id, new(4, "failed", job.Id), TestContext.CancellationToken)).Value;
+        var preparing = data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken);
+        data.DesignDone(job, data.Preview, "failed");
+        job.Status = "failed";
+
+        await data.AdvanceUntilAsync(() => preparing.IsCompleted);
+        await preparing;
+
+        data.Base.RunRows.Should().BeEmpty();
+        data.GroupRows.Single().Status.Should().Be("waiting_for_targets");
+        data.GroupRows.Single().ErrorMessage.Should().Contain("None of the designs could be made");
+        data.StartQueue!.IsPending(group.Id).Should().BeFalse();
+    }
+
+    [TestMethod]
+    public async Task ConfirmAsync_WhileTheDesignsAreBeingMade_IsRefusedSoNoProductIsLeftOut()
+    {
+        var data = new RunGroupTestData(background: true, scopes: true);
+        var job = data.DesignJob(data.Preview, data.AddProduct("Kids Tee"));
+        var group = (await data.Service.StartAsync(data.AddWorkflow(gateMode: "auto").Id, new(4, "continue", job.Id), TestContext.CancellationToken)).Value;
+
+        var result = await data.Service.ConfirmAsync(group.Id, new(1), TestContext.CancellationToken);
+
+        result.Error.Code.Should().Be("DesignsNotReady");
+        data.Base.RunRows.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task PrepareAsync_AutoWithMoreDesignsThanOneRunMakes_StartsNoneOfThemAndSaysWhy()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true, scopes: true);
+        for (var index = 0; index < WorkflowRunGroupService.MaximumTargets; index++)
+            data.AddDesign(data.AddProduct($"Tee {index}"), 1, approved: false);
+        var group = (await data.Service.StartAsync(data.AddWorkflow(gateMode: "auto").Id, new(4, "too-many"), TestContext.CancellationToken)).Value;
+
+        await data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken);
+
+        // As when every product was made ready first: none of them starts, rather than the first ten ready.
+        data.Base.RunRows.Should().BeEmpty();
+        data.GroupRows.Single().Status.Should().Be("waiting_for_targets");
+        data.GroupRows.Single().ErrorMessage.Should().Contain("at most");
+    }
+
+    [TestMethod]
+    public async Task ConfirmAsync_SomeProductsStartedOnTheirOwn_StartsOnlyTheOthersAndTheGroupGoesOn()
+    {
+        var data = new RunGroupTestData();
+        var kids = data.AddProduct("Kids Tee");
+        data.AddDesign(kids, 1, approved: true);
+        var group = await data.StartAsync();
+        await data.Service.StartReadyProductAsync(group.Id, data.Preview.Id, TestContext.CancellationToken);
+        data.Base.RunRows.Should().ContainSingle().Which.ProductId.Should().Be(data.Preview.Id);
+        data.GroupRows.Single().Status.Should().Be("waiting_for_targets");
+
+        // The API restarted before the kids tee started: Continue starts it, and only it.
+        var result = await data.Service.ConfirmAsync(group.Id, new(data.GroupRows.Single().Revision), TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        data.Base.RunRows.Select(x => x.ProductId).Should().BeEquivalentTo([data.Preview.Id, kids.Id]);
+        data.Base.RunRows.Select(x => x.IdempotencyKey).Should().OnlyHaveUniqueItems();
+        result.Value.Status.Should().Be("running");
+        result.Value.Targets.Should().HaveCount(2).And.OnlyContain(x => x.RunId != null);
+    }
+
+    [TestMethod]
+    public async Task ExportOfARunWhoseGroupIsStillStartingItsRuns_WaitsUntilTheGroupGoesOn()
+    {
+        var data = new RunGroupTestData();
+        var (group, first, second) = await GroupAtReviewAsync(data, "approved", "approved");
+        foreach (var run in new[] { first, second })
+        {
+            data.Base.NodeRows.Single(x => x.WorkflowRunId == run.Id && x.NodeType == "review-video").Status = "succeeded";
+            run.Status = "running";
+        }
+        group.Status = "waiting_for_targets";
+
+        await data.Base.Runtime.AdvanceAsync(first, TestContext.CancellationToken);
+
+        // Another product's run may still be added: the package is not made yet.
+        data.Base.JobRows.Should().NotContain(x => x.Kind == "export_zip");
+        data.Base.NodeRows.Single(x => x.WorkflowRunId == first.Id && x.NodeType == "export-zip").Status.Should().Be("pending");
+
+        group.Status = "running";
+        await data.Base.Runtime.AdvanceAsync(first, TestContext.CancellationToken);
+
+        data.Base.JobRows.Should().ContainSingle(x => x.Kind == "export_zip").Which.WorkflowRunId.Should().Be(first.Id);
     }
 
     [TestMethod]
@@ -697,6 +1042,167 @@ public sealed class WorkflowRunGroupServiceTests
         var started = (await data.Service.StartAsync(data.AddWorkflow(data.AiConfig()).Id, new(4, "no-person"), default)).Value;
 
         started.Targets.Should().ContainSingle().Which.ModelPhoto.Should().BeNull();
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ModelPhotoChosenOnApplyMockup_DressesItInEachDesignOnce()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var mine = data.AddOwnModel();
+        data.ModelPhotosSucceed();
+        var other = data.AddProduct("Birth Month Blooms");
+        var (_, otherMockups) = data.AddDesign(other, 1, approved: false);
+        // The video shows no person: the photos are made because Apply mock-up asks for them.
+        var workflow = data.AddWorkflow();
+        RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["tshirt"] = mine.Id });
+
+        var started = await data.Service.StartAsync(workflow.Id, new(4, "chosen-photo"), default);
+
+        started.IsSuccess.Should().BeTrue(started.IsFailure ? started.Error.Message : null);
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(data.Preview.Id, data.PreviewMockups[0].Id, mine.Id, It.IsAny<CancellationToken>()), Times.Once);
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(other.Id, otherMockups[0].Id, mine.Id, It.IsAny<CancellationToken>()), Times.Once);
+        started.Value.Targets.Should().HaveCount(2).And.OnlyContain(x => x.ModelPhoto == ModelPhotoStates.Ready);
+        started.Value.Notice.Should().BeNull();
+
+        // Continue finds every design photographed: nothing is paid for twice.
+        await data.Service.ConfirmAsync(started.Value.Id, new(1), default);
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ModelPhotoChosenForAnotherProductType_LeavesTheDesignWithoutOne()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var mine = data.AddOwnModel();
+        data.ModelPhotosSucceed();
+        var mug = data.AddProduct("Mug");
+        mug.ProductType = "mug";
+        data.AddDesign(mug, 1, approved: false);
+        var workflow = data.AddWorkflow();
+        RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["tshirt"] = mine.Id });
+
+        var started = (await data.Service.StartAsync(workflow.Id, new(4, "tshirt-only"), default)).Value;
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(mug.Id, It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        started.Targets.Single(x => x.ProductId == mug.Id).ModelPhoto.Should().BeNull();
+        started.Targets.Single(x => x.ProductId == data.Preview.Id).ModelPhoto.Should().Be(ModelPhotoStates.Ready);
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ModelPhotoChosenForAMug_MakesNoneAndSaysNothing()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var mine = data.AddOwnModel();
+        data.ModelPhotosSucceed();
+        data.Preview.ProductType = "mug";
+        var workflow = data.AddWorkflow();
+        RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["mug"] = mine.Id });
+
+        var started = (await data.Service.StartAsync(workflow.Id, new(4, "mug-photo"), TestContext.CancellationToken)).Value;
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        started.Targets.Should().ContainSingle().Which.ModelPhoto.Should().BeNull();
+        started.Notice.Should().BeNull();
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ScenesWithAPersonOfAToteBag_DressesTheSystemsTshirtModel()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var model = data.AddSystemModel();
+        data.ModelPhotosSucceed();
+        data.Preview.ProductType = "tote_bag";
+        var workflow = data.AddWorkflow(data.PersonConfig());
+
+        (await data.Service.StartAsync(workflow.Id, new(4, "tote-person"), TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(data.Preview.Id, data.PreviewMockups[0].Id, model.Id, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ModelPhotoChosenWithoutAVideo_IsMadeForTheMockupApproval()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true);
+        var mine = data.AddOwnModel();
+        data.ModelPhotosSucceed();
+        var workflow = data.AddWorkflow();
+        workflow.Definition = WorkflowJson.Write(WorkflowTestData.PublishWithoutVideoDefinition(data.Preview));
+        RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["tshirt"] = mine.Id });
+
+        var started = (await data.Service.StartAsync(workflow.Id, new(4, "no-video-photo"), default)).Value;
+        started.Targets.Should().ContainSingle().Which.ModelPhoto.Should().Be(ModelPhotoStates.Pending);
+
+        await data.Service.PrepareAsync(started.Id, autoApprove: false, default);
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(data.Preview.Id, data.PreviewMockups[0].Id, mine.Id, It.IsAny<CancellationToken>()), Times.Once);
+        (await data.Service.GetAsync(started.Id, default)).Value.Targets.Should().ContainSingle().Which.ModelPhoto.Should().Be(ModelPhotoStates.Ready);
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ScenesWithAPersonAndAChosenModelPhoto_DressesTheChosenOne()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        data.AddSystemModel();
+        var mine = data.AddOwnModel();
+        data.ModelPhotosSucceed();
+        var workflow = data.AddWorkflow(data.PersonConfig());
+        RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["tshirt"] = mine.Id });
+
+        (await data.Service.StartAsync(workflow.Id, new(4, "person-chosen"), default)).IsSuccess.Should().BeTrue();
+
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(data.Preview.Id, It.IsAny<Guid>(), mine.Id, It.IsAny<CancellationToken>()), Times.Once);
+        data.Lifestyle.Verify(x => x.GenerateForVideoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ModelPhotoChosenOnAPlanWithoutLifestyleImages_IsRefusedBeforeAnythingStarts()
+    {
+        var data = new RunGroupTestData(previewApproved: false, entitlements: TestEntitlements.Plan());
+        var mine = data.AddOwnModel();
+        var workflow = data.AddWorkflow();
+        workflow.Definition = WorkflowJson.Write(WorkflowTestData.PublishWithoutVideoDefinition(data.Preview));
+        RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["tshirt"] = mine.Id });
+
+        var started = await data.Service.StartAsync(workflow.Id, new(4, "locked"), default);
+
+        started.IsFailure.Should().BeTrue();
+        data.GroupRows.Should().BeEmpty();
+        data.Lifestyle.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ChosenModelPhotoNoLongerAvailable_IsRefusedBeforeAnythingStarts()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var gone = data.AddOwnModel();
+        gone.IsActive = false;
+        var someoneElses = data.AddSystemModel("Theirs");
+        someoneElses.UserId = Guid.NewGuid();
+        var workflow = data.AddWorkflow();
+
+        foreach (var id in new[] { gone.Id, someoneElses.Id })
+        {
+            RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["tshirt"] = id });
+            var started = await data.Service.StartAsync(workflow.Id, new(4, $"gone-{id}"), default);
+
+            started.IsFailure.Should().BeTrue();
+            started.Error.Message.Should().Contain("no longer available");
+        }
+        data.GroupRows.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ModelPhotoChoiceWithoutAPhoto_IsInvalid()
+    {
+        var data = new RunGroupTestData(previewApproved: false);
+        var workflow = data.AddWorkflow();
+        RunGroupTestData.ChooseModelPhotos(workflow, new Dictionary<string, Guid> { ["tshirt"] = Guid.Empty });
+
+        var started = await data.Service.StartAsync(workflow.Id, new(4, "empty-choice"), default);
+
+        started.IsFailure.Should().BeTrue();
+        started.Error.Type.Should().Be(ErrorType.Validation);
+        data.GroupRows.Should().BeEmpty();
     }
 
     [TestMethod]
@@ -854,6 +1360,26 @@ public sealed class WorkflowRunGroupServiceTests
     }
 
     [TestMethod]
+    public async Task GetAsync_DesignWritingItsListing_ReportsTheListingStepForTheCanvas()
+    {
+        var data = new RunGroupTestData();
+        data.Base.ListingSucceeds();
+        var group = await data.StartAsync();
+        await data.Service.ConfirmAsync(group.Id, new(1), default);
+        var run = data.Base.RunRows.Single();
+        data.Base.AddListingStep(run);
+        var claim = (await data.GroupPlanner.ClaimNextAsync(_ => { }, default))!;
+
+        var writing = (await data.Service.GetAsync(group.Id, default)).Value.Targets.Single().Listing;
+        await data.GroupPlanner.WriteListingAsync(claim, _ => { }, default);
+        var written = (await data.Service.GetAsync(group.Id, default)).Value.Targets.Single().Listing;
+
+        writing.Should().NotBeNull();
+        (writing!.Status, writing.Stage).Should().Be(("running", WorkflowRuntime.WritingListingStage));
+        written!.Status.Should().Be("succeeded");
+    }
+
+    [TestMethod]
     public async Task PlannerWriteListingAsync_RunWithAVideo_SendsTheVideoFirstAndHoldsPrintifyUntilTheListingIsWritten()
     {
         var data = new RunGroupTestData();
@@ -880,6 +1406,32 @@ public sealed class WorkflowRunGroupServiceTests
         actingAs.Should().Be(WorkflowTestData.Owner);
         listing.Status.Should().Be("succeeded");
         printify.Status.Should().Be("running");
+    }
+
+    [TestMethod]
+    [DataRow("waiting_for_review")]
+    [DataRow("waiting_for_input")]
+    public async Task PlannerWriteListingAsync_RunWaitsForTheSeller_StartsPrintifyWithoutAdvancingTheVideo(string waiting)
+    {
+        var data = new RunGroupTestData();
+        data.Base.ListingSucceeds();
+        var group = await data.StartAsync();
+        await data.Service.ConfirmAsync(group.Id, new(1), default);
+        var run = data.Base.RunRows.Single();
+        data.Base.AddListingStep(run);
+        var printify = AddPrintifyStep(data, run);
+        var claim = (await data.GroupPlanner.ClaimNextAsync(_ => { }, default))!;
+        // The video went on to wait for the seller before the listing was written: with the final render deferred (the
+        // default), Standard scenes end Generate Video at once.
+        run.Status = waiting;
+        var review = Step(data, run, "review-video");
+        var reviewStatus = review.Status;
+
+        await data.GroupPlanner.WriteListingAsync(claim, _ => { }, default);
+
+        printify.Status.Should().Be("running", "Push to Printify waited only for the listing, not for the video");
+        run.Status.Should().Be(waiting);
+        review.Status.Should().Be(reviewStatus);
     }
 
     [TestMethod]
@@ -1054,6 +1606,69 @@ public sealed class WorkflowRunGroupServiceTests
     }
 
     [TestMethod]
+    public async Task ResumeAsync_StoppedWhileItsDesignsStartedOneByOne_WaitsAtMockupApprovalSoTheOthersStillStart()
+    {
+        var data = new RunGroupTestData();
+        var kids = data.AddProduct("Kids Tee");
+        data.AddDesign(kids, 1, approved: true);
+        var group = await data.StartAsync();
+        await data.Service.StartReadyProductAsync(group.Id, data.Preview.Id, TestContext.CancellationToken);
+        var started = data.Base.RunRows.Single();
+
+        // Stopped before the kids tee was ready.
+        var stopped = (await data.Service.CancelAsync(group.Id, new(data.GroupRows.Single().Revision), TestContext.CancellationToken)).Value;
+        started.Status.Should().Be("cancelled");
+        data.GroupRows.Single().CompletedAt.Should().BeNull();
+
+        var resumed = await data.Service.ResumeAsync(group.Id, new(stopped.Revision), TestContext.CancellationToken);
+
+        resumed.IsSuccess.Should().BeTrue(resumed.IsFailure ? resumed.Error.Message : null);
+        resumed.Value.Status.Should().Be("waiting_for_targets");
+        started.Status.Should().Be("queued");
+        // Continue starts the kids tee, and only it.
+        var confirmed = await data.Service.ConfirmAsync(group.Id, new(resumed.Value.Revision), TestContext.CancellationToken);
+        confirmed.Value.Status.Should().Be("running");
+        data.Base.RunRows.Select(x => x.ProductId).Should().BeEquivalentTo([data.Preview.Id, kids.Id]);
+    }
+
+    [TestMethod]
+    public async Task ResumeAsync_AutomaticGroupStoppedWhileGettingReady_GoesOnGettingReadyByItself()
+    {
+        var data = new RunGroupTestData(previewApproved: false, background: true);
+        var kids = data.AddProduct("Kids Tee");
+        data.AddDesign(kids, 1, approved: false);
+        var group = (await data.Service.StartAsync(data.AddWorkflow(gateMode: "auto").Id, new(4, "stop-resume"), TestContext.CancellationToken)).Value;
+        // The worker took it up and had started the first product when the seller pressed Stop.
+        data.StartQueue!.Done(group.Id);
+        await data.Service.StartReadyProductAsync(group.Id, data.Preview.Id, TestContext.CancellationToken);
+        var stopped = (await data.Service.CancelAsync(group.Id, new(data.GroupRows.Single().Revision), TestContext.CancellationToken)).Value;
+
+        var resumed = (await data.Service.ResumeAsync(group.Id, new(stopped.Revision), TestContext.CancellationToken)).Value;
+
+        resumed.Status.Should().Be("waiting_for_targets");
+        resumed.Preparing.Should().BeTrue();
+        data.StartQueue.Requests.Should().HaveCount(2).And.OnlyContain(x => x.GroupId == group.Id && x.AutoApprove);
+
+        await data.Service.PrepareAsync(group.Id, autoApprove: true, TestContext.CancellationToken);
+
+        data.GroupRows.Single().Status.Should().Be("running");
+        data.Base.RunRows.Select(x => x.ProductId).Should().BeEquivalentTo([data.Preview.Id, kids.Id]);
+    }
+
+    [TestMethod]
+    public async Task CancelAsync_GroupWhoseRunsStarted_KeepsWhenItStoppedAndResumesRunning()
+    {
+        var data = new RunGroupTestData();
+        var group = await data.StartAsync();
+        await data.Service.ConfirmAsync(group.Id, new(group.Revision), TestContext.CancellationToken);
+
+        var stopped = (await data.Service.CancelAsync(group.Id, new(data.GroupRows.Single().Revision), TestContext.CancellationToken)).Value;
+
+        data.GroupRows.Single().CompletedAt.Should().Be(WorkflowTestData.Now.UtcDateTime);
+        (await data.Service.ResumeAsync(group.Id, new(stopped.Revision), TestContext.CancellationToken)).Value.Status.Should().Be("running");
+    }
+
+    [TestMethod]
     public async Task ResumeAsync_GroupThatIsNotStopped_IsRefused()
     {
         var data = new RunGroupTestData();
@@ -1088,6 +1703,25 @@ public sealed class WorkflowRunGroupServiceTests
         generate.Attempt.Should().Be(attempt + 1);
         WorkflowJson.Read<GenerateVideoConfig>(generate.InputSnapshot).AiScenes![0].DurationSeconds.Should().Be(7);
         data.GroupRows.Single().Status.Should().Be("running");
+    }
+
+    [TestMethod]
+    public async Task ResumeAsync_OneDesignsRunOfAGroupStoppedAtMockupApproval_BringsTheGroupBackThere()
+    {
+        var data = new RunGroupTestData();
+        var kids = data.AddProduct("Kids Tee");
+        data.AddDesign(kids, 1, approved: true);
+        var group = await data.StartAsync();
+        await data.Service.StartReadyProductAsync(group.Id, data.Preview.Id, TestContext.CancellationToken);
+        await data.GroupPlanner.AdvanceNextAsync(_ => { }, TestContext.CancellationToken);
+        await data.Service.CancelAsync(group.Id, new(data.GroupRows.Single().Revision), TestContext.CancellationToken);
+        var run = data.Base.RunRows.Single();
+
+        var result = await data.RunService.ActionAsync(run.Id, new(run.Revision, "resume"), TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        // The kids tee never started: the group waits at Mockup Approval for it, and its exports with it.
+        data.GroupRows.Single().Status.Should().Be("waiting_for_targets");
     }
 
     [TestMethod]
@@ -1359,15 +1993,16 @@ public sealed class WorkflowRunGroupServiceTests
     private sealed class RunGroupTestData
     {
         public WorkflowTestData Base { get; } = new();
-        public List<WorkflowRunGroup> GroupRows { get; } = [];
+        public List<WorkflowRunGroup> GroupRows => Base.RunGroupRows;
         public List<BatchJob> BatchJobRows { get; } = [];
         public List<BatchJobProduct> JobProductRows { get; } = [];
         public List<DesignImage> DesignRows { get; } = [];
-        public TestEntitlements Entitlements { get; } = TestEntitlements.AllowAll();
+        public TestEntitlements Entitlements { get; }
         public Mock<IRunGroupPlannerQueue> Planner { get; } = new();
         public Mock<IWorkflowRunNotifier> Notifier { get; } = new();
         public Mock<ILifestyleMockupService> Lifestyle { get; } = new();
         public Mock<IGeneratedMockupSourceService> Imports { get; } = new();
+        public Mock<IMockupTemplateService> JobMockups { get; } = new();
 
         /// <summary>The scopes the background uses to store the mock-ups and make the model photos side by side; null takes turns in one.</summary>
         public FakeOwnerScopes? Scopes { get; }
@@ -1386,8 +2021,10 @@ public sealed class WorkflowRunGroupServiceTests
         public FakeStartQueue? StartQueue { get; }
 
         public RunGroupTestData(bool previewApproved = true, bool background = false,
-            APCS.Application.Abstractions.Moderation.IContentModerationService? moderation = null, bool scopes = false)
+            APCS.Application.Abstractions.Moderation.IContentModerationService? moderation = null, bool scopes = false,
+            TestEntitlements? entitlements = null, APCS.Application.Abstractions.AI.ISystemApiKeyPool? systemKeys = null)
         {
+            Entitlements = entitlements ?? TestEntitlements.AllowAll();
             Scopes = scopes ? new FakeOwnerScopes() : null;
             StartQueue = background ? new FakeStartQueue() : null;
             var groups = WorkflowTestData.Repository(GroupRows, x => x.Id);
@@ -1408,12 +2045,16 @@ public sealed class WorkflowRunGroupServiceTests
                 Entitlements, Base.Storage.Object, Base.Time, Planner.Object, Notifier.Object, quotes: Base.Quotes.Object,
                 lifestyle: Lifestyle.Object, mockupTemplates: WorkflowTestData.Repository(TemplateRows, x => x.Id).Object,
                 startQueue: StartQueue, videos: Base.Videos.Object, moderation: moderation,
-                generatedMockups: Imports.Object, ownerScopes: Scopes);
+                generatedMockups: Imports.Object, ownerScopes: Scopes, systemKeys: systemKeys);
             if (Scopes is not null)
             {
                 Scopes.Services[typeof(IGeneratedMockupSourceService)] = Imports.Object;
                 Scopes.Services[typeof(ILifestyleMockupService)] = Lifestyle.Object;
                 Scopes.Services[typeof(IWorkflowRunGroupService)] = Service;
+                Scopes.Services[typeof(IMockupTemplateService)] = JobMockups.Object;
+                JobMockups.Setup(x => x.CanMakeAsDesignsFinishAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+                JobMockups.Setup(x => x.GenerateForFinishedDesignsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(Result.Success(new GenerateAllMockupsResultDto(0, 0, 0, [], [])));
             }
             GroupPlanner = new(Base.State.Object, Base.Unit.Object, Base.Runtime, Base.Time);
             RunService = new(user.Object, Base.Workflows.Object, Base.Runs.Object, Base.Nodes.Object, Base.Products.Object, Base.Videos.Object,
@@ -1422,6 +2063,30 @@ public sealed class WorkflowRunGroupServiceTests
                 targetResolver: resolver);
             Preview = AddProduct("DAVIES T-Shirt");
             (PreviewDesign, PreviewMockups) = AddDesign(Preview, 0, previewApproved);
+        }
+
+        /// <summary>A design job of the batch, still generating a design for each of the products.</summary>
+        public BatchJob DesignJob(params Product[] designed)
+        {
+            var job = new BatchJob { Id = Guid.NewGuid(), UserId = WorkflowTestData.Owner, BatchId = BatchId, Name = "Designs", Status = "running", Config = "{}" };
+            BatchJobRows.Add(job);
+            JobProductRows.AddRange(designed.Select(product => new BatchJobProduct
+                { Id = Guid.NewGuid(), BatchJobId = job.Id, ProductId = product.Id, Status = "generating_image" }));
+            return job;
+        }
+
+        public void DesignDone(BatchJob job, Product product, string status = "approved") =>
+            JobProductRows.Single(x => x.BatchJobId == job.Id && x.ProductId == product.Id).Status = status;
+
+        /// <summary>Lets the checks for finished designs come round until something happened.</summary>
+        public async Task AdvanceUntilAsync(Func<bool> happened)
+        {
+            for (var round = 0; !happened(); round++)
+            {
+                round.Should().BeLessThan(500, "the run being made ready should have got there");
+                Base.Time.Advance(WorkflowRunGroupService.DesignsCheckEvery);
+                await Task.Delay(10);
+            }
         }
 
         public Product AddProduct(string name)
@@ -1487,6 +2152,26 @@ public sealed class WorkflowRunGroupServiceTests
             };
             TemplateRows.Add(model);
             return model;
+        }
+
+        /// <summary>A model photo of the seller's own for t-shirts.</summary>
+        public MockupTemplate AddOwnModel(string name = "Mia")
+        {
+            var model = AddSystemModel(name);
+            model.UserId = WorkflowTestData.Owner;
+            return model;
+        }
+
+        /// <summary>Chooses these model photos on the workflow's Apply mock-up node, by product type.</summary>
+        public static void ChooseModelPhotos(Workflow workflow, IReadOnlyDictionary<string, Guid> modelPhotos)
+        {
+            var definition = WorkflowJson.Read<WorkflowDefinition>(workflow.Definition);
+            workflow.Definition = WorkflowJson.Write(definition with
+            {
+                Nodes = definition.Nodes.Select(node => node.Type == "apply-mockup"
+                    ? node with { Config = JsonSerializer.SerializeToElement(new MockupModelPhotoConfig(modelPhotos), WorkflowJson.Options) }
+                    : node).ToArray()
+            });
         }
 
         /// <summary>Ideogram's model photo is stored as a Lifestyle image of the design, waiting for review, as the real service does.</summary>

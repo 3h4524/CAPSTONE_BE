@@ -24,6 +24,140 @@ public sealed class CloudinaryMockupCompositorTests
             + "v1700000000/apcs/mockup-templates/abc.jpg");
     }
 
+    // ---- A round product ----
+
+    private static readonly MockupCurve Mug = new(758, 760, 749, 1000, 110, 9, 17);
+
+    private static MockupLayers OnMug(int photo = 2048) => new(1000, 1000, "t-1-displace", "t-1-mask", null, MultiplyDesign: true,
+        BasePhotoShortSidePx: photo, BasePhotoWidthPx: photo, BasePhotoHeightPx: photo, Curve: Mug);
+
+    [TestMethod]
+    public void BuildCompositeUrl_RoundProduct_FitsTheDesignOnTheUnrolledPrintAndBendsItInALayerWithRoomForTheBow()
+    {
+        var url = compositor.BuildCompositeUrl("https://res.cloudinary.com/demo/image/upload/mug.jpg", "d", new MockupPosition(758, 760, 749, 1000), OnMug());
+
+        // 110 degrees are 1.17 times as wide unrolled as they are seen: the square design is as wide as that.
+        url.Should().Be("https://res.cloudinary.com/demo/image/upload/"
+            + "l_apcs:d/c_scale,w_877,h_877/c_pad,w_877,h_899,b_transparent/"
+            + "l_apcs:t-1-displace/c_crop,g_north_west,x_694,y_810,w_877,h_899/e_displace,fl_layer_apply,x_79,y_11/"
+            + "l_apcs:t-1-mask/c_crop,g_north_west,x_694,y_810,w_877,h_899/fl_cutter,fl_layer_apply,g_north_west/"
+            + "fl_layer_apply,e_multiply,g_north_west,x_694,y_810/mug.jpg");
+    }
+
+    private static readonly MockupCurve Center = new(632, 627, 746, 935, 88, 28.09, 56.17, 0.8543);
+    private static readonly MockupRim Rim = new(Center, 499.3, 478.3);
+
+    // Three copies of 88 degrees side by side, or one, on a print the photo shows the middle of.
+    private string Wrapped(MockupRim? rim, params MockupPlacement[] placements) => compositor.BuildCompositeUrl("https://res.cloudinary.com/demo/image/upload/mug.jpg", placements,
+        new MockupLayers(null, null, "t-1-displace", "t-1-mask", null, MultiplyDesign: true, BasePhotoWidthPx: 2048, BasePhotoHeightPx: 2048, Curve: Center,
+            Wrap: new MockupWrap(new MockupPrintBox(0.344, 0, 0.312, 1), rim, rim is null ? null : "t-1-rim")));
+
+    private static MockupPlacement Copy(double x, double width = 0.312, double rotation = 0) =>
+        new("d", new MockupPosition(0, 0, 0, 0), 800, 1000, rotation, OnPrint: new MockupPrintBox(x, 0, width, 1));
+
+    [TestMethod]
+    public void BuildCompositeUrl_OnAPrint_ACopyFacingTheCamera_IsBentAsOneOnThePhotoIs()
+    {
+        var url = Wrapped(Rim, Copy(0.344));
+
+        url.Should().Contain("l_apcs:d/c_scale,").And.Contain("l_apcs:t-1-displace/").And.NotContain("t-1-rim");
+        url.Split("fl_layer_apply,e_multiply").Should().HaveCount(2);
+    }
+
+    [TestMethod]
+    [DataRow(0.656, DisplayName = "On the right")]
+    [DataRow(0.032, DisplayName = "On the left")]
+    public void BuildCompositeUrl_OnAPrint_ACopyBesideIt_IsSeenAtTheEdge(double x)
+    {
+        var url = Wrapped(Rim, Copy(x));
+
+        url.Should().Contain("l_apcs:t-1-rim/").And.NotContain("t-1-displace");
+        // Only the part of it that faces the camera is drawn, and it is cut to the mug.
+        url.Should().MatchRegex(@"c_scale,w_\d+,h_\d+/c_crop,g_north_west,x_\d+,y_0,w_\d+,h_\d+/c_lpad,").And.Contain("fl_cutter");
+        url.Should().Contain($"x_{Rim.StrengthX},y_{Rim.StrengthY}");
+        // c_pad would enlarge it to the layer's size, and it would not meet what is beside it.
+        url.Should().NotContain("c_pad");
+    }
+
+    [TestMethod]
+    public void BuildCompositeUrl_OnAPrint_ACopyAcrossTheEdge_IsDrawnInTwoPieces()
+    {
+        var url = Wrapped(Rim, Copy(0.5));
+
+        url.Should().Contain("t-1-displace").And.Contain("t-1-rim");
+        url.Split("l_apcs:d/").Should().HaveCount(3);
+        // Put together first: cut to the mug and blended in once, so no line shows where they meet.
+        url.Split("fl_cutter").Should().HaveCount(2);
+        url.Split("e_multiply").Should().HaveCount(2);
+        // The second lies inside the layer of the first, which was given room for it alike on both sides.
+        var room = url.Split('/').Where(step => step.StartsWith("c_lpad,")).Select(step => step.Split(','))
+            .Select(step => (Width: int.Parse(step[1][2..]), Height: int.Parse(step[2][2..]))).ToList();
+        room.Should().HaveCount(3);
+        room[1].Width.Should().BeGreaterThan(room[0].Width);
+        ((room[1].Width - room[0].Width) % 2).Should().Be(0);
+        ((room[1].Height - room[0].Height) % 2).Should().Be(0);
+    }
+
+    [TestMethod]
+    public void BuildCompositeUrl_OnAPrint_PiecesWithNoRoomToBePutTogether_AreLaidOnTheirOwn()
+    {
+        // Both fit the photo, but room alike above and below the middle would reach past it.
+        var narrow = compositor.BuildCompositeUrl("https://res.cloudinary.com/demo/image/upload/mug.jpg", [Copy(0.5)],
+            new MockupLayers(null, null, "t-1-displace", "t-1-mask", null, MultiplyDesign: true, BasePhotoWidthPx: 1530, BasePhotoHeightPx: 1620, Curve: Center,
+                Wrap: new MockupWrap(new MockupPrintBox(0.344, 0, 0.312, 1), Rim, "t-1-rim")));
+        var wide = Wrapped(Rim, Copy(0.5));
+
+        wide.Split("e_multiply").Should().HaveCount(2);
+        narrow.Split("e_multiply").Should().HaveCount(3);
+    }
+
+    [TestMethod]
+    public void BuildCompositeUrl_OnAPrint_WhatIsBehind_OrNotMeasured_IsLeftOut()
+    {
+        Wrapped(Rim, Copy(0.95, 0.04)).Should().Be("https://res.cloudinary.com/demo/image/upload/mug.jpg".Replace("upload/mug", "upload//mug"));
+        Wrapped(null, Copy(0.656)).Should().NotContain("l_apcs:d/");
+        Wrapped(Rim, Copy(0.344) with { DesignWidthPx = null }).Should().NotContain("l_apcs:d/");
+    }
+
+    [TestMethod]
+    public void BuildCompositeUrl_OnAPrint_ATurnedCopy_IsWarpedOntoItsCorners() =>
+        Wrapped(Rim, Copy(0.45, 0.1, 20)).Should().Contain("e_distort:");
+
+    [TestMethod]
+    public void BuildCompositeUrl_RoundProductSeenFromAbove_DrawsTheDesignAsLowAsThePhotoShowsIt()
+    {
+        // 877 px of the unrolled print are 1100 px high there (0.7973), and 1000 px on the photo: 0.909 of it.
+        var curve = Mug with { Aspect = 0.7973 };
+
+        var url = compositor.BuildCompositeUrl("https://res.cloudinary.com/demo/image/upload/mug.jpg", "d", new MockupPosition(758, 760, 749, 1000),
+            OnMug() with { Curve = curve });
+
+        url.Should().Contain("c_scale,w_877,h_797/").And.Contain("c_pad,w_877,h_819,b_transparent");
+        curve.Unroll(new MockupPosition(758, 760, 749, 1000)).Height.Should().BeCloseTo(1100, 2);
+        // Centered in the area as it is seen.
+        url.Should().Contain("x_694,y_851,w_877,h_819");
+    }
+
+    [TestMethod]
+    public void BuildCompositeUrl_RoundProductWhereTheBentDesignWouldLeaveThePhoto_IsPrintedFlatRatherThanMisaligned()
+    {
+        var url = compositor.BuildCompositeUrl("https://res.cloudinary.com/demo/image/upload/mug.jpg", "d", new MockupPosition(758, 760, 749, 1000), OnMug(photo: 1560));
+
+        url.Should().Contain("c_scale,w_749,h_749").And.NotContain("e_displace").And.NotContain("c_pad");
+    }
+
+    [TestMethod]
+    public void BuildCompositeUrl_TurnedDesignOnARoundProduct_IsTurnedOnTheUnrolledPrintThenBent()
+    {
+        var url = compositor.BuildCompositeUrl("https://res.cloudinary.com/demo/image/upload/mug.jpg",
+            [new MockupPlacement("d", new MockupPosition(900, 1000, 400, 400), 1000, 1000, Rotation: 30)], OnMug());
+
+        var parts = url.Split('/').ToList();
+        parts.FindIndex(part => part.StartsWith("e_distort:", StringComparison.Ordinal)).Should()
+            .BeGreaterThan(0).And.BeLessThan(parts.FindIndex(part => part.StartsWith("c_pad,", StringComparison.Ordinal)));
+        parts.Should().Contain(part => part.StartsWith("e_displace", StringComparison.Ordinal));
+    }
+
     [TestMethod]
     public void BuildCompositeUrl_PrefixesTheOverlayStorageKeyWithTheConfiguredFolder()
     {

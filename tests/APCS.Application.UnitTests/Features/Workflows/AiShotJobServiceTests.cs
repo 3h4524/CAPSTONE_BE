@@ -43,6 +43,37 @@ public sealed class AiShotJobServiceTests
     }
 
     [TestMethod]
+    public async Task StartAsync_ReferenceShotWithABackground_SendsTheBackgroundAfterTheProduct()
+    {
+        var background = AiVideoBackgrounds.Default.ImageUrl;
+        var service = Service(imageRole: AiShotImageRoles.Reference, backgroundImageUrl: background);
+        provider.Setup(x => x.StartAsync("plain-key", "https://signed.example/source", "Move gently.", "9:16", 8, true,
+                null, It.IsAny<string?>(), true, background, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Operation);
+
+        var result = await service.StartAsync(job.Id, 0, Lease(), default);
+
+        result.Value.Status.Should().Be("polling");
+        provider.Verify(x => x.StartAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+            It.IsAny<bool>(), It.IsAny<Region?>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ReferenceShot_SendsTheImageAsAReferenceWithoutCrop()
+    {
+        var service = Service(imageRole: AiShotImageRoles.Reference);
+        provider.Setup(x => x.StartAsync("plain-key", "https://signed.example/source", "Move gently.", "9:16", 8, true,
+                null, It.IsAny<string?>(), true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Operation);
+
+        var result = await service.StartAsync(job.Id, 0, Lease(), default);
+
+        result.Value.Status.Should().Be("polling");
+        provider.Verify(x => x.StartAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+            It.IsAny<bool>(), It.IsAny<Region?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
     public async Task StartAsync_StoredScene_IsNotSubmittedAgain()
     {
         var service = Service(new AiShotJobState(0, "fingerprint", Status: "stored"));
@@ -764,7 +795,8 @@ public sealed class AiShotJobServiceTests
     private AiShotJobService Service(AiShotJobState? state = null, bool connected = true,
         string providerKey = VeoVideoModel.ProviderKey, string modelKey = VeoVideoModel.ModelKey,
         string model = "veo", IAiVideoGenerationStrategyFactory? providerFactory = null, ISceneVideoNotifier? notifier = null,
-        ISystemApiKeyPool? systemKeys = null, AiVideoCallbackUrls? callbacks = null)
+        ISystemApiKeyPool? systemKeys = null, AiVideoCallbackUrls? callbacks = null, string? imageRole = null,
+        string? backgroundImageUrl = null)
     {
         var product = fixture.AddProduct();
         var run = fixture.AddRun(product);
@@ -775,7 +807,8 @@ public sealed class AiShotJobServiceTests
             AiShots: [new(0, source.Id, source.ContentHash!, model, "lifestyle_motion", "Move gently.", 8, "fingerprint",
                 providerKey, modelKey, 1, null,
                 providerKey == AiVideoModel.ProviderKey ? AiVideoModel.Resolution : VeoVideoModel.Resolution,
-                providerKey == AiVideoModel.ProviderKey ? AiVideoModel.PricePerSecondUsd : VeoVideoModel.PricePerSecondUsd)]);
+                providerKey == AiVideoModel.ProviderKey ? AiVideoModel.PricePerSecondUsd : VeoVideoModel.PricePerSecondUsd, imageRole,
+                backgroundImageUrl)]);
         job.Payload = WorkflowJson.Write(new AiRenderJobPayload(Guid.NewGuid(), board, [state ?? new AiShotJobState(0, "fingerprint")]));
 
         videoCredentials.Setup(x => x.ResolveAsync(WorkflowTestData.Owner, providerKey, It.IsAny<CancellationToken>()))

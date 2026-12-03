@@ -55,6 +55,9 @@ public sealed class WorkflowStateRepository(AppDbContext db) : IWorkflowStateRep
                 r.status = 'running'
                 AND EXISTS (SELECT 1 FROM public.workflow_node_runs e
                     WHERE e.workflow_run_id = r.id AND e.node_type = 'export-zip' AND e.status = 'pending')
+                -- A group still starting its runs product by product may have siblings to come.
+                AND EXISTS (SELECT 1 FROM public.workflow_run_groups g
+                    WHERE g.id = r.run_group_id AND g.status <> 'waiting_for_targets')
                 AND NOT EXISTS (
                     SELECT 1 FROM public.workflow_runs sibling
                     WHERE sibling.run_group_id = r.run_group_id AND (

@@ -60,9 +60,14 @@ public sealed class ApplyMockupTemplatesValidator : AbstractValidator<ApplyMocku
             .WithMessage("A print area prints the mock-up's design, another chosen design or nothing.")
             .When(request => request.AreaSources is not null);
 
-        RuleFor(request => request.TemplatePlacements!)
+        RuleFor(request => request.TemplateWraps!)
             .Must((request, byTemplate) => byTemplate.Keys.All(id => request.TemplateIds is not null && request.TemplateIds.Contains(id)))
-            .WithMessage("A print position can only be set for the selected templates.")
+            .WithMessage("A print can only be arranged for the selected templates.")
+            .Must(byTemplate => byTemplate.Values.All(items => WrapLayouts.Problem(items) is null))
+            .WithMessage($"A print holds 1 to {WrapLayouts.MaximumItems} copies of the design, all of them on it.")
+            .When(request => request.TemplateWraps is not null);
+
+        RuleFor(request => request.TemplatePlacements!)
             .Must(byTemplate => byTemplate.Values.All(placement => placement is { X: >= 0, Y: >= 0, Width: > 0, Height: > 0 }
                 && double.IsFinite(placement.Rotation) && Math.Abs(placement.Rotation) <= MockupRules.MaximumRotation))
             .WithMessage($"A print position needs a place of 0 or more, a size above 0 and a turn from -{MockupRules.MaximumRotation} to {MockupRules.MaximumRotation} degrees.")

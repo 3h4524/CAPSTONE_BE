@@ -25,8 +25,8 @@ public sealed class AiVideoPromptCompilerTests
         prompt.Should().Contain("hero product view image is the primary reference");
         prompt.Should().Contain("garment color: #1F2A44");
         prompt.Should().Contain("background color: #FFFFFF");
-        // A garment opened directly is shown turning in a breeze, its backdrop and light unchanged.
-        prompt.Should().Contain("Motion 1, wind ripple");
+        // A garment opened directly is shown turning while soft ripples roll across its fabric, its backdrop and light unchanged.
+        prompt.Should().Contain("Fabric ripple, visible in every frame");
         prompt.Should().NotContain("background and lighting may develop naturally");
         prompt.Should().NotContain("Shared direction for all scenes: Use a warm sunset studio background.");
         prompt.Should().NotContain("Keep the print easy to read.");
@@ -63,8 +63,8 @@ public sealed class AiVideoPromptCompilerTests
     }
 
     [TestMethod]
-    [DataRow("tshirt", "T-shirt", "Soft waves travel slowly across the fabric")]
-    [DataRow("hoodie", "hoodie", "Soft waves travel slowly across the fabric")]
+    [DataRow("tshirt", "T-shirt", "soft, rounded waves roll through the")]
+    [DataRow("hoodie", "hoodie", "soft, rounded waves roll through the")]
     [DataRow("mug", "mug", "rigid shape")]
     [DataRow("poster", "poster", "poster surface flat")]
     [DataRow("tote_bag", "tote bag", "bag body, straps and artwork")]
@@ -145,11 +145,46 @@ public sealed class AiVideoPromptCompilerTests
 
     // They ask the video model to invent what the approved images do not show, so no new scene may use them.
     [TestMethod]
+    [DataRow(4, "After 1 seconds it has turned about 4 degrees, after 2 seconds about 8 degrees, after 3 seconds about 12 degrees, and about 16 degrees by the last frame")]
+    [DataRow(10, "After 2.5 seconds it has turned about 10 degrees, after 5 seconds about 20 degrees, after 7.5 seconds about 30 degrees, and about 40 degrees by the last frame")]
+    [DataRow(15, "After 3.8 seconds it has turned about 15 degrees, after 7.5 seconds about 30 degrees, after 11.3 seconds about 45 degrees, and about 60 degrees by the last frame")]
+    public void TurnTimeline_TurnsAtOneSpeedSoALongerShotTurnsFurther(int duration, string expectedStart)
+    {
+        AiVideoPromptCompiler.TurnTimeline(duration).Should().StartWith(expectedStart)
+            .And.EndWith("where it keeps turning slowly.");
+    }
+
+    [TestMethod]
+    [DataRow(4, 6d)]
+    [DataRow(10, 6d)]
+    [DataRow(15, 5d)]
+    public void ReferenceShowcaseTurnSpeed_IsFasterButStopsShortOfTheSideView(int duration, double expected)
+    {
+        AiVideoPromptCompiler.ReferenceShowcaseTurnSpeed(duration).Should().BeApproximately(expected, 0.001);
+        (AiVideoPromptCompiler.ReferenceShowcaseTurnSpeed(duration) * duration).Should().BeLessThanOrEqualTo(75.001);
+    }
+
+    [TestMethod]
+    public void TurnTimeline_LongestShot_StaysShortOfTheSideView() =>
+        (15 * AiVideoPromptCompiler.ShowcaseTurnDegreesPerSecond).Should().BeLessThan(90);
+
+    [TestMethod]
+    public void OfferedCatalog_HidesTheOpeningFrameGlideButTheCatalogStillPlansIt()
+    {
+        var offered = AiVideoPromptCompiler.OfferedCatalog().Select(item => item.Code).ToArray();
+
+        offered.Should().NotContain(AiVideoPromptCompiler.FabricGlideCode).And.Contain(AiVideoPromptCompiler.FabricGlideReferenceCode);
+        // A scene saved with the hidden template still resolves, so it plans and runs as before.
+        AiVideoPromptCompiler.Catalog().Should().Contain(item => item.Code == AiVideoPromptCompiler.FabricGlideCode);
+        AiVideoPromptCompiler.Resolve(AiVideoPromptCompiler.FabricGlideCode).Should().NotBeNull();
+    }
+
+    [TestMethod]
     public void Catalog_LeavesOutTheRetiredTemplates()
     {
         var codes = AiVideoPromptCompiler.Catalog().Select(item => item.Code).ToArray();
 
-        codes.Should().BeEquivalentTo("cinematic_product_showcase", "macro_detail_reveal", "lifestyle_in_use");
+        codes.Should().BeEquivalentTo("cinematic_product_showcase", "cinematic_showcase_reference", "macro_detail_reveal", "macro_detail_reference", "fabric_glide_detail", "fabric_glide_reference", "lifestyle_in_use", "product_on_model_reference", "lights_on_reveal", "fabric_orbit_reference");
         codes.Should().NotContain(AiVideoPromptCompiler.RetiredTemplateCodes);
     }
 

@@ -31,17 +31,33 @@ public sealed class PrintifyClient(
     {
         using var document = await SendAsync(HttpMethod.Get, "catalog/blueprints.json", token, null, cancellationToken);
         return Items(document.RootElement)
-            .Select(blueprint => new PrintifyBlueprint(
-                Number(blueprint, "id") ?? 0,
-                Text(blueprint, "title") ?? string.Empty,
-                Text(blueprint, "brand") ?? string.Empty,
-                Text(blueprint, "model") ?? string.Empty,
-                blueprint.TryGetProperty("images", out var images) && images.ValueKind == JsonValueKind.Array
-                    ? images.EnumerateArray().Where(image => image.ValueKind == JsonValueKind.String).Select(image => image.GetString()).FirstOrDefault()
-                    : null))
+            .Select(blueprint =>
+            {
+                var images = BlueprintImages(blueprint);
+                return new PrintifyBlueprint(
+                    Number(blueprint, "id") ?? 0,
+                    Text(blueprint, "title") ?? string.Empty,
+                    Text(blueprint, "brand") ?? string.Empty,
+                    Text(blueprint, "model") ?? string.Empty,
+                    images.Length > 0 ? images[0] : null,
+                    images);
+            })
             .Where(blueprint => blueprint.Id > 0)
             .ToArray();
     }
+
+    // Printify has some seven pictures of a product and hundreds of a few; the whole catalog is cached, so only the first ones are kept.
+    private const int MaximumBlueprintImages = 8;
+
+    private static string[] BlueprintImages(JsonElement blueprint) =>
+        blueprint.TryGetProperty("images", out var images) && images.ValueKind == JsonValueKind.Array
+            ? images.EnumerateArray()
+                .Where(image => image.ValueKind == JsonValueKind.String)
+                .Select(image => image.GetString()!)
+                .Where(image => image.Length > 0)
+                .Take(MaximumBlueprintImages)
+                .ToArray()
+            : [];
 
     public async Task<IReadOnlyList<PrintifyProvider>> GetProvidersAsync(string token, CancellationToken cancellationToken)
     {
@@ -132,7 +148,7 @@ public sealed class PrintifyClient(
                     placeholders = product.Positions.Select(position => new
                     {
                         position,
-                        images = new[] { new { id = product.ImageId, x = 0.5, y = 0.5, scale = 1.0, angle = 0 } },
+                        images = new[] { new { id = product.ImageId, x = product.X, y = 0.5, scale = product.Scale, angle = 0 } },
                     }),
                 },
             },
@@ -161,13 +177,16 @@ public sealed class PrintifyClient(
                 new
                 {
                     variant_ids = product.Variants.Select(variant => variant.Id),
-                    // The main print area first, then the same design on each further area (the back, a sleeve).
+                    // The main print area first, then the same design on each further area (the back, a sleeve). Placed more
+                    // than once in an area (the places of a mug), it is that area's images.
                     placeholders = new[] { new PrintifyPlacement(product.Position, product.Scale, product.X, product.Y, product.Angle) }
                         .Concat(product.MorePlacements ?? [])
-                        .Select(placement => new
+                        .GroupBy(placement => placement.Position)
+                        .Select(area => new
                         {
-                            position = placement.Position,
-                            images = new[] { new { id = product.ImageId, x = placement.X, y = placement.Y, scale = placement.Scale, angle = placement.Angle } },
+                            position = area.Key,
+                            images = area.Select(placement =>
+                                new { id = product.ImageId, x = placement.X, y = placement.Y, scale = placement.Scale, angle = placement.Angle }).ToArray(),
                         }),
                 },
             },

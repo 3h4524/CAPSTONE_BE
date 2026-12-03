@@ -62,6 +62,14 @@ public sealed record PrintPlacement(double X, double Y, double Scale, bool Adjus
         return new PrintPlacement(Math.Round(inX, 4), Math.Round(inY, 4), Math.Round(scale, 4), adjusted, angle);
     }
 
+    /// <summary>The placement in the whole print area, of one worked out in a part of it.</summary>
+    public PrintPlacement Within(MockupPrintBox part) => this with
+    {
+        X = Math.Round(part.X + X * part.Width, 4),
+        Y = Math.Round(part.Y + Y * part.Height, 4),
+        Scale = Math.Round(Scale * part.Width, 4),
+    };
+
     /// <summary>How many pixels wide the design is printed, so the print file can be made that large.</summary>
     public int PrintedWidthPx(int areaWidth) => (int)Math.Ceiling(Scale * areaWidth);
 

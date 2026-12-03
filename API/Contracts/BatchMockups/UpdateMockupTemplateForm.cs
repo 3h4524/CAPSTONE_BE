@@ -20,4 +20,10 @@ public sealed class UpdateMockupTemplateForm
 
     /// <summary>Every print area as a JSON array, as on <see cref="CreateMockupTemplateForm.Areas"/>.</summary>
     public string? Areas { get; set; }
+
+    /// <summary>For a round product (a mug), the degrees around it the main print area covers; 0 for a flat one.</summary>
+    public double? CurveAngle { get; set; }
+
+    /// <summary>How much lower the middle of a line around the product is than its ends, as a share of the print area's width.</summary>
+    public double? CurveBow { get; set; }
 }

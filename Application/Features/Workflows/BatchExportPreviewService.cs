@@ -30,7 +30,7 @@ public interface IBatchExportPreviewService
 
 public sealed class BatchExportPreviewService(ICurrentUser user, IRepository<Batch> batches, IRepository<Product> products,
     IRepository<DesignImage> designs, IRepository<MockupImage> mockups, IRepository<PromoVideo> videos,
-    IListingContentService listings, IMediaStorage storage) : IBatchExportPreviewService
+    IListingContentService listings, IMediaStorage storage, BatchMockups.Common.ICurrentMockups? current = null) : IBatchExportPreviewService
 {
     public async Task<Result<BatchExportPreview>> PreviewAsync(BatchExportPreviewRequest request, CancellationToken cancellationToken)
     {
@@ -52,7 +52,8 @@ public sealed class BatchExportPreviewService(ICurrentUser user, IRepository<Bat
             return Result.Failure<BatchExportPreview>(Error.Validation("Select up to 100 products at a time."));
         var ids = selected.Select(product => product.Id).ToArray();
         var designRows = await designs.FindAsync(item => ids.Contains(item.ProductId) && item.DeletedAt == null && item.ApprovalStatus == "approved", cancellationToken);
-        var mockupRows = await mockups.FindAsync(item => ids.Contains(item.ProductId) && item.DeletedAt == null && item.ApprovalStatus == "approved" && item.ApprovedRevision == item.MetadataRevision, cancellationToken);
+        var approvedRows = await mockups.FindAsync(item => ids.Contains(item.ProductId) && item.DeletedAt == null && item.ApprovalStatus == "approved" && item.ApprovedRevision == item.MetadataRevision, cancellationToken);
+        var mockupRows = await BatchMockups.Common.CurrentMockupsExtensions.SellableAsync(current, approvedRows.ToArray(), cancellationToken);
         var videoRows = await videos.FindAsync(item => ids.Contains(item.ProductId) && item.DeletedAt == null && item.Status == "completed" && item.ApprovalStatus == "approved", cancellationToken);
         var result = new List<BatchExportProduct>();
         foreach (var product in selected)

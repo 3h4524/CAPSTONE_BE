@@ -1,3 +1,4 @@
+using APCS.Application.Features.Batches;
 using APCS.Application.Features.BatchMockups.Common;
 using APCS.Domain.Entities;
 
@@ -19,6 +20,13 @@ public static class PersonModelPhotos
     public static bool Needs(GenerateVideoConfig config) =>
         config.AiScenes?.Any(scene => scene.Mode != "standard" && AiVideoPromptCompiler.RequiresPerson(scene.TemplateCode)) == true;
 
+    /// <summary>
+    /// Whether a design of this product type gets a model photo: one was chosen for the type on Apply mock-up, or its
+    /// scenes show a person. Never for a product that does not go on a person (a mug, a poster, a phone case).
+    /// </summary>
+    public static bool Wanted(string? productType, MockupModelPhotoConfig chosen, bool showsPerson) =>
+        ProductTraits.GoesOnAPerson(productType) && (showsPerson || chosen.For(productType) is not null);
+
     /// <summary>Whether the design already has a model photo it can use or that waits for review (a rejected one does not count).</summary>
     public static bool Has(IEnumerable<MockupImage> design) =>
         design.Any(asset => asset.Role == ModelPhotoMockupService.Role && asset.DeletedAt == null && asset.ApprovalStatus != "rejected");
@@ -39,14 +47,20 @@ public static class PersonModelPhotos
         .ToArray();
 
     /// <summary>
-    /// The system's model photo for a product type: from the shared library, one person before a group, then by name
-    /// so the same one is chosen every time.
+    /// The system's model photo for a product type: from the shared library, of the same group (a t-shirt and a hoodie
+    /// share apparel models, <see cref="MockupRules.ModelFits"/>), one of the product's own type first, one person before
+    /// a group, then by name so the same one is chosen every time. A carried product leaves the person's clothes as they
+    /// are, so without a photo of its own type it takes any other.
     /// </summary>
     public static MockupTemplate? DefaultModel(IEnumerable<MockupTemplate> models, string productType) => models
         .Where(model => model.UserId == null && model.IsActive == true && model.Kind == MockupRules.ModelKind
-            && string.Equals(model.ProductType, productType, StringComparison.OrdinalIgnoreCase))
-        .OrderBy(model => model.People == ModelPeople.Group ? 1 : 0)
+            && (MockupRules.ModelFits(model.ProductType, productType) || ProductTraits.PersonUseOf(productType) == PersonUse.Carried))
+        .OrderBy(model => OfType(model, productType) ? 0 : 1)
+        .ThenBy(model => model.People == ModelPeople.Group ? 1 : 0)
         .ThenBy(model => model.Name, StringComparer.OrdinalIgnoreCase)
         .ThenBy(model => model.Id)
         .FirstOrDefault();
+
+    private static bool OfType(MockupTemplate model, string productType) =>
+        string.Equals(model.ProductType, productType, StringComparison.OrdinalIgnoreCase);
 }

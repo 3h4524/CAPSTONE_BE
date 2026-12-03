@@ -81,6 +81,19 @@ public sealed class WorkflowValidatorTests
     }
 
     [TestMethod]
+    [DataRow(null, true)]
+    [DataRow("white_cyclorama", true)]
+    [DataRow("park_greenery", true)]
+    [DataRow("moon_base", false)]
+    public void VideoConfig_AiBackground_MustBeOneOffered(string? code, bool valid)
+    {
+        var result = new GenerateVideoConfigValidator().Validate(new GenerateVideoConfig(AiBackgroundCode: code));
+
+        result.IsValid.Should().Be(valid);
+        if (!valid) result.Errors.Should().Contain(x => x.PropertyName == "AiBackgroundCode");
+    }
+
+    [TestMethod]
     public void VideoConfig_Standard_AcceptsLegacyTemplateValues()
     {
         var validator = new GenerateVideoConfigValidator();

@@ -72,7 +72,7 @@ public sealed record RunGroupTargetResponse(string Key, Guid ProductId, string P
     Guid? RunId, string? RunStatus, string? CurrentStep, string? Stage, int Progress, string? RunError,
     GenerateVideoConfig? Config = null, bool HasOwnConfig = false, string? VideoStatus = null, RunGroupStepResponse? Printify = null,
     RunGroupStepResponse? GenerateVideo = null, RunGroupStepResponse? ReviewVideo = null, RunGroupStepResponse? ExportZip = null,
-    string? ModelPhoto = null);
+    string? ModelPhoto = null, RunGroupStepResponse? Listing = null);
 
 /// <summary>The states of <see cref="RunGroupTargetResponse.ModelPhoto"/>.</summary>
 public static class ModelPhotoStates

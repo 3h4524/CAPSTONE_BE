@@ -303,7 +303,7 @@ public sealed class VideoQualityReviewService(ICurrentUser user, IRepository<Wor
         var category = review.Category.Trim().ToLowerInvariant();
         if (category is "artwork" or "text" or "body" or "person_product")
             return new("prompt_rule", "This issue is covered by the shared product-preservation or continuity rules.", "medium");
-        if (category is "hands" or "camera" && plan.AiTemplateCode == "lifestyle_in_use")
+        if (category is "hands" or "camera" && plan.AiTemplateCode is "lifestyle_in_use" or AiVideoPromptCompiler.ProductOnModelReferenceCode)
             return new("prompt_template", "The observed action or framing belongs to the Product On Model template.", "medium");
         return new("unknown", "One clip does not provide enough evidence to attribute a correction target.", "low");
     }

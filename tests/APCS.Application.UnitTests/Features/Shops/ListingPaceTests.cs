@@ -117,6 +117,30 @@ public sealed class ListingPaceTests
     }
 
     [TestMethod]
+    public async Task CheckAsync_ListingsOnTheirWayFillTheHour_AsksAgainInAMinute()
+    {
+        var pace = Create(clock.GetUtcNow().AddDays(-3));
+        ListedDirectly(10);
+
+        (await pace.CheckAsync(userId, 1, default)).Allowed.Should().BeTrue("one sent and one on its way leave room for a third");
+        var decision = await pace.CheckAsync(userId, 2, default);
+
+        decision.Allowed.Should().BeFalse("one sent and two on their way make the hour's three");
+        decision.RetryAtUtc.Should().Be(clock.GetUtcNow().UtcDateTime + ListingPace.AskAgainAfter, "the two on their way may still not be sent");
+    }
+
+    [TestMethod]
+    public async Task CheckAsync_AtItsPaceWithoutTheListingsOnTheirWay_WaitsForTheListingsSent()
+    {
+        var pace = Create(clock.GetUtcNow().AddDays(-3));
+        ListedDirectly(10, 40, 50);
+
+        var decision = await pace.CheckAsync(userId, 2, default);
+
+        decision.RetryAtUtc.Should().Be(clock.GetUtcNow().UtcDateTime.AddMinutes(10));
+    }
+
+    [TestMethod]
     public void IsAiMade_TellsAiPhotosFromTemplateMockups()
     {
         ListingPhotos.IsAiMade(new MockupImage { SourceType = MockupSources.Generated, Role = "Hero", MockupTemplate = new MockupTemplate() }).Should().BeFalse();
