@@ -484,7 +484,7 @@ public sealed class PrintifyService(
         integration.TotalProductsUploaded = (integration.TotalProductsUploaded ?? 0) + 1;
         integration.LastSyncAt = log.CompletedAt;
         integration.UpdatedAt = log.CompletedAt;
-        await integrations.UpdateAsync(integration, saveChange: false, cancellationToken);
+        // The connection is tracked: only these columns are written, not a store the seller changed meanwhile.
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         return Result.Success(ToDto(productId, created, state, shipping, alreadyCreated: false,

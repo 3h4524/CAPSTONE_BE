@@ -21,7 +21,9 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
     Microsoft.Extensions.Options.IOptions<AiClipPhaseSettings>? clipPhase = null,
     Microsoft.Extensions.Options.IOptions<DeferredRenderSettings>? deferredRender = null,
     Features.Entitlements.IPlanEntitlementService? entitlements = null,
-    ILogger<WorkflowRuntime>? logger = null)
+    ILogger<WorkflowRuntime>? logger = null,
+    Abstractions.Storage.IGarmentLocator? garmentLocator = null,
+    IRepository<WorkflowRunGroup>? runGroups = null)
 {
     /// <summary>Generate Video ends once the scenes are ready, and the final video is rendered later, when a step needs it.</summary>
     public bool RendersOnDemand => deferredRender?.Value.Enabled == true;
@@ -190,7 +192,8 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         var experienceMap = experiences is null
             ? null
             : await experiences.RetrieveForScenesAsync(run.UserId, product, config, ct);
-        var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap);
+        var garments = await AiOpeningCrop.LocateGarmentsAsync(garmentLocator, product, config, approved, ct);
+        var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap, garments);
         if (planned.IsFailure) return planned;
         var prepared = promptPreparation is null
             ? planned.Value
@@ -336,6 +339,9 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                     // resumes pending exports after the last review commits (also after a server restart).
                     if (run.RunGroupId is Guid groupId)
                     {
+                        // A group whose runs start product by product is still at Mockup Approval until the last one has
+                        // started: a sibling may not exist yet. The planner resumes the export once the group runs.
+                        if (runGroups is not null && await runGroups.GetByIdAsync(groupId, ct) is { Status: "waiting_for_targets" }) return;
                         var siblings = await runs.FindAsync(x => x.RunGroupId == groupId && x.Id != run.Id, ct);
                         var siblingIds = siblings.Select(x => x.Id).ToArray();
                         var upstream = await nodes.FindAsync(x => siblingIds.Contains(x.WorkflowRunId) &&

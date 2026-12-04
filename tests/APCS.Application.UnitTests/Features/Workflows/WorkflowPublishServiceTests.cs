@@ -21,12 +21,14 @@ public sealed class WorkflowPublishServiceTests
     private readonly Mock<IWorkflowPublishQueue> queue = new();
     private readonly Mock<IPrintifyService> printify = new();
     private readonly Mock<IEtsyPublishingService> etsy = new();
+    private readonly Mock<IInstagramPublishingService> instagram = new();
     private readonly Mock<IListingPace> pace = new();
     private readonly Mock<IPrintifyMockupMatcher> matcher = new();
     private readonly Guid designId = Guid.NewGuid();
     private readonly Guid mockupId = Guid.NewGuid();
     private WorkflowRuntime runtime = null!;
     private WorkflowRun run = null!;
+    private ListingPaceReservations? reservations;
 
     private static readonly object PrintifySettings = new { blueprintId = 6, blueprintTitle = "Softstyle Tee", printProviderId = 99, colors = new[] { "White" }, sizes = new[] { "S", "M" }, targetProfit = 10 };
     private static readonly object EtsySettings = new { listingType = "download", price = 4.99, taxonomyId = 2078, taxonomyPath = "Craft Supplies" };
@@ -69,7 +71,8 @@ public sealed class WorkflowPublishServiceTests
             .ReturnsAsync(Result.Success(Product("publishing")));
 
         return new WorkflowPublishService(fixture.Nodes.Object, fixture.Runs.Object, fixture.State.Object, fixture.Unit.Object, runtime,
-            printify.Object, etsy.Object, fixture.Time, NullLogger<WorkflowPublishService>.Instance, pace.Object, matcher.Object);
+            printify.Object, etsy.Object, instagram.Object, fixture.Time, NullLogger<WorkflowPublishService>.Instance, pace.Object, matcher.Object,
+            reservations: reservations);
     }
 
     private PrintifyProductDto Product(string state, string? listingId = null) => new(run.ProductId, "p-1", "Cat Tee", state, listingId,
@@ -236,6 +239,61 @@ public sealed class WorkflowPublishServiceTests
         Step("publish-printify").Status.Should().Be("running");
         Step("publish-printify").Stage.Should().Contain("listing pace");
         printify.Verify(x => x.CreateProductAsync(It.IsAny<Guid>(), It.IsAny<CreatePrintifyProductRequestDto>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_AnotherListingOfTheSellerOnItsWay_CountsItAndFreesItsOwnPlaceOnceSent()
+    {
+        reservations = new ListingPaceReservations();
+        var service = Create(("publish-printify", PrintifySettings));
+        var (_, other) = await reservations.ReserveAsync(run.UserId, _ => Task.FromResult(ListingPaceDecision.Go), default);
+        pace.Setup(x => x.CheckAsync(run.UserId, It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(ListingPaceDecision.Go);
+        await runtime.AdvanceAsync(run, default);
+
+        await service.ProcessAsync(Step("publish-printify").Id, default);
+
+        pace.Verify(x => x.CheckAsync(run.UserId, 1, It.IsAny<CancellationToken>()), Times.Once);
+        printify.Verify(x => x.PublishAsync(run.ProductId, "p-1", It.IsAny<PublishPrintifyProductRequestDto>(), It.IsAny<CancellationToken>()), Times.Once);
+        reservations.Going(run.UserId).Should().Be(1, "only the other listing is still on its way");
+        other!.Dispose();
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_KeptBackByListingsOnTheirWay_WaitsWithoutSendingAnything()
+    {
+        reservations = new ListingPaceReservations();
+        var service = Create(("publish-printify", PrintifySettings));
+        var retryAt = WorkflowTestData.Now.UtcDateTime.AddMinutes(1);
+        pace.Setup(x => x.CheckAsync(run.UserId, It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new ListingPaceDecision(false, retryAt, "pace"));
+        await runtime.AdvanceAsync(run, default);
+
+        var wait = await service.ProcessAsync(Step("publish-printify").Id, default);
+
+        wait.Should().Be(TimeSpan.FromMinutes(1));
+        Step("publish-printify").Stage.Should().Contain("listing pace");
+        printify.Verify(x => x.CreateProductAsync(It.IsAny<Guid>(), It.IsAny<CreatePrintifyProductRequestDto>(), It.IsAny<CancellationToken>()), Times.Never);
+        reservations.Going(run.UserId).Should().Be(0);
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_AnotherStepOfTheSameProduct_WaitsUntilTheFirstMadeIt()
+    {
+        var service = Create(("publish-printify", PrintifySettings));
+        pace.Setup(x => x.CheckAsync(run.UserId, It.IsAny<CancellationToken>())).ReturnsAsync(ListingPaceDecision.Go);
+        await runtime.AdvanceAsync(run, default);
+        var making = new TaskCompletionSource();
+        var made = new TaskCompletionSource<Result<PrintifyProductDto>>();
+        printify.Setup(x => x.CreateProductAsync(run.ProductId, It.IsAny<CreatePrintifyProductRequestDto>(), It.IsAny<CancellationToken>()))
+            .Returns(() => { making.TrySetResult(); return made.Task; });
+
+        var first = service.ProcessAsync(Step("publish-printify").Id, default);
+        await making.Task;
+        var second = service.ProcessAsync(Step("publish-printify").Id, default);
+        second.IsCompleted.Should().BeFalse("the product is still being made");
+        made.SetResult(Result.Success(Product("created")));
+        await Task.WhenAll(first, second);
+
+        printify.Verify(x => x.CreateProductAsync(It.IsAny<Guid>(), It.IsAny<CreatePrintifyProductRequestDto>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [TestMethod]

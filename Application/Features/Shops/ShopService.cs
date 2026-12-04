@@ -5,10 +5,12 @@ using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Caching;
 using APCS.Application.Abstractions.Commerce;
 using APCS.Application.Abstractions.Persistence;
+using APCS.Application.Common;
 using APCS.Application.Features.Shops.Common;
 using APCS.Application.Features.Shops.Dtos.Response;
 using APCS.Common.Models;
 using APCS.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace APCS.Application.Features.Shops;
@@ -45,6 +47,9 @@ public sealed class ShopService(
 
     /// <summary>An access token this close to expiry is renewed before use.</summary>
     private static readonly TimeSpan RefreshMargin = TimeSpan.FromMinutes(2);
+
+    // Etsy retires a refresh token once used, and publish steps of one shop run side by side: one renews at a time.
+    private static readonly KeyedTurns Renewing = new();
 
     internal static string StateKey(string state) => $"etsy:oauth:state:{state}";
 
@@ -124,7 +129,8 @@ public sealed class ShopService(
             integration.ShopName = Truncate(shop.ShopName);
             integration.LastSyncAt = now.UtcDateTime;
             integration.UpdatedAt = now.UtcDateTime;
-            await integrations.UpdateAsync(integration, saveChange: true, cancellationToken);
+            // Only what changed is written, so a pair of tokens renewed elsewhere meanwhile is kept.
+            await unitOfWork.SaveChangesAsync(cancellationToken);
             return Result.Success(Describe(ShopConnectionStatuses.Connected, integration, Map(shop)));
         }
         catch (EtsyApiException exception) when (exception.Kind == EtsyFailureKind.Unauthorized)
@@ -224,7 +230,7 @@ public sealed class ShopService(
             integration.ShopName = Truncate(shop.ShopName);
             integration.LastSyncAt = now.UtcDateTime;
             integration.UpdatedAt = now.UtcDateTime;
-            await integrations.UpdateAsync(integration, saveChange: true, cancellationToken);
+            await unitOfWork.SaveChangesAsync(cancellationToken);
 
             var insights = new GetShopInsightsResponseDto(ShopConnectionStatuses.Connected, now, currency,
                 ShopInsightsCalculator.Health(shop, setup), listings, orders, reviews, unavailable);
@@ -369,6 +375,21 @@ public sealed class ShopService(
         var (token, expiresAt) = ReadAccessToken(integration.EtsyOauthTokenEncrypted);
         if (token is not null && expiresAt - RefreshMargin > now)
             return token;
+
+        using var turn = await Renewing.TakeAsync(integration.Id, cancellationToken);
+        // Another step may have renewed it while this one waited: its pair is used, as the one read before is retired.
+        var stored = await integrations.Query().Where(row => row.Id == integration.Id)
+            .Select(row => new { row.EtsyOauthTokenEncrypted, row.EtsyRefreshTokenEncrypted, row.OauthExpiresAt })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (stored is not null && stored.EtsyOauthTokenEncrypted != integration.EtsyOauthTokenEncrypted)
+        {
+            integration.EtsyOauthTokenEncrypted = stored.EtsyOauthTokenEncrypted;
+            integration.EtsyRefreshTokenEncrypted = stored.EtsyRefreshTokenEncrypted;
+            integration.OauthExpiresAt = stored.OauthExpiresAt;
+            (token, expiresAt) = ReadAccessToken(integration.EtsyOauthTokenEncrypted);
+            if (token is not null && expiresAt - RefreshMargin > now)
+                return token;
+        }
 
         if (string.IsNullOrEmpty(integration.EtsyRefreshTokenEncrypted))
             throw new EtsyApiException(EtsyFailureKind.Unauthorized, "No refresh token is stored.");

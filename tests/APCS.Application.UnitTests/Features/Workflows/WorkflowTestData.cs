@@ -29,6 +29,7 @@ internal sealed class WorkflowTestData
     public FakeTimeProvider Time { get; } = new(Now);
     public List<Workflow> WorkflowRows { get; } = [];
     public List<WorkflowRun> RunRows { get; } = [];
+    public List<WorkflowRunGroup> RunGroupRows { get; } = [];
     public List<WorkflowNodeRun> NodeRows { get; } = [];
     public List<Product> ProductRows { get; } = [];
     public List<MockupImage> AssetRows { get; } = [];
@@ -123,7 +124,7 @@ internal sealed class WorkflowTestData
             Jobs.Object, Exports.Object, Items.Object, new(), ListingContent.Object, Time, Runs.Object,
             clipPhase: clipPhase is null ? null : Microsoft.Extensions.Options.Options.Create(clipPhase),
             deferredRender: deferredRender is null ? null : Microsoft.Extensions.Options.Options.Create(deferredRender),
-            entitlements: runtimeEntitlements);
+            entitlements: runtimeEntitlements, runGroups: Repository(RunGroupRows, x => x.Id).Object);
         WorkflowService = new(current.Object, Workflows.Object, State.Object, Unit.Object, new(), Time);
         RunService = new(current.Object, Workflows.Object, Runs.Object, Nodes.Object, Products.Object, Videos.Object,
             Jobs.Object, State.Object, Unit.Object, new(Capabilities, new()), Runtime, new(), Capabilities, Quotes.Object, Time, TestEntitlements.AllowAll(),
