@@ -101,6 +101,10 @@ service account, fills the templates, and writes `/opt/apcs/env/*.env` and `/opt
 (mode 600). A name missing from Secret Manager stops the release. To change a secret, add a new
 version and redeploy (or run `render-env.sh` and restart the service).
 
+Set `APCS_API_DATABASE_CONNECTION_STRING` in `apcs-prod-secrets` to override the API's database
+target. To restore `postgres-prod`, publish a new secret version with that field removed and
+recreate the API container with the rendered configuration.
+
 Production-specific settings in `api.env.tpl`: `ASPNETCORE_ENVIRONMENT=Production` (Development
 would enable Swagger and the anonymous `/api/dev/*` endpoints), `ASPNETCORE_FORWARDEDHEADERS_ENABLED`
 (client IPs from Caddy), the Data Protection key ring on the `keyring` volume (part of the backup;

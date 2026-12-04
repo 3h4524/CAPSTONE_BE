@@ -1,7 +1,7 @@
 ASPNETCORE_ENVIRONMENT=Production
 ASPNETCORE_FORWARDEDHEADERS_ENABLED=true
 
-ConnectionStrings__DefaultConnection=Host=postgres-prod;Port=5432;Database=apcs;Username=apcs_app;Password=${APCS_APP_PASSWORD};Maximum Pool Size=40
+ConnectionStrings__DefaultConnection=${APCS_API_DATABASE_CONNECTION_STRING}
 Redis__ConnectionString=redis:6379,password=${REDIS_PASSWORD},abortConnect=false
 Redis__InstanceName=APCS:
 Redis__DefaultExpirationMinutes=10
