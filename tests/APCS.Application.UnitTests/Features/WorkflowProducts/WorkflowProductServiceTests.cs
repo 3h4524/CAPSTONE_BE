@@ -251,7 +251,7 @@ public sealed class WorkflowProductServiceTests
         var gone = Job(Start);
         gone.DeletedAt = Start;
         foreach (var job in new[] { older, newer, gone })
-            jobProductRows.Add(new() { Id = Guid.NewGuid(), BatchJob = job, BatchJobId = job.Id, ProductId = tee.Id, BatchId = batch.Id, Status = "completed" });
+            jobProductRows.Add(new() { Id = Guid.NewGuid(), BatchJob = job, BatchJobId = job.Id, ProductId = tee.Id, Product = tee, BatchId = batch.Id, Status = "completed" });
         var run = runRows.Single(row => row.ArtworkGroupKey == first.Id.ToString() && row.Status == "completed");
 
         var result = await Service().GetAsync(run.Id, cancellationToken: TestContext.CancellationToken);

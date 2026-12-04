@@ -258,9 +258,10 @@ public sealed class WorkflowProductService(
         CancellationToken cancellationToken)
     {
         if (jobProducts is null || workflows is null) return [];
+        // The job's settings are a jsonb column, which SQL's LIKE does not take: the workflow is read from them below.
         var jobs = await jobProducts.Query()
             .Where(row => row.ProductId != null && (productId == null || row.ProductId == productId)
-                && row.BatchJob.UserId == userId && row.BatchJob.DeletedAt == null && row.BatchJob.Config.Contains(WorkflowIdKey)
+                && row.BatchJob.UserId == userId && row.BatchJob.DeletedAt == null
                 && row.Product!.UserId == userId && row.Product.DeletedAt == null && row.Product.Batch.DeletedAt == null)
             .Select(row => new
             {
