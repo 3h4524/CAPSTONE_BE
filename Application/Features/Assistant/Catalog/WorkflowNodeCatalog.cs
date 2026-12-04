@@ -30,11 +30,11 @@ public static class WorkflowNodeCatalog
     public static readonly IReadOnlyList<string> RunOrder =
     [
         "product-input", "prompt-synthesis", "design-image", "design-approval", "apply-mockup",
-        "approval-gate", "publish-printify", "generate-video", "review-video", "export-zip", "publish-etsy"
+        "approval-gate", "publish-printify", "generate-video", "review-video", "export-zip", "publish-etsy", "publish-instagram"
     ];
 
     public const string PublishRule =
-        "publish-printify (Push to Printify) and publish-etsy (Publish to Etsy) publish the approved product; each may appear once. publish-printify takes the design and its approved mock-ups, never the video: it branches off apply-mockup or approval-gate with exactly one incoming connection, nothing connects after it, and it starts right after Mockup Approval beside the video (a failure of one does not stop the other). publish-etsy is last and nothing connects after it: with the video steps it comes after review-video, or after export-zip when it is there (export-zip is optional); without a video it follows approval-gate directly, and review-video and export-zip are left out.";
+        "publish-printify (Push to Printify), publish-etsy (Publish to Etsy) and publish-instagram (Push to Instagram) publish the approved product; each may appear once. publish-printify takes the design and its approved mock-ups, never the video: it branches off apply-mockup or approval-gate with exactly one incoming connection, nothing connects after it, and it starts right after Mockup Approval beside the video (a failure of one does not stop the other). publish-etsy and publish-instagram are last and nothing connects after them: with the video steps they come after review-video, or after export-zip when it is there (export-zip is optional); without a video they follow approval-gate directly, and review-video and export-zip are left out.";
 
     public static readonly IReadOnlyList<string> ConnectionRules =
     [
@@ -120,7 +120,12 @@ public static class WorkflowNodeCatalog
         [
             new("listingType", "select", "Listing type", [new("download", "Digital download"), new("physical", "Physical item")]),
             new("includeVideo", "switch", "Attach the approved video")
-        ], "Price, Etsy category and shipping profile are set in the UI.")
+        ], "Price, Etsy category and shipping profile are set in the UI."),
+        new("publish-instagram", "Push to Instagram", "Publishes approved product media to Instagram with an optional caption.", Order("publish-instagram"),
+        [
+            new("caption", "textarea", "Caption", MaxLength: 2200, Optional: true),
+            new("includeVideo", "switch", "Use the approved video", Optional: true)
+        ], "The system-user token and Instagram account are configured by an Admin.")
     ];
 
     public static readonly Lazy<string> CompactJson = new(() => JsonSerializer.Serialize(

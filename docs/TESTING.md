@@ -92,6 +92,9 @@ Run the Release build, full coverage report, and behavioral gate used by CI:
 ./scripts/Test-WithCoverage.ps1
 ```
 
+The coverage command runs the five unit-test projects only. PostgreSQL/Redis integration tests run in the separate
+CI integration job, which provisions their services before executing `dotnet test Capstone.sln`.
+
 The behavioral gate requires at least 80% line coverage and 70% branch coverage. `scripts/Test-WithCoverage.ps1` and `.github/workflows/backend-ci.yml` enforce the gate; this document explains how to work with it.
 
 Generated reports belong under `artifacts/coverage` and are not committed.

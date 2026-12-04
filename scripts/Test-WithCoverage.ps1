@@ -39,16 +39,27 @@ try {
         }
     }
 
-    & dotnet test Capstone.sln `
-        -c $Configuration `
-        --no-build `
-        -- `
-        --results-directory $rawResults `
-        --coverage `
-        --coverage-output-format cobertura `
-        --report-trx
-    if ($LASTEXITCODE -ne 0) {
-        throw "Unit tests failed."
+    # Integration tests have their own CI job with PostgreSQL/Redis services. Keep this
+    # coverage job deterministic and run only the unit-test projects here.
+    $unitTestProjects = @(
+        "tests/APCS.Common.UnitTests/APCS.Common.UnitTests.csproj",
+        "tests/APCS.Domain.UnitTests/APCS.Domain.UnitTests.csproj",
+        "tests/APCS.Application.UnitTests/APCS.Application.UnitTests.csproj",
+        "tests/APCS.Infrastructure.UnitTests/APCS.Infrastructure.UnitTests.csproj",
+        "tests/APCS.Api.UnitTests/APCS.Api.UnitTests.csproj"
+    )
+    foreach ($project in $unitTestProjects) {
+        & dotnet test $project `
+            -c $Configuration `
+            --no-build `
+            -- `
+            --results-directory $rawResults `
+            --coverage `
+            --coverage-output-format cobertura `
+            --report-trx
+        if ($LASTEXITCODE -ne 0) {
+            throw "Unit tests failed in $project."
+        }
     }
 
     $reports = Join-Path $rawResults "*.cobertura.xml"
