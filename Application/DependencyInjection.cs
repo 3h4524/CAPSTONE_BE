@@ -185,6 +185,7 @@ public static class DependencyInjection
         services.AddScoped<Features.Assistant.Tools.IAssistantTool, Features.Assistant.Tools.Confirmations.AddBatchProductsTool>();
         services.AddScoped<Features.Assistant.Tools.IAssistantTool, Features.Assistant.Tools.OfferChoicesTool>();
         services.AddScoped<IListingContentService, ListingContentService>();
+        services.AddScoped<Features.WorkflowProducts.IWorkflowProductService, Features.WorkflowProducts.WorkflowProductService>();
         services.AddScoped<Features.ListingStreams.ListingStreamPublisher>();
         services.AddScoped<Features.ListingStreams.ListingStreamReader>();
         services.AddScoped<Features.ListingStreams.IListingStreamService, Features.ListingStreams.ListingStreamService>();

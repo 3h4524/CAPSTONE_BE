@@ -600,6 +600,56 @@ public sealed class PrintifyService(
         return Result.Success(ToDto(productId, product, state, shipping, alreadyCreated: false, warnings));
     }
 
+    public async Task<Result<PrintifyProductDto>> UpdateListingTextAsync(Guid productId, string printifyProductId, CancellationToken cancellationToken = default)
+    {
+        var context = await ProductContextAsync(productId, printifyProductId, cancellationToken);
+        if (context.IsFailure)
+            return Result.Failure<PrintifyProductDto>(context.Error);
+        var (access, log) = context.Value;
+        var (_, token, shopId, _) = access;
+        var content = await listingContent.GetAsync(productId, cancellationToken);
+        if (content.IsFailure)
+            return Result.Failure<PrintifyProductDto>(Error.Validation("This product has no listing to send yet; write its title, description and tags first."));
+
+        // The same cleaning as a new product gets, so Etsy accepts the text Printify passes on.
+        var (title, warnings) = EtsyListingText.Title(content.Value.Title);
+        var (tags, tagWarnings) = EtsyListingText.Tags(content.Value.Tags.OrderBy(tag => tag.Position).Select(tag => tag.Value));
+        var description = EtsyListingText.WithAiDisclosure(content.Value.Description);
+        PrintifyProduct product;
+        IReadOnlyList<PrintifyShippingRate> shipping;
+        var sentToEtsy = false;
+        try
+        {
+            var current = await printify.GetProductAsync(token, shopId, printifyProductId, cancellationToken);
+            if (current.IsLocked)
+                return Result.Failure<PrintifyProductDto>(Error.Conflict("shop.printify_publishing", "Printify is still publishing this product. Try again in a minute."));
+            product = await printify.UpdateTextAsync(token, shopId, printifyProductId, title, description, tags, cancellationToken);
+            // On Etsy already: Printify passes the text on only when asked to publish, and only the text is asked for.
+            sentToEtsy = current.ExternalId is not null;
+            if (sentToEtsy)
+                await printify.PublishTextAsync(token, shopId, printifyProductId, cancellationToken);
+            shipping = await CachedShippingAsync(token, product, log, cancellationToken);
+        }
+        catch (PrintifyApiException exception)
+        {
+            return Result.Failure<PrintifyProductDto>(await FailureAsync(access, exception, cancellationToken));
+        }
+
+        // The push of the next run compares its text with this one: the same text is not sent again.
+        if (Deserialize<CreatePayload>(log.UploadPayload) is { } payload)
+        {
+            log.UploadPayload = JsonSerializer.Serialize(payload with { Title = title, Description = description, Tags = tags }, Json);
+            await uploads.UpdateAsync(log, saveChange: true, cancellationToken);
+        }
+        return Result.Success(ToDto(productId, product, LogState.Read(log.ApiResponse), shipping, alreadyCreated: true,
+        [
+            .. warnings, .. tagWarnings,
+            sentToEtsy
+                ? "The new title, description and tags were sent to Printify, which updates the Etsy listing in a few minutes."
+                : "The new title, description and tags were saved on the Printify product.",
+        ]));
+    }
+
     /// <summary>Below this the print looks soft; Printify's print areas are drawn at 300 DPI.</summary>
     internal const int SoftPrintDpi = 150;
 

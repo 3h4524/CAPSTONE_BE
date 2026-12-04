@@ -138,6 +138,9 @@ public sealed class ListingContentServiceTests
     private readonly List<ListingTag> tagRows = [];
     private readonly List<ListingGenerationHistory> historyRows = [];
     private readonly List<DesignImage> designRows = [];
+    private readonly List<ListingTagItem> tagItemRows = [];
+    /// <summary>Every row the service added, in order.</summary>
+    private readonly List<object> added = [];
 
     /// <summary>A listing already written, from <paramref name="promptUsed"/>.</summary>
     private void Listed(string promptUsed, bool userEdited = false)
@@ -286,6 +289,75 @@ public sealed class ListingContentServiceTests
         generator.Verify(x => x.GenerateStreamingAsync(It.IsAny<GeminiTextGenerationRequest>(), It.IsAny<IGeminiTextStreamObserver>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [TestMethod]
+    public async Task UpdateAsync_SavesTheSellersTextAsTheNextVersion_BesideTheAiText()
+    {
+        Listed("a prompt");
+        historyRows[0].TagsGenerated = ["road trip"];
+
+        var result = await Service().UpdateAsync(product.Id, new(" My road trip tee ", "A softer tee.", ["road trip", "camping gift"], ExpectedVersion: 1));
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        result.Value.VersionNumber.Should().Be(2);
+        result.Value.IsUserEdited.Should().BeTrue();
+        var title = added.OfType<ListingTitle>().Single();
+        title.Should().BeEquivalentTo(new { AiGeneratedTitle = "Old title", CurrentTitle = "My road trip tee", IsUserEdited = true, CharacterCount = 16, VersionNumber = 2 });
+        added.OfType<ListingDescription>().Single().Should().BeEquivalentTo(new { AiGeneratedDescription = "Old.", CurrentDescription = "A softer tee.", IsUserEdited = true });
+        added.OfType<ListingTag>().Single().Should().BeEquivalentTo(new { TagCount = 2, IsUserEdited = true, VersionNumber = 2 });
+        added.OfType<ListingTagItem>().Select(item => (item.TagValue, item.Position, item.Source))
+            .Should().Equal(("road trip", 1, "ai"), ("camping gift", 2, "user"));
+        unitOfWork.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task UpdateAsync_ListingWrittenAgainSinceTheSellerOpenedIt_ConflictsWithoutSaving()
+    {
+        Listed("a prompt");
+
+        var result = await Service().UpdateAsync(product.Id, new("My title", "Mine.", [], ExpectedVersion: 0));
+
+        result.Error.Code.Should().Be("ListingContent.Changed");
+        added.Should().BeEmpty();
+        unitOfWork.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task UpdateAsync_ProductWithoutAListing_GetsOneWrittenByTheSeller()
+    {
+        var result = await Service().UpdateAsync(product.Id, new("My title", "Mine.", ["gift"], ExpectedVersion: 0));
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        result.Value.VersionNumber.Should().Be(1);
+        added.OfType<ListingContentEntity>().Single().Should().BeEquivalentTo(new { ProductId = product.Id, AiModelUsed = ListingContentService.SellerModel, ApprovalStatus = "pending" });
+        added.OfType<ListingTitle>().Single().Should().BeEquivalentTo(new { AiGeneratedTitle = "", CurrentTitle = "My title", IsUserEdited = true, VersionNumber = 1 });
+    }
+
+    [TestMethod]
+    [DataRow(14, 5, "Etsy allows at most 13 tags.")]
+    [DataRow(1, 21, "Etsy allows at most 20 characters in a tag.")]
+    public async Task UpdateAsync_TagsEtsyWouldRefuse_FailValidation(int count, int length, string message)
+    {
+        Listed("a prompt");
+        var tags = Enumerable.Range(0, count).Select(i => (i.ToString() + new string('x', length)).Substring(0, length)).ToArray();
+
+        var result = await Service().UpdateAsync(product.Id, new("My title", "Mine.", tags, ExpectedVersion: 1));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Details!.Values.SelectMany(messages => messages).Should().Contain(message);
+        added.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task GetOrGenerateAsync_AListingWhoseTagsTheSellerEdited_IsKept()
+    {
+        Listed("a prompt for other details");
+        tagRows[0].IsUserEdited = true;
+
+        await Service().GetOrGenerateAsync(product.Id);
+
+        generator.Verify(x => x.GenerateAsync(It.IsAny<GeminiTextGenerationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     private void StreamAnswer(params string[] chunks) =>
         generator.Setup(x => x.GenerateStreamingAsync(It.IsAny<GeminiTextGenerationRequest>(), It.IsAny<IGeminiTextStreamObserver>(), It.IsAny<CancellationToken>()))
             .Returns(async (GeminiTextGenerationRequest _, IGeminiTextStreamObserver stream, CancellationToken token) =>
@@ -329,14 +401,16 @@ public sealed class ListingContentServiceTests
         var listing = new Mock<IListingContextRetriever>();
         listing.Setup(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>(), It.IsAny<string?>())).ReturnsAsync([]);
         // Without Listed(), there is no listing yet, so generating is a first listing rather than a regeneration.
-        static Mock<IRepository<T>> Rows<T>(List<T> rows) where T : class
+        Mock<IRepository<T>> Rows<T>(List<T> rows) where T : class
         {
             var repository = new Mock<IRepository<T>>();
             repository.Setup(x => x.Query()).Returns(() => rows.AsQueryable().BuildMock());
+            repository.Setup(x => x.AddAsync(It.IsAny<T>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+                .Callback((T row, bool _, CancellationToken _) => added.Add(row)).Returns(Task.CompletedTask);
             return repository;
         }
         return new(user.Object, products.Object, Rows(listingRows).Object, Rows(titleRows).Object,
-            Rows(descriptionRows).Object, Rows(tagRows).Object, Rows(new List<ListingTagItem>()).Object,
+            Rows(descriptionRows).Object, Rows(tagRows).Object, Rows(tagItemRows).Object,
             Rows(historyRows).Object, Mock.Of<IRepository<SeoScore>>(), Mock.Of<IRepository<ApiUsageRecord>>(),
             Mock.Of<IRagService>(), policy.Object, listing.Object, generator.Object, unitOfWork.Object, TimeProvider.System, NullLogger<ListingContentService>.Instance,
             entitlements ?? TestEntitlements.AllowAll(), Rows(designRows).Object);
