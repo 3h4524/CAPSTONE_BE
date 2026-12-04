@@ -138,12 +138,16 @@ public sealed class ReplicaRoutingTests
         await using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
         var reads = scope.ServiceProvider.GetRequiredService<ReadOnlyAppDbContext>();
+        PostgresException? error = null;
         try
         {
             // WHERE false guarantees no public rows change even if the protection regresses.
             await reads.Users.Where(user => false).ExecuteUpdateAsync(s => s.SetProperty(user => user.FullName, "never-written"), cancellationToken);
             Assert.Fail("A read pool must reject UPDATE even when routed to primary.");
         }
-        catch (PostgresException error) { Assert.AreEqual("25006", error.SqlState); }
+        catch (PostgresException caught) { error = caught; }
+
+        Assert.IsNotNull(error);
+        Assert.AreEqual("25006", error.SqlState);
     }
 }

@@ -303,6 +303,10 @@ public static class DependencyInjection
             userReadConnection, replicationOptions.ReadLockTimeoutMilliseconds));
         services.AddKeyedSingleton<ReadReplicaDataSource>("AnalyticsReads", (_, _) => new ReadReplicaDataSource(
             analyticsReadConnection, replicationOptions.ReadLockTimeoutMilliseconds));
+        services.AddKeyedSingleton<ReadRoutingMetrics>("UserReads", (provider, _) => new ReadRoutingMetrics(
+            "user", provider.GetRequiredService<ILogger<ReadRoutingMetrics>>()));
+        services.AddKeyedSingleton<ReadRoutingMetrics>("AnalyticsReads", (provider, _) => new ReadRoutingMetrics(
+            "analytics", provider.GetRequiredService<ILogger<ReadRoutingMetrics>>()));
         services.Configure<ReplicationHealthOptions>(configuration.GetSection("Replication:Health"));
         services.AddHealthChecks().AddCheck<ReplicationHealthCheck>("postgresql", tags: ["ready"]);
         services.AddSingleton<APCS.Infrastructure.BackgroundServices.WorkflowActivitySignal>();
@@ -322,14 +326,14 @@ public static class DependencyInjection
                 .UseNpgsql(provider.GetRequiredKeyedService<ReadReplicaDataSource>("UserReads").DataSource, npgsql => npgsql
                     .UseVector()
                     .EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null))
-                .AddInterceptors(new ReadRoutingMetrics("user", provider.GetRequiredService<ILogger<ReadRoutingMetrics>>()))
+                .AddInterceptors(provider.GetRequiredKeyedService<ReadRoutingMetrics>("UserReads"))
                 .Options));
         services.AddScoped<AnalyticsDbContext>(provider => new AnalyticsDbContext(
             new DbContextOptionsBuilder<AppDbContext>()
                 .UseNpgsql(provider.GetRequiredKeyedService<ReadReplicaDataSource>("AnalyticsReads").DataSource, npgsql => npgsql
                     .UseVector()
                     .EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null))
-                .AddInterceptors(new ReadRoutingMetrics("analytics", provider.GetRequiredService<ILogger<ReadRoutingMetrics>>()))
+                .AddInterceptors(provider.GetRequiredKeyedService<ReadRoutingMetrics>("AnalyticsReads"))
                 .Options));
 
         services.AddScoped<IOnboardingProgressRepository>(provider => new OnboardingProgressRepository(
