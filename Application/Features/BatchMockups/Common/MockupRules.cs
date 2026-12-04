@@ -944,15 +944,19 @@ public static class MockupRules
     /// </summary>
     public const double WornWidthShare = 0.75;
 
-    /// <summary>What a design on this product is printed on in a photo of a person: the bag carried, or the top worn.</summary>
-    public static WornGarment WornGarmentOf(string? productType) =>
-        ProductTraits.PersonUseOf(productType) == PersonUse.Carried ? WornGarment.Bag : WornGarment.UpperBody;
+    /// <summary>What a design on this product is printed on in a photo of a person: the bag carried, the cap on the head, or the top worn.</summary>
+    public static WornGarment WornGarmentOf(string? productType) => ProductTraits.PersonUseOf(productType) switch
+    {
+        PersonUse.Carried => WornGarment.Bag,
+        PersonUse.OnHead => WornGarment.Hat,
+        _ => WornGarment.UpperBody
+    };
 
     /// <summary>
     /// The share of this product's flat width seen on a person: a top wraps around the body (<see cref="WornWidthShare"/>),
-    /// a bag carried with its face to the camera is seen whole.
+    /// a bag carried with its face to the camera is seen whole, and so is a cap's front panel, which is all that is printed.
     /// </summary>
-    public static double WidthShareOf(string? productType) => WornGarmentOf(productType) == WornGarment.Bag ? 1.0 : WornWidthShare;
+    public static double WidthShareOf(string? productType) => WornGarmentOf(productType) == WornGarment.UpperBody ? WornWidthShare : 1.0;
 
     // A rectangle rounded to pixels and kept inside a photo, at least one pixel wide and high.
     private static MockupPosition Within(double left, double top, double right, double bottom, int width, int height)

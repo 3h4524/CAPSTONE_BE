@@ -8,6 +8,7 @@ using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
 using APCS.Application.Common.Validation;
 using APCS.Application.Features.BatchProductPrompts.Common;
+using APCS.Application.Features.Batches;
 using APCS.Application.Features.Batches.Validators;
 using APCS.Application.Features.DesignGeneration.Common;
 using APCS.Application.Features.DesignGeneration.Dtos.Request;
@@ -62,7 +63,7 @@ public sealed class DesignGenerationService(
     SystemPlanUsage? systemPlanUsage = null) : IDesignGenerationService
 {
     // Products whose designs are printed as a standalone graphic on the item, not edge to edge. A mug's is on one side of it.
-    private static readonly HashSet<string> GraphicPrintTypes = new(StringComparer.OrdinalIgnoreCase) { "tshirt", "hoodie", "tote_bag", "mug" };
+    private static readonly HashSet<string> GraphicPrintTypes = new(StringComparer.OrdinalIgnoreCase) { "tshirt", "hoodie", "tote_bag", "mug", "cap" };
 
     // Sent with the prompt (not stored in it) so the result has a plain backdrop that can be removed.
     private const string GraphicPrintInstruction =
@@ -79,6 +80,18 @@ public sealed class DesignGenerationService(
     private const string FullBleedArtworkInstruction =
         "Output only the flat, print-ready artwork, filling the whole image. Not a photo: no mug, frame, mockup, table, wall "
         + "or room around it.";
+
+    // A cap's front shows the design about 4 to 5 inches wide and 2 inches high: a busy scene turns to noise there.
+    private const string CapInstruction =
+        "The artwork goes on the front panel of a cap, where it is small: a compact emblem or badge with bold, simple shapes "
+        + "and large lettering that stays readable at about 4 inches wide. No cap or hat in the image.";
+
+    // Every cap design can be stitched: which caps are embroidered and which printed is only known from the template
+    // chosen later. Embroidery turns each color into a thread and each shape into stitches, so shading, thin lines and
+    // small text are lost or come out as blobs; artwork this simple prints well on a cap too.
+    private const string EmbroideryInstruction =
+        "Simple enough to be embroidered: flat vector shapes in at most 6 solid colors with clean edges, thick outlines and "
+        + "bold lettering. No gradients, shading, halftones, glow, texture, photographic detail, hairlines or tiny text.";
 
     private const string CancelRequestedEvent = "cancel_requested";
     private const string CancelHonoredEvent = "cancel_honored";
@@ -888,6 +901,11 @@ public sealed class DesignGenerationService(
             };
             if (row.CustomNegativeTerms is null && avoid.Length > 0)
                 instructions.Add(avoid);
+            if (product is not null && ProductTraits.PersonUseOf(product.ProductType) == PersonUse.OnHead)
+            {
+                instructions.Add(CapInstruction);
+                instructions.Add(EmbroideryInstruction);
+            }
             if (graphicPrint) instructions.Add(transparent ? TransparentGraphicPrintInstruction : GraphicPrintInstruction);
             else if (string.IsNullOrWhiteSpace(prompt.SystemPrompt)) instructions.Add(FullBleedArtworkInstruction);
             return new(string.Join("\n", instructions), ArtworkPromptRules.IllustrationPlacement(prompt.SystemPrompt, ownPrompt, design));

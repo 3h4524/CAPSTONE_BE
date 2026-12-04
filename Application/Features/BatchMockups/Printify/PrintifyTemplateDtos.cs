@@ -33,7 +33,8 @@ public sealed record CreatePrintifyTemplateRequestDto(
     IReadOnlyList<string> Colors,
     string? Name = null,
     string? ProductType = null,
-    IReadOnlyList<string>? DefaultSizes = null);
+    IReadOnlyList<string>? DefaultSizes = null,
+    bool? Embroidered = null);
 
 
 /// <summary>A measuring job and, once done, what it found. Kept for an hour.</summary>
@@ -62,7 +63,9 @@ public sealed record PrintifyTemplateJobDto(
     IReadOnlyList<string> Sizes,
     DateTimeOffset CreatedAt,
     string BaseColor = PrintifyTemplateBuilder.White,
-    bool Curved = false);
+    bool Curved = false,
+    bool CanPrint = true,
+    bool CanEmbroider = false);
 
 /// <summary>The cameras of one side whose print area was found, best first; <c>Problem</c> says why there is none.</summary>
 /// <param name="Rejected">The cameras that could not be used, and why, when they are known.</param>

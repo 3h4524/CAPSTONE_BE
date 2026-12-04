@@ -109,7 +109,7 @@ public static partial class PromptDefaultsResolver
     }
 
     // What a product is called in its own name: the product types this app prints on.
-    [GeneratedRegex(@"\b(?:t[\s-]?shirts?|tshirts?|tees?|hoodies?|sweatshirts?|sweaters?|mugs?|posters?|tote[\s_-]?bags?|totes?|phone[\s_-]?cases?)\b(?:\s+#?\d+\b)?",
+    [GeneratedRegex(@"\b(?:t[\s-]?shirts?|tshirts?|tees?|hoodies?|sweatshirts?|sweaters?|mugs?|posters?|tote[\s_-]?bags?|totes?|phone[\s_-]?cases?|(?:embroidered\s+)?(?:(?:trucker|baseball|dad|snapback)[\s-]+(?:caps?|hats?)|caps?|snapbacks?))\b(?:\s+#?\d+\b)?",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ProductTypeWord();
 

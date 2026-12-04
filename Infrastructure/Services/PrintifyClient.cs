@@ -81,7 +81,8 @@ public sealed class PrintifyClient(
             var options = variant.TryGetProperty("options", out var value) && value.ValueKind == JsonValueKind.Object ? value : default;
             var placeholders = variant.TryGetProperty("placeholders", out var areas) && areas.ValueKind == JsonValueKind.Array
                 ? areas.EnumerateArray().Select(area => new PrintifyPlaceholder(
-                    Text(area, "position") ?? "front", (int)(Number(area, "width") ?? 0), (int)(Number(area, "height") ?? 0))).ToArray()
+                    Text(area, "position") ?? "front", (int)(Number(area, "width") ?? 0), (int)(Number(area, "height") ?? 0),
+                    Text(area, "decoration_method"))).ToArray()
                 : [];
             return new PrintifyCatalogVariant(
                 Number(variant, "id") ?? 0,

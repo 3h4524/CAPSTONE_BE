@@ -57,6 +57,15 @@ public sealed class ArtworkPromptRulesTests
     }
 
     [TestMethod]
+    public void SplitKeywords_CapListingWords_GoButAHatToDrawStays()
+    {
+        var parts = ArtworkPromptRules.SplitKeywords("trucker hat, ski club dad hats, embroidered baseball cap, witch hat, snapback");
+
+        parts.Motifs.Should().Be("ski club, witch hat");
+        parts.Ignored.Should().Equal("trucker hat", "dad hats", "baseball cap", "embroidered", "snapback");
+    }
+
+    [TestMethod]
     public void SplitKeywords_ProductWordsSeveralWordsLong_LeaveNoneOfTheirWords()
     {
         var parts = ArtworkPromptRules.SplitKeywords("southwest wall art, phone case, beach house decor, lighthouse t-shirt, cozy home decor");

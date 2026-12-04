@@ -1032,6 +1032,76 @@ public sealed class PrintifyTemplateBuilderTests
     }
 
     [TestMethod]
+    public void OnePerHex_TwoToneCapsWithAWhiteFront_KeepWhiteOnly_AndSaySo()
+    {
+        // Foam Trucker Hat: the front of every two-tone color is the same white foam.
+        PrintifyMeasuredColorDto[] measured =
+        [
+            new("Black/White", "#FFFFFF", "#FFFFFF"), new("White", "#FFFFFF", "#ffffff"), new("Black", "#2C2C2C", "#2C2C2C"),
+            new("Light Pink/White", "#FFFFFF", "#FFFFFF"), new("Red", "#DE1C4B", "#DE1C4B"),
+        ];
+
+        PrintifyTemplateBuilder.OnePerHex(measured, "White").Select(color => color.Name).Should().Equal("White", "Black", "Red");
+        PrintifyTemplateBuilder.SameHexWarnings(measured, "White").Should().ContainSingle()
+            .Which.Should().Be("Black/White, Light Pink/White look the same as White where the design is printed (#FFFFFF), so only White is kept as a color of this blueprint.");
+    }
+
+    [TestMethod]
+    public void OnePerHex_NoWhite_KeepsTheColorOfOneTone()
+    {
+        PrintifyMeasuredColorDto[] measured = [new("Navy/White", "#1F2A44", "#1F2A44"), new("Navy", "#1F2A44", "#1F2A44")];
+
+        PrintifyTemplateBuilder.OnePerHex(measured, "Natural").Should().ContainSingle().Which.Name.Should().Be("Navy");
+        PrintifyTemplateBuilder.SameHexWarnings([measured[1]], "Natural").Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public void FrontDecorations_SayWhetherTheProviderPrintsAndEmbroidersTheFront()
+    {
+        PrintifyCatalogVariant[] trucker = [new(1, "White", "White", "One size", [new("front", 1890, 765, "embroidery"), new("front_dtf", 1650, 750, "dtf")])];
+        PrintifyCatalogVariant[] snapback = [new(1, "White", "White", "One size", [new("front", 1200, 675, "embroidery"), new("back_hat_embroidery", 600, 300, "embroidery")])];
+        PrintifyCatalogVariant[] shirt = [new(1, "M", "White", "M", [new("front", 3600, 4500, "dtg"), new("back", 3600, 4500, "dtg")])];
+
+        PrintifyTemplateBuilder.FrontDecorations(trucker).Should().Be((true, true));
+        PrintifyTemplateBuilder.FrontDecorations(snapback).Should().Be((false, true));
+        PrintifyTemplateBuilder.FrontDecorations(shirt).Should().Be((true, false));
+    }
+
+    [TestMethod]
+    public void EmbroideredOf_AsAskedWhenTheProviderDoesIt_ElseOnlyWhenItCannotPrint()
+    {
+        var both = Job() with { CanPrint = true, CanEmbroider = true };
+        var printOnly = Job() with { CanPrint = true, CanEmbroider = false };
+        var embroideryOnly = Job() with { CanPrint = false, CanEmbroider = true };
+
+        PrintifyTemplateBuilder.EmbroideredOf(both, asked: true, kept: null).Value.Should().BeTrue();
+        PrintifyTemplateBuilder.EmbroideredOf(both, asked: null, kept: null).Value.Should().BeFalse("printing is the default");
+        PrintifyTemplateBuilder.EmbroideredOf(both, asked: null, kept: true).Value.Should().BeTrue("a template measured again keeps its own");
+        PrintifyTemplateBuilder.EmbroideredOf(embroideryOnly, asked: null, kept: null).Value.Should().BeTrue();
+        PrintifyTemplateBuilder.EmbroideredOf(printOnly, asked: true, kept: null).Error.Message.Should().Contain("does not embroider");
+        PrintifyTemplateBuilder.EmbroideredOf(embroideryOnly, asked: false, kept: null).Error.Message.Should().Contain("only embroiders");
+    }
+
+    private static PrintifyTemplateJobDto Job() => new(Guid.NewGuid(), "done", null, null, 1735, "Foam Trucker Hat", null, 99, "Printify Choice",
+        null, ["front"], ["White"], [], [], [], ["One size"], DateTimeOffset.UnixEpoch);
+
+    [TestMethod]
+    public void MeasuredPositionIn_ACapPrintedAndEmbroidered_IsMeasuredWhereItIsPrinted_WhateverTheNames()
+    {
+        // Foam Trucker Hat on Printify Choice: "front" is embroidered, "front_dtf" printed.
+        PrintifyPlaceholder[] trucker = [new("front", 1890, 765, "embroidery"), new("front_dtf", 1650, 750, "dtf")];
+        PrintifyTemplateBuilder.MeasuredPositionIn("front", trucker).Should().Be("front_dtf");
+        // Low Profile Baseball Cap on Printify Choice: the other way round.
+        PrintifyPlaceholder[] lowProfile = [new("front_embroidery", 1650, 600, "embroidery"), new("front", 1500, 600, "dtf")];
+        PrintifyTemplateBuilder.MeasuredPositionIn("front", lowProfile).Should().Be("front");
+        // Only embroidered: still tried, and the job then says why nothing was found.
+        PrintifyTemplateBuilder.MeasuredPositionIn("front", [new("front", 1890, 765, "embroidery")]).Should().Be("front");
+        // A placeholder cached before decoration methods were read is told apart by its name.
+        new PrintifyPlaceholder("back_hat_embroidery", 600, 300).IsEmbroidery.Should().BeTrue();
+        new PrintifyPlaceholder("front", 600, 300).IsEmbroidery.Should().BeFalse();
+    }
+
+    [TestMethod]
     public void AspectWarning_OnlyWhenTheShapeIsOff()
     {
         PrintifyTemplateBuilder.AspectWarning("front", "front", new PrintAreaOnPhoto(0, 0, 690, 862), new PrintifyPlaceholder("front", 3600, 4500)).Should().BeNull();

@@ -21,14 +21,14 @@ internal interface IClothesSegmenter
 
     /// <summary>
     /// How likely (0..255) each pixel is <paramref name="garment"/>: the garment worn on the upper body (a tee, a shirt,
-    /// a hoodie) or the bag carried, at <paramref name="width"/> x <paramref name="height"/>; <see langword="null"/>
+    /// a hoodie), the bag carried or the hat on the head, at <paramref name="width"/> x <paramref name="height"/>; <see langword="null"/>
     /// when the model is not available or failed on this photo.
     /// </summary>
     byte[]? Garment(Image<Rgba32> photo, int width, int height, WornGarment garment = WornGarment.UpperBody);
 }
 
 /// <summary>
-/// Runs SegFormer B2 fine-tuned on clothes (ATR labels; "Upper-clothes" is label 4, "Bag" label 16). It knows a shirt from the
+/// Runs SegFormer B2 fine-tuned on clothes (ATR labels; "Hat" is label 1, "Upper-clothes" label 4, "Bag" label 16). It knows a shirt from the
 /// arms, face and trousers of the person wearing it, which the object matte (BiRefNet) cannot tell apart.
 /// Its answer is coarse (a quarter of its input), so the edge against the background comes from the matte.
 /// </summary>
@@ -39,6 +39,7 @@ internal interface IClothesSegmenter
 internal sealed class SegFormerClothesSegmenter : IClothesSegmenter, IDisposable
 {
     private const int ModelSize = 512;
+    private const int HatLabel = 1;
     private const int UpperClothesLabel = 4;
     private const int BagLabel = 16;
     private const int RememberedAnswers = 4;
@@ -116,8 +117,8 @@ internal sealed class SegFormerClothesSegmenter : IClothesSegmenter, IDisposable
         }
 
         // Scaled up smoothly, so the garment's edge against an arm is a curve rather than blocks.
-        var (upper, bag, w, h) = answer;
-        var probability = garment == WornGarment.Bag ? bag : upper;
+        var (upper, bag, hat, w, h) = answer;
+        var probability = garment switch { WornGarment.Bag => bag, WornGarment.Hat => hat, _ => upper };
         using var map = Image.LoadPixelData<L8>(probability.Select(value => ImageMaskOps.ToByte(value * 255)).ToArray(), w, h);
         map.Mutate(c => c.Resize(width, height, KnownResamplers.Triangle));
         var result = new byte[width * height];
@@ -125,8 +126,8 @@ internal sealed class SegFormerClothesSegmenter : IClothesSegmenter, IDisposable
         return result;
     }
 
-    // The chances of the upper-body garment and of a bag in each cell of the model's answer, from one run.
-    private sealed record Answer(float[] Upper, float[] Bag, int Width, int Height);
+    // The chances of the upper-body garment, of a bag and of a hat in each cell of the model's answer, from one run.
+    private sealed record Answer(float[] Upper, float[] Bag, float[] Hat, int Width, int Height);
 
     // The chance of each label in a cell is a softmax over all of them.
     private static Answer Run(InferenceSession session, Rgba32[] pixels)
@@ -145,6 +146,7 @@ internal sealed class SegFormerClothesSegmenter : IClothesSegmenter, IDisposable
         var (labels, height, width) = (logits.Dimensions[1], logits.Dimensions[2], logits.Dimensions[3]);
         var upper = new float[width * height];
         var bag = new float[width * height];
+        var hat = new float[width * height];
         for (var y = 0; y < height; y++)
         {
             for (var x = 0; x < width; x++)
@@ -155,9 +157,10 @@ internal sealed class SegFormerClothesSegmenter : IClothesSegmenter, IDisposable
                 for (var label = 0; label < labels; label++) sum += Math.Exp(logits[0, label, y, x] - top);
                 upper[y * width + x] = (float)(Math.Exp(logits[0, UpperClothesLabel, y, x] - top) / sum);
                 bag[y * width + x] = labels > BagLabel ? (float)(Math.Exp(logits[0, BagLabel, y, x] - top) / sum) : 0f;
+                hat[y * width + x] = (float)(Math.Exp(logits[0, HatLabel, y, x] - top) / sum);
             }
         }
-        return new Answer(upper, bag, width, height);
+        return new Answer(upper, bag, hat, width, height);
     }
 
     public void Dispose()

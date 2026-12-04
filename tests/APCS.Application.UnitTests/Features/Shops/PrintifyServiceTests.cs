@@ -881,4 +881,30 @@ public sealed class PrintifyServiceTests
         ranked.Should().ContainSingle().Which.Id.Should().Be(2);
         ranked[0].ImageUrls.Should().Equal("https://img/1", "https://img/2");
     }
+
+    [TestMethod]
+    public void FrontPosition_ACapMadeBothWays_GoesOnTheEmbroideredFrontOnlyForAnEmbroideredCap()
+    {
+        // Foam Trucker Hat on Printify Choice: "front" is embroidered, "front_dtf" printed.
+        PrintifyCatalogVariant[] trucker =
+        [
+            new(1, "One size / White", "White", "One size", [new("front", 1890, 765, "embroidery"), new("front_dtf", 1650, 750, "dtf")]),
+            new(2, "One size / Black", "Black", "One size", [new("front", 1890, 765, "embroidery"), new("front_dtf", 1650, 750, "dtf")]),
+        ];
+
+        PrintifyService.FrontPosition(trucker, embroidered: false).Should().Be("front_dtf");
+        PrintifyService.FrontPosition(trucker, embroidered: true).Should().Be("front");
+    }
+
+    [TestMethod]
+    public void FrontPosition_MadeOneWay_IsThatFront_AsBefore()
+    {
+        PrintifyCatalogVariant[] shirt = [new(1, "M / White", "White", "M", [new("front", 3600, 4500, "dtg"), new("back", 3600, 4500, "dtg")])];
+        PrintifyCatalogVariant[] embroideredOnly = [new(1, "White", "White", "One size", [new("front", 1890, 765, "embroidery")])];
+        PrintifyCatalogVariant[] dtfOnly = [new(1, "M / White", "White", "M", [new("back_dtf", 3600, 4500), new("front_dtf", 3600, 4500)])];
+
+        PrintifyService.FrontPosition(shirt, embroidered: false).Should().Be("front");
+        PrintifyService.FrontPosition(embroideredOnly, embroidered: false).Should().Be("front");
+        PrintifyService.FrontPosition(dtfOnly, embroidered: true).Should().Be("front_dtf");
+    }
 }

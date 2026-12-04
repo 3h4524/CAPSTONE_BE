@@ -8,7 +8,7 @@ public sealed class VideoStoryboardPlanner
 {
     private const int TransitionFrames = 12;
     private const double PushPullScale = 1.1d;
-    public static readonly string[] ProductTypes = ["tshirt", "t-shirt", "t_shirt", "hoodie", "mug", "poster", "tote_bag", "phone_case"];
+    public static readonly string[] ProductTypes = ["tshirt", "t-shirt", "t_shirt", "hoodie", "mug", "poster", "tote_bag", "phone_case", "cap"];
     /// <summary>
     /// The artwork group to narrow a product's mock-ups to, or <see langword="null"/> for no narrowing.
     /// </summary>

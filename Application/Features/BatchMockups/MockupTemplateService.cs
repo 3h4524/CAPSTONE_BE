@@ -154,7 +154,7 @@ public sealed class MockupTemplateService(
         link is null
             ? null
             : new MockupTemplatePrintifyDto(link.BlueprintId, link.BlueprintTitle, link.PrintProviderId, link.PrintProviderTitle,
-                link.DefaultSizes ?? [], colors.TryGetValue(link.BlueprintId, out var own) ? own : [], link.BlueprintImageUrl);
+                link.DefaultSizes ?? [], colors.TryGetValue(link.BlueprintId, out var own) ? own : [], link.BlueprintImageUrl, link.Embroidered);
 
     /// <summary>The Printify colors of a template linked to Printify, or null for one that is not.</summary>
     private async Task<(MockupTemplatePrintifyLink Link, IReadOnlyList<PrintifyGarmentColorDto> Colors)?> PrintifyLinkAsync(

@@ -63,21 +63,41 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         Change only the tops the people are wearing. Dress every person in the garment from the reference photo of the product laid flat, the same on each of them: the same garment type, cut, fit, sleeve shape, length and colour, now worn naturally on their body and sized to it. Each neckline sits naturally around the neck; do not copy any neck label, tag or the inside of the collar from that photo.
         """;
 
-    // A bag is added to the photo rather than worn: what the person wears is kept.
+    // A bag is added to the photo rather than worn: what the person wears is kept. A tote on the shoulder lies flat
+    // against the side of the body, so its front faces sideways. Asked to face the camera with the person still facing it,
+    // the bag came out held up in front by both handles, or twisted a quarter turn on the shoulder; both look fake. As in
+    // Printify's photos, the person turns instead, so the side with the bag is toward the camera.
     private const string BagPrompt = """
-        Add the bag from the reference photo of the product to the photo, carried by the person: the same shape, proportions, handles, material and colour. If the person already carries a bag, put this one in its place. It hangs naturally by its handles from their shoulder or hand, at a true-to-life size, with its printed front facing the camera. The whole printed front is inside the frame: no arm, hand, hair or clothing covers it.
+        Add the bag from the reference photo of the product to the photo, carried by the person: the same shape, proportions, handles, material and colour. If the person already carries a bag, put this one in its place. They carry it on one shoulder, the way people carry a tote bag every day: both handles over the shoulder, the bag hanging by its own weight against the side of their hip, lying flat against the body, with the arm on that side relaxed. The person turns their body to the side, so the shoulder and hip with the bag are toward the camera and the bag's printed front faces the camera because of how it hangs; their head turns naturally toward the camera or looks ahead. The bag is not twisted on its handles, not held out or held up in front of the body and not held with both hands. It is at a true-to-life size, and the whole printed front is inside the frame: no arm, hand, hair or clothing covers it.
         """;
 
     private const string GroupBagPrompt = """
-        Add the bag from the reference photo of the product to the photo, the same bag carried by each person: the same shape, proportions, handles, material and colour. A bag a person already carries is replaced by this one. Each bag hangs naturally by its handles from their shoulder or hand, at a true-to-life size, with its printed front facing the camera. Each printed front is whole and inside the frame: no arm, hand, hair, clothing or other person covers it.
+        Add the bag from the reference photo of the product to the photo, the same bag carried by each person: the same shape, proportions, handles, material and colour. A bag a person already carries is replaced by this one. Each person carries it on one shoulder, the way people carry a tote bag every day: both handles over the shoulder, the bag hanging by its own weight against the side of their hip, lying flat against the body, with that arm relaxed. Each person turns their body partly to the side, so the shoulder and hip with the bag are toward the camera and its printed front faces the camera because of how it hangs; they keep their places and look toward the camera. No bag is twisted on its handles, held out or held up in front of the body, or held with both hands. Each bag is at a true-to-life size, and each printed front is whole and inside the frame: no arm, hand, hair, clothing or other person covers it.
         """;
 
     private const string KeepWithBagPrompt = """
-        The bag is photorealistic, with natural folds and soft shadows, and the print follows its folds. Keep the person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; change their pose only as far as holding the bag needs. No other text, logos, labels, watermarks, bags or people.
+        The bag is photorealistic, with the handles resting on the shoulder, natural folds and soft shadows where it touches the body, and the print follows its folds. Keep the person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; only the turn of their body and the arm with the bag change. No other text, logos, labels, watermarks, bags or people.
         """;
 
     private const string GroupKeepWithBagPrompt = """
-        Each bag is photorealistic, with natural folds and soft shadows, and the print follows its folds. Keep every person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; change each pose only as far as holding the bag needs. No other text, logos, labels, watermarks, bags or people.
+        Each bag is photorealistic, with the handles resting on the shoulder, natural folds and soft shadows where it touches the body, and the print follows its folds. Keep every person's face, identity, hair, skin, body and clothing, and the background, lighting and framing, exactly as they are; only the turn of each body and the arm with the bag change. No other text, logos, labels, watermarks, bags or people.
+        """;
+
+    // A cap is put on the head rather than worn in place of a top: what the person wears is kept.
+    private const string CapPrompt = """
+        Put the cap from the reference photo of the product on the person's head: the same shape, crown, brim, panels, material and colour. If the person already wears a hat or cap, put this one in its place. It sits naturally on their head, brim to the front, at a true-to-life size, with its front panel facing the camera. The whole front panel is inside the frame: no hand, hair or other object covers it.
+        """;
+
+    private const string GroupCapPrompt = """
+        Put the cap from the reference photo of the product on each person's head, the same cap on each of them: the same shape, crown, brim, panels, material and colour. A hat or cap a person already wears is replaced by this one. Each cap sits naturally on the head, brim to the front, at a true-to-life size, with its front panel facing the camera. Each front panel is whole and inside the frame: no hand, hair, other object or other person covers it.
+        """;
+
+    private const string KeepWithCapPrompt = """
+        The cap is photorealistic, with soft shadows where it meets the head, and the artwork follows the curve of its front panel. Keep the person's face, identity, hair below the cap, skin, body, pose and clothing, and the background, lighting and framing, exactly as they are. No other text, logos, labels, watermarks, hats or people.
+        """;
+
+    private const string GroupKeepWithCapPrompt = """
+        Each cap is photorealistic, with soft shadows where it meets the head, and the artwork follows the curve of its front panel. Keep every person's face, identity, hair below the cap, skin, body, pose and clothing, and the background, lighting and framing, exactly as they are. No other text, logos, labels, watermarks, hats or people.
         """;
 
     private const string KeepPrompt = """
@@ -91,22 +111,27 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
     /// <summary>
     /// The edit instruction: the print comes from the design when the mock-up has one, otherwise from the mock-up; on
     /// a photo of several people, everyone wears it. A product that is carried (a bag) is put in the person's hand or on
-    /// their shoulder and leaves their clothes as they are.
+    /// their shoulder, and a cap on their head; both leave their clothes as they are. An embroidered design is stitched in
+    /// thread rather than printed.
     /// </summary>
-    public static string Prompt(bool withDesign, string? designText, bool group = false, PersonUse use = PersonUse.Worn)
+    public static string Prompt(bool withDesign, string? designText, bool group = false, PersonUse use = PersonUse.Worn,
+        bool embroidered = false)
     {
-        var carried = use == PersonUse.Carried;
-        var item = $"{(group ? "each" : "the")} {(carried ? "bag" : "garment")}";
+        var noun = use switch { PersonUse.Carried => "bag", PersonUse.OnHead => "cap", _ => "garment" };
+        var item = $"{(group ? "each" : "the")} {noun}";
+        var (apply, applied) = embroidered ? ("Embroider", "embroidered in thread") : ("Print", "printed");
         var print = withDesign
-            ? $"Print the artwork from the other reference image (the artwork alone, on a transparent background) on {item}, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size as on the product photo."
-            : "Keep the artwork printed on the product photo, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size.";
-        var text = string.IsNullOrWhiteSpace(designText) ? "" : $" The printed lettering reads exactly \"{designText.Trim().Replace('"', '\'')}\".";
-        var (change, keep) = (carried, group) switch
+            ? $"{apply} the artwork from the other reference image (the artwork alone, on a transparent background) on {item}, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size as on the product photo."
+            : $"Keep the artwork {applied} on the product photo, reproduced exactly: the same illustrations, lettering, colours and proportions, at the same place and size.";
+        var text = string.IsNullOrWhiteSpace(designText) ? "" : $" The {(embroidered ? "embroidered" : "printed")} lettering reads exactly \"{designText.Trim().Replace('"', '\'')}\".";
+        var (change, keep) = (use, group) switch
         {
-            (true, true) => (GroupBagPrompt, GroupKeepWithBagPrompt),
-            (true, false) => (BagPrompt, KeepWithBagPrompt),
-            (false, true) => (GroupGarmentPrompt, GroupKeepPrompt),
-            (false, false) => (GarmentPrompt, KeepPrompt)
+            (PersonUse.Carried, true) => (GroupBagPrompt, GroupKeepWithBagPrompt),
+            (PersonUse.Carried, false) => (BagPrompt, KeepWithBagPrompt),
+            (PersonUse.OnHead, true) => (GroupCapPrompt, GroupKeepWithCapPrompt),
+            (PersonUse.OnHead, false) => (CapPrompt, KeepWithCapPrompt),
+            (_, true) => (GroupGarmentPrompt, GroupKeepPrompt),
+            (_, false) => (GarmentPrompt, KeepPrompt)
         };
         return $"{change.Trim()} {print}{text} {keep.Trim()}";
     }
@@ -152,6 +177,18 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         // Read alongside the mock-up and the design, once the plan and the key have been checked.
         return await DressAsync(userId, product, garment, token => maps.DownloadAsync(model.BaseImageUrl, token),
             group: model.People == ModelPeople.Group, provider, ct);
+    }
+
+    // Whether the mock-up was made from a template of embroidered products: the Printify link of its main template says so.
+    private async Task<bool> EmbroideredAsync(Guid? templateId, CancellationToken ct)
+    {
+        if (templateId is not Guid id) return false;
+        var config = await templates.Query().Where(template => template.Id == id).Select(template => template.PrintAreaConfig).FirstOrDefaultAsync(ct);
+        var mainId = MockupRules.MainTemplateId(config) ?? id;
+        return await templates.Query()
+            .Where(template => template.Id == mainId)
+            .Select(template => template.MockupTemplatePrintifyLink != null && template.MockupTemplatePrintifyLink.Embroidered)
+            .FirstOrDefaultAsync(ct);
     }
 
     // The Seller's own product, and a mock-up of it that can be worn, when the Seller's plan includes lifestyle images.
@@ -214,7 +251,7 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         List<ImageReference> sent = [new(inputs.Value.Person, MimeType(inputs.Value.Person)), new(inputs.Value.Garment, MimeType(inputs.Value.Garment))];
         if (inputs.Value.Design is { } artwork) sent.Add(new(artwork, "image/png"));
         var prompt = Prompt(design is not null, design is null ? null : product.DesiredDesignText, group,
-            ProductTraits.PersonUseOf(product.ProductType));
+            ProductTraits.PersonUseOf(product.ProductType), await EmbroideredAsync(garment.MockupTemplateId, ct));
         Task<ImageGenerationResult> Compose(string apiKey) => linked is not null
             ? linked.ComposeLinkAsync(apiKey, prompt, sent, ct)
             : images.ComposeAsync(apiKey, prompt, sent, ct);

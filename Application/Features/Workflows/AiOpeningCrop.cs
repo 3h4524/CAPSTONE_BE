@@ -44,6 +44,7 @@ public static class AiOpeningCrop
     {
         "tshirt" or "t-shirt" or "t_shirt" or "hoodie" => WornGarment.UpperBody,
         "tote_bag" => WornGarment.Bag,
+        "cap" => WornGarment.Hat,
         _ => null
     };
 

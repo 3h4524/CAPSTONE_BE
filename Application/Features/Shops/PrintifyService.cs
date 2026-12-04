@@ -340,7 +340,7 @@ public sealed class PrintifyService(
             return Result.Failure<PrintifyProductDto>(Error.Validation(
                 $"The approved mock-ups show only the {SideLabel(shownSide)}, which this provider does not print. Approve the front mock-up, or choose another provider."));
         var position = shownPosition ?? request.Position
-            ?? (selected.All(variant => variant.Placeholders.Any(area => area.Position == "front")) ? "front" : selected[0].Placeholders.FirstOrDefault()?.Position);
+            ?? FrontPosition(selected, await EmbroideredAsync(productId, request.PlacementMockupId, cancellationToken));
         if (position is null || selected.Any(variant => variant.Placeholders.All(area => area.Position != position)))
             return Result.Failure<PrintifyProductDto>(Error.Validation("Not every chosen variant can be printed in that area; choose another print area or fewer variants."));
 
@@ -849,7 +849,7 @@ public sealed class PrintifyService(
     private async Task<(IReadOnlyList<PrintifyCatalogVariant> Variants, IReadOnlyList<PrintifyShippingRate> Shipping)> CatalogAsync(
         string token, long blueprintId, long providerId, CancellationToken cancellationToken)
     {
-        var variants = await CachedAsync($"printify:catalog:{blueprintId}:{providerId}:variants:v1",
+        var variants = await CachedAsync($"printify:catalog:{blueprintId}:{providerId}:variants:v2",
             () => printify.GetVariantsAsync(token, blueprintId, providerId, cancellationToken), cancellationToken);
         var shipping = await CachedAsync($"printify:catalog:{blueprintId}:{providerId}:shipping:v1",
             () => printify.GetShippingAsync(token, blueprintId, providerId, cancellationToken), cancellationToken);
@@ -1043,6 +1043,42 @@ public sealed class PrintifyService(
                 others.Add((other, side.Id));
         }
         return new MockupSides(shown.Id, others, view);
+    }
+
+    /// <summary>
+    /// The print area the front of the design goes on: one every chosen variant has, embroidered for an embroidered product
+    /// and printed for any other when the provider does the front both ways (a cap's <c>front</c> and <c>front_dtf</c>,
+    /// whose names do not say which is which), else the front however it is done, else the first area.
+    /// </summary>
+    internal static string? FrontPosition(IReadOnlyList<PrintifyCatalogVariant> selected, bool embroidered)
+    {
+        if (selected.Count == 0) return null;
+        var shared = selected[0].Placeholders
+            .Where(area => selected.All(variant => variant.Placeholders.Any(other => other.Position == area.Position)))
+            .ToList();
+        var front = BatchMockups.Common.MockupRules.ViewFront;
+        return BatchMockups.Printify.PrintifyTemplateBuilder.PositionIn(front, shared.Where(area => area.IsEmbroidery == embroidered).Select(area => area.Position))
+            ?? BatchMockups.Printify.PrintifyTemplateBuilder.PositionIn(front, shared.Select(area => area.Position))
+            ?? (selected[0].Placeholders.Count > 0 ? selected[0].Placeholders[0].Position : null);
+    }
+
+    /// <summary>
+    /// Whether the mock-ups were made from a template of embroidered products (an embroidered cap): the Printify link of
+    /// the template the mock-up's side belongs to says so. False without a mock-up or a link.
+    /// </summary>
+    private async Task<bool> EmbroideredAsync(Guid productId, Guid? mockupId, CancellationToken cancellationToken)
+    {
+        if (mockupId is not Guid id) return false;
+        var template = await mockups.Query()
+            .Where(mockup => mockup.Id == id && mockup.ProductId == productId && mockup.MockupTemplate != null)
+            .Select(mockup => mockup.MockupTemplate)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (template is null) return false;
+        var mainId = BatchMockups.Common.MockupRules.MainTemplateId(template.PrintAreaConfig) ?? template.Id;
+        return await mockups.Query()
+            .Where(mockup => mockup.MockupTemplateId == mainId && mockup.MockupTemplate != null)
+            .Select(mockup => mockup.MockupTemplate!.MockupTemplatePrintifyLink != null && mockup.MockupTemplate.MockupTemplatePrintifyLink.Embroidered)
+            .FirstOrDefaultAsync(cancellationToken);
     }
 
     /// <summary>Printify's print area for a side of an APCS template, or null for a side Printify has no area for.</summary>

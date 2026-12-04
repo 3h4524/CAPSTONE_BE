@@ -36,10 +36,11 @@ public sealed record MockupTemplatePrintifyLinkDto(
     string? BlueprintImageUrl,
     long? PrintProviderId,
     string? PrintProviderTitle,
-    IReadOnlyList<string> DefaultSizes)
+    IReadOnlyList<string> DefaultSizes,
+    bool Embroidered = false)
 {
     public static MockupTemplatePrintifyLinkDto From(TemplatePrintifyLink link) =>
-        new(link.BlueprintId, link.BlueprintTitle, link.BlueprintImageUrl, link.PrintProviderId, link.PrintProviderTitle, link.DefaultSizes);
+        new(link.BlueprintId, link.BlueprintTitle, link.BlueprintImageUrl, link.PrintProviderId, link.PrintProviderTitle, link.DefaultSizes, link.Embroidered);
 }
 
 /// <param name="BlueprintImageUrl">Printify's photo of the blank product, kept to compare with the template.</param>
