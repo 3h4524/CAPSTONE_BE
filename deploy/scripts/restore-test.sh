@@ -6,7 +6,8 @@ volume="${BACKUPS_VOLUME:-apcs_backups}"
 name="apcs-restore-test-$$"
 
 if [ "$source" = latest ]; then
-  dump="$(docker run --rm -v "$volume":/backups:ro alpine:3 sh -c 'ls -1d /backups/daily/*/ | sort | tail -n 1')dev.dump"
+  dump="$(docker run --rm -v "$volume":/backups:ro alpine:3 sh -c 'find /backups/daily -mindepth 2 -maxdepth 2 -type f -name prod.dump | sort | tail -n 1')"
+  [ -n "$dump" ] || { echo "Restore test FAILED: no daily production dump found" >&2; exit 1; }
 else
   dump="/backups/$source"
 fi
