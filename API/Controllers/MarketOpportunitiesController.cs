@@ -18,10 +18,10 @@ public sealed class MarketOpportunitiesController(
         service.GetProfileAsync(cancellationToken);
 
     [HttpPut("profile")]
-    public Task<SellerResearchProfileResponse> SaveProfile(
+    public async Task<IActionResult> SaveProfile(
         SellerResearchProfileRequest request,
         CancellationToken cancellationToken) =>
-        service.SaveProfileAsync(request, cancellationToken);
+        (await service.SaveProfileAsync(request, cancellationToken)).ToActionResult(this);
 
     /// <summary>What the Seller's plan opens of the radar, so the page can show what is locked.</summary>
     [HttpGet("access")]

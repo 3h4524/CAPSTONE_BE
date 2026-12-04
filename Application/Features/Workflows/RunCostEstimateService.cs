@@ -100,7 +100,7 @@ public sealed class RunCostEstimateService(ICurrentUser user, IRepository<Workfl
                         made * ai.Clips, made * ai.CostUsd));
                 // One model photo per design: the one chosen on Apply mock-up for the product type, else the system's for
                 // scenes with a person.
-                if (chosenPhotos.For(product.ProductType) is not null || (config is not null && PersonModelPhotos.Needs(config)))
+                if (PersonModelPhotos.Wanted(product.ProductType, chosenPhotos, config is not null && PersonModelPhotos.Needs(config)))
                     withPhoto += own is null ? made
                         : (own.Any(x => x.ApprovalStatus == "approved") ? own.Where(x => x.ApprovalStatus == "approved") : own)
                             .Count(design => !photographed.Contains(design.Id.ToString()));

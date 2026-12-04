@@ -1,0 +1,35 @@
+name: apcs-beszel-agent
+
+services:
+  agent:
+    image: henrygd/beszel-agent:0.21.2
+    restart: unless-stopped
+    labels:
+      dev.dozzle.group: ops
+    network_mode: host
+    env_file: ./agent.env
+    environment:
+      KEY_FILE: /etc/beszel/hub.pub
+    volumes:
+      - agent_data:/var/lib/beszel-agent
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - type: bind
+        source: ./hub.pub
+        target: /etc/beszel/hub.pub
+        read_only: true
+        bind:
+          create_host_path: false
+    mem_limit: 128m
+    logging:
+      driver: local
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/agent", "health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  agent_data:

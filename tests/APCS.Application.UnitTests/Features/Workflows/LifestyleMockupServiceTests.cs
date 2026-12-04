@@ -3,6 +3,7 @@ using APCS.Application.UnitTests.TestSupport;
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Features.Batches;
 using APCS.Application.Features.BatchMockups.Common;
 using APCS.Application.Features.Entitlements;
 using APCS.Application.Features.UsageStatistics;
@@ -126,6 +127,113 @@ public sealed class LifestyleMockupServiceTests
 
         result.Error.Code.Should().Be("MockupNotFound");
         provider.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    [DataRow("mug")]
+    [DataRow("poster")]
+    [DataRow("phone_case")]
+    public async Task GenerateAsync_ProductNobodyWearsOrCarries_IsRefusedBeforeAnythingIsPaidFor(string productType)
+    {
+        var product = fixture.AddProduct(); product.ProductType = productType;
+        var garment = fixture.AddAsset(product);
+        var model = LibraryModel();
+        var service = Service();
+
+        var uploaded = await service.GenerateAsync(product.Id, garment.Id, new MemoryStream(Png), Png.Length, TestContext.CancellationToken);
+        var library = await service.GenerateFromModelPhotoAsync(product.Id, garment.Id, model.Id, TestContext.CancellationToken);
+        var video = await service.GenerateForVideoAsync(product.Id, garment.Id, model.Id, TestContext.CancellationToken);
+
+        new[] { uploaded, library, video }.Should().OnlyContain(result => result.IsFailure && result.Error.Message.Contains("not worn or carried"));
+        provider.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task GenerateFromModelPhotoAsync_ToteBag_IsCarriedAndTheClothesAreKept()
+    {
+        var product = fixture.AddProduct(); product.ProductType = "tote_bag";
+        var bag = fixture.AddAsset(product);
+        // A photo of someone in a t-shirt: a bag is added to it, whatever the person wears.
+        var model = LibraryModel();
+        string? prompt = null;
+        provider.Setup(x => x.ComposeAsync("plain-key", It.IsAny<string>(), It.IsAny<IReadOnlyList<ImageReference>>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, string text, IReadOnlyList<ImageReference> _, CancellationToken _) => prompt = text)
+            .ReturnsAsync(ImageGenerationResult.Success(Png, "image/png", "image-model", 0.03m));
+
+        var result = await Service().GenerateFromModelPhotoAsync(product.Id, bag.Id, model.Id, TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        prompt.Should().Be(LifestyleMockupService.Prompt(withDesign: false, designText: null, use: PersonUse.Carried));
+        prompt.Should().Contain("carried by the person").And.Contain("body and clothing").And.NotContain("Change only the top").And.NotContain("neckline");
+    }
+
+    [TestMethod]
+    public void Prompt_ToteBagOnSeveralPeople_PrintsTheDesignOnEachBag()
+    {
+        var prompt = LifestyleMockupService.Prompt(withDesign: true, "Plant Lady", group: true, PersonUse.Carried);
+
+        prompt.Should().Contain("carried by each person").And.Contain("on each bag, reproduced exactly").And.Contain("reads exactly \"Plant Lady\"");
+        prompt.Should().NotContain("garment");
+    }
+
+    [TestMethod]
+    public async Task GenerateFromModelPhotoAsync_CapFromAnEmbroideredTemplate_GoesOnTheHeadStitchedAndTheClothesAreKept()
+    {
+        var product = fixture.AddProduct(); product.ProductType = "cap";
+        var cap = fixture.AddAsset(product);
+        // Its mock-up was made from a side of a template whose Printify products are embroidered.
+        var main = new MockupTemplate
+        {
+            Id = Guid.NewGuid(), Name = "Dad Cap", ProductType = "cap", BaseImageUrl = "https://cdn/cap.jpg", PrintAreaConfig = "{}",
+            IsActive = true, Kind = "garment"
+        };
+        main.MockupTemplatePrintifyLink = new MockupTemplatePrintifyLink { MockupTemplateId = main.Id, BlueprintTitle = "Classic Dad Cap", DefaultSizes = [], Embroidered = true };
+        var side = new MockupTemplate
+        {
+            Id = Guid.NewGuid(), Name = "Dad Cap - Left", ProductType = "cap", BaseImageUrl = "https://cdn/cap-left.jpg",
+            PrintAreaConfig = $"{{\"mainTemplateId\":\"{main.Id}\"}}", IsActive = true, Kind = "garment"
+        };
+        modelPhotos.AddRange([main, side]);
+        cap.MockupTemplateId = side.Id;
+        // A photo of someone in a t-shirt: a cap is added to it, whatever the person wears.
+        var model = LibraryModel();
+        string? prompt = null;
+        provider.Setup(x => x.ComposeAsync("plain-key", It.IsAny<string>(), It.IsAny<IReadOnlyList<ImageReference>>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, string text, IReadOnlyList<ImageReference> _, CancellationToken _) => prompt = text)
+            .ReturnsAsync(ImageGenerationResult.Success(Png, "image/png", "image-model", 0.03m));
+
+        var result = await Service().GenerateFromModelPhotoAsync(product.Id, cap.Id, model.Id, TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        prompt.Should().Be(LifestyleMockupService.Prompt(withDesign: false, designText: null, use: PersonUse.OnHead, embroidered: true));
+        prompt.Should().Contain("on the person's head").And.Contain("embroidered in thread").And.Contain("pose and clothing")
+            .And.NotContain("Change only the top").And.NotContain("bag");
+    }
+
+    [TestMethod]
+    public async Task GenerateFromModelPhotoAsync_CapWithoutAnEmbroideredTemplate_IsPrinted()
+    {
+        var product = fixture.AddProduct(); product.ProductType = "cap";
+        var cap = fixture.AddAsset(product);
+        var model = LibraryModel();
+        string? prompt = null;
+        provider.Setup(x => x.ComposeAsync("plain-key", It.IsAny<string>(), It.IsAny<IReadOnlyList<ImageReference>>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, string text, IReadOnlyList<ImageReference> _, CancellationToken _) => prompt = text)
+            .ReturnsAsync(ImageGenerationResult.Success(Png, "image/png", "image-model", 0.03m));
+
+        (await Service().GenerateFromModelPhotoAsync(product.Id, cap.Id, model.Id, TestContext.CancellationToken)).IsSuccess.Should().BeTrue();
+
+        prompt.Should().Be(LifestyleMockupService.Prompt(withDesign: false, designText: null, use: PersonUse.OnHead));
+    }
+
+    [TestMethod]
+    public void Prompt_PrintedCapOnSeveralPeople_PrintsTheDesignOnEachCap()
+    {
+        var prompt = LifestyleMockupService.Prompt(withDesign: true, "Ski Club", group: true, PersonUse.OnHead);
+
+        prompt.Should().Contain("on each person's head").And.Contain("Print the artwork").And.Contain("on each cap, reproduced exactly")
+            .And.Contain("printed lettering reads exactly \"Ski Club\"");
+        prompt.Should().NotContain("garment").And.NotContain("Embroider");
     }
 
     [TestMethod]

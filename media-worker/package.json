@@ -33,9 +33,8 @@
     "typescript": "5.9.3"
   },
   "overrides": {
+    "@rspack/core": "2.3.4",
     "cross-spawn": "7.1.2",
-    "css-loader": {
-      "@rspack/core": "2.3.0"
-    }
+    "ws": "8.23.1"
   }
 }

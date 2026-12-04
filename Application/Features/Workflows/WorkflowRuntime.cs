@@ -23,7 +23,8 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
     Features.Entitlements.IPlanEntitlementService? entitlements = null,
     ILogger<WorkflowRuntime>? logger = null,
     Abstractions.Storage.IGarmentLocator? garmentLocator = null,
-    IRepository<WorkflowRunGroup>? runGroups = null)
+    IRepository<WorkflowRunGroup>? runGroups = null,
+    BatchMockups.Common.ICurrentMockups? currentMockups = null)
 {
     /// <summary>Generate Video ends once the scenes are ready, and the final video is rendered later, when a step needs it.</summary>
     public bool RendersOnDemand => deferredRender?.Value.Enabled == true;
@@ -137,7 +138,17 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         if (listing is not { Status: "running", Stage: WritingListingStage }) return;
         Record(listing, result);
         if (run.Status == "running") await AdvanceAsync(run, ct);
+        // A run that went on to wait for the seller (Review Video, a scene to fix) is not advanced, but Push to Printify,
+        // which only waited for the listing, starts now rather than once the seller goes on with the video.
+        else if (run.Status is "waiting_for_review" or "waiting_for_input")
+            StartPrintify(await nodes.FindAsync(x => x.WorkflowRunId == run.Id, ct));
     }
+
+    /// <summary>
+    /// Push to Printify retried on its own: only that step starts again (once Mockup Approval passed and no listing is
+    /// being written), and the video steps are left as they are, whatever they are doing.
+    /// </summary>
+    public void RestartPrintify(IReadOnlyList<WorkflowNodeRun> checkpoints) => StartPrintify(checkpoints);
 
     /// <summary>Whether the step's AI scene prompts still have to be written: AI scenes with no prompts kept for these settings.</summary>
     private static bool NeedsPromptPreparation(WorkflowNodeRun generate)
@@ -193,8 +204,17 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
             ? null
             : await experiences.RetrieveForScenesAsync(run.UserId, product, config, ct);
         var garments = await AiOpeningCrop.LocateGarmentsAsync(garmentLocator, product, config, approved, ct);
-        var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap, garments);
+        var artworks = await AiOpeningCrop.LocateArtworksAsync(garmentLocator, product, config, approved, ct);
+        var planned = planner.Plan(product, approved, config, aiTemplates, experienceMap, garments, artworks);
         if (planned.IsFailure) return planned;
+        if (entitlements is not null && planned.Value.AiShots is { Count: > 0 } shots &&
+            (await entitlements.GetAsync(run.UserId, ct)).IsEnabled(Features.Entitlements.PlanFeatures.SystemLiteAiClips))
+        {
+            if (shots.Any(shot => shot.ProviderKey != AiVideoModel.ProviderKey ||
+                shot.ModelKey != AiVideoModel.LiteModelKey || shot.DurationSeconds > 6))
+                return Result.Failure<Storyboard>(Error.Conflict("SystemAiClipLimit",
+                    "This plan includes MiniMax H3 Lite clips of up to 6 seconds each."));
+        }
         var prepared = promptPreparation is null
             ? planned.Value
             : await promptPreparation.PrepareAsync(run.UserId, planned.Value, approved, ct);
@@ -310,7 +330,10 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                         // once they all are, so it only renders. Without it the worker makes them itself.
                         var makeClipsHere = clipPhase?.Value.Enabled == true && states.Any(state => state.Status != "stored");
                         scenesReady = states.All(state => state.Status == "stored");
-                        await EnqueueAsync(run, node, "render", new AiRenderJobPayload(video.Id, board, states), ct,
+                        var enforceClipQuota = entitlements is not null && board.AiShots is { Count: > 0 } &&
+                            (await entitlements.GetAsync(run.UserId, ct)).IsEnabled(Features.Entitlements.PlanFeatures.SystemLiteAiClips);
+                        await EnqueueAsync(run, node, "render", new AiRenderJobPayload(video.Id, board, states,
+                            EnforceSystemClipQuota: enforceClipQuota), ct,
                             makeClipsHere ? AiClipPhase.JobStatus : RendersOnDemand && scenesReady ? DeferredRender.JobStatus : "queued");
                         if (makeClipsHere) { node.Stage = AiClipPhase.Stage; node.Progress = AiClipPhase.StartProgress; }
                     }
@@ -366,8 +389,11 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                     var videoScenes = approvedVideo is null ? []
                         : (await scenes.FindAsync(x => x.PromoVideoId == approvedVideo.Id, ct)).OrderBy(x => x.SceneOrder).ToArray();
                     var exportProduct = await products.GetByIdAsync(run.ProductId, ct);
-                    var approvedRows = await assets.FindAsync(x => x.ProductId == run.ProductId && x.DeletedAt == null &&
-                        x.ApprovalStatus == "approved" && x.ApprovedRevision == x.MetadataRevision, ct);
+                    // As Publish to Etsy and Push to Printify take them: a composite replaced by a newer one, or made for a
+                    // setup of the product that is gone, stays out of the package.
+                    var approvedRows = await BatchMockups.Common.CurrentMockupsExtensions.SellableAsync(currentMockups,
+                        await assets.FindAsync(x => x.ProductId == run.ProductId && x.DeletedAt == null &&
+                            x.ApprovalStatus == "approved" && x.ApprovedRevision == x.MetadataRevision, ct), ct);
                     var templateIds = approvedRows.Select(x => x.MockupTemplateId).OfType<Guid>().Distinct().ToArray();
                     var aiTemplates = mockupTemplates is null || templateIds.Length == 0 ? new HashSet<Guid>()
                         : (await mockupTemplates.FindAsync(x => templateIds.Contains(x.Id) && x.AiGenerated, ct)).Select(x => x.Id).ToHashSet();
@@ -466,7 +492,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                 run.Status = "failed"; run.ErrorMessage = failed.ErrorMessage;
                 return;
         }
-        run.Status = "completed"; run.CompletedAt = time.GetUtcNow().UtcDateTime;
+        CompleteRun(run);
     }
 
     /// <summary>
@@ -497,7 +523,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
     {
         var listing = checkpoints.Single(x => x.NodeType == "generate-listing");
         listing.Attempt++;
-        await GenerateListingAsync(run, checkpoints, listing, listingStream, ct);
+        await GenerateListingAsync(run, checkpoints, listing, listingStream, ct, "manual_retry");
         if (IsListingOnly(checkpoints)) FinishListingOnlyRun(run, listing);
     }
 
@@ -506,7 +532,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         checkpoints.All(x => x.NodeType != "generate-video" && !WorkflowCapabilityRegistry.PublishSteps.Contains(x.NodeType));
 
     private async Task GenerateListingAsync(WorkflowRun run, IReadOnlyList<WorkflowNodeRun> checkpoints, WorkflowNodeRun listing,
-        ListingStreamWriter? listingStream, CancellationToken ct)
+        ListingStreamWriter? listingStream, CancellationToken ct, string trigger = "initial")
     {
         var input = checkpoints.Single(x => x.NodeType == "product-input");
         if (input.Status != "succeeded")
@@ -515,7 +541,22 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
             input.Status = "succeeded";
             input.Progress = 100;
         }
-        Record(listing, await listingContent.GetOrGenerateAsync(run.ProductId, ct, listingStream?.For(run.ProductId)));
+        var startedAt = time.GetUtcNow().UtcDateTime;
+        var result = await listingContent.GetOrGenerateAsync(run.ProductId, ct, listingStream?.For(run.ProductId));
+        Record(listing, result);
+        listing.WorkflowNodeAttempts.Add(new WorkflowNodeAttempt
+        {
+            Id = Guid.NewGuid(),
+            WorkflowNodeRunId = listing.Id,
+            AttemptNumber = listing.Attempt,
+            Trigger = trigger,
+            Status = listing.Status,
+            RequestedAt = startedAt,
+            StartedAt = startedAt,
+            FinishedAt = listing.UpdatedAt,
+            ErrorCode = result.IsFailure ? result.Error.Code : null,
+            ErrorSummary = result.IsFailure ? result.Error.Message : null
+        });
     }
 
     private void Record(WorkflowNodeRun listing, Result<ListingContentResponseDto> result)
@@ -536,14 +577,22 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         listing.ErrorMessage = null;
     }
 
+    private void CompleteRun(WorkflowRun run)
+    {
+        var completedAt = time.GetUtcNow().UtcDateTime;
+        run.Status = "completed";
+        run.CompletedAt = completedAt;
+        if (run.FirstStartedAt is { } startedAt && completedAt >= startedAt)
+            run.FirstCompletedAt ??= completedAt;
+    }
+
     // The listing is all such a run makes, so its outcome is the run's.
     private void FinishListingOnlyRun(WorkflowRun run, WorkflowNodeRun listing)
     {
         if (listing.Status == "succeeded")
         {
-            run.Status = "completed";
             run.ErrorMessage = null;
-            run.CompletedAt = time.GetUtcNow().UtcDateTime;
+            CompleteRun(run);
         }
         else if (listing.Status == "failed")
         {
@@ -564,7 +613,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         var stored = await assets.FindAsync(x => x.ProductId == run.ProductId && x.DeletedAt == null && x.ContentHash != null, ct);
         var design = run.ArtworkGroupKey ?? VideoStoryboardPlanner.KnownArtworkGroup(stored, mockupConfig.ArtworkGroupKey);
         MockupAutoApproval.Approve(design is null ? stored : stored.Where(x => x.ArtworkGroupKey == design).ToArray(),
-            run.UserId, time.GetUtcNow().UtcDateTime);
+            run.UserId, time.GetUtcNow().UtcDateTime, await BatchMockups.Common.CurrentMockupsExtensions.ReplacedAsync(currentMockups, stored.ToArray(), ct));
 
         var generate = checkpoints.SingleOrDefault(x => x.NodeType == "generate-video");
         var videoConfig = generate is null ? null : WorkflowJson.Read<GenerateVideoConfig>(generate.InputSnapshot);
@@ -593,7 +642,10 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         }
 
         var hasConfiguredSelection = config.MockupIds is { Count: > 0 };
-        var selected = approved.Where(x => !hasConfiguredSelection || config.MockupIds!.Contains(x.Id) || referencedIds.Contains(x.Id)).ToArray();
+        // Named by nobody, the ones of an earlier setup of the product are not picked up again.
+        var replaced = await BatchMockups.Common.CurrentMockupsExtensions.ReplacedAsync(currentMockups, owned.ToArray(), ct);
+        var selected = approved.Where(x => hasConfiguredSelection ? config.MockupIds!.Contains(x.Id) || referencedIds.Contains(x.Id)
+            : !replaced.Contains(x.Id) || referencedIds.Contains(x.Id)).ToArray();
         var selectedIds = selected.Select(x => x.Id).ToHashSet();
         var selectedBaseAssets = selected.Where(x => AiStudioFrameIdentity.Read(x.Regions) is null).ToArray();
         var availableFrames = approved.Where(frame =>

@@ -24,6 +24,7 @@ public sealed class WorkflowPublishServiceTests
     private readonly Mock<IInstagramPublishingService> instagram = new();
     private readonly Mock<IListingPace> pace = new();
     private readonly Mock<IPrintifyMockupMatcher> matcher = new();
+    private readonly Mock<ISellerSecrets> secrets = new();
     private readonly Guid designId = Guid.NewGuid();
     private readonly Guid mockupId = Guid.NewGuid();
     private WorkflowRuntime runtime = null!;
@@ -60,6 +61,7 @@ public sealed class WorkflowPublishServiceTests
             [new ShopDesignDto(designId, "https://cdn.test/d.png", 4500, 5400, "png", 3, true)],
             [new EtsyDraftMockupDto(mockupId, "https://cdn.test/m.png", 1080, 1080)],
             new PrintifyProductSettingsDto(null, null, null, null, [], [], 24.99m), [], true)));
+        secrets.Setup(x => x.UnreadableAsync(run.UserId, It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync((string?)null);
         printify.Setup(x => x.GetCatalogAsync(6, 99, It.IsAny<CancellationToken>())).ReturnsAsync(Result.Success(new PrintifyCatalogDto(6, 99,
             [new(101, "White / S", "White", "S"), new(102, "White / M", "White", "M"), new(103, "Black / S", "Black", "S")],
             ["White", "Black"], ["S", "M"], ["front"], 4.75m, 2.40m)));
@@ -72,7 +74,7 @@ public sealed class WorkflowPublishServiceTests
 
         return new WorkflowPublishService(fixture.Nodes.Object, fixture.Runs.Object, fixture.State.Object, fixture.Unit.Object, runtime,
             printify.Object, etsy.Object, instagram.Object, fixture.Time, NullLogger<WorkflowPublishService>.Instance, pace.Object, matcher.Object,
-            reservations: reservations);
+            reservations: reservations, secrets: secrets.Object);
     }
 
     private PrintifyProductDto Product(string state, string? listingId = null) => new(run.ProductId, "p-1", "Cat Tee", state, listingId,
@@ -95,6 +97,40 @@ public sealed class WorkflowPublishServiceTests
         run.Status.Should().Be("running");
         queue.Verify(x => x.Enqueue(Step("publish-printify").Id, null), Times.Once);
         queue.Verify(x => x.Enqueue(Step("publish-etsy").Id, null), Times.Once);
+    }
+
+    // Servers sharing the database each look for unfinished steps; one that cannot read the seller's key leaves the step alone.
+    [TestMethod]
+    public async Task ProcessAsync_TheSellersKeyCannotBeReadHere_LeavesTheStepToTheServerThatStartedIt()
+    {
+        var service = Create(("publish-printify", PrintifySettings));
+        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(SellerSecrets.PrintifyKey);
+        await runtime.AdvanceAsync(run, default);
+        fixture.Time.Advance(TimeSpan.FromMinutes(10));
+
+        var wait = await service.ProcessAsync(Step("publish-printify").Id, default);
+
+        wait.Should().BeNull();
+        Step("publish-printify").Status.Should().Be("running");
+        Step("publish-printify").ErrorMessage.Should().BeNull();
+        printify.Verify(x => x.GetDraftAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        printify.Verify(x => x.CreateProductAsync(It.IsAny<Guid>(), It.IsAny<CreatePrintifyProductRequestDto>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_NoServerCouldReadTheSellersKeyForLong_FailsTheStepSayingWhatToDo()
+    {
+        var service = Create(("publish-printify", PrintifySettings));
+        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(SellerSecrets.PrintifyKey);
+        await runtime.AdvanceAsync(run, default);
+        fixture.Time.Advance(WorkflowPublishService.UnreadableKeysGrace + TimeSpan.FromMinutes(1));
+
+        await service.ProcessAsync(Step("publish-printify").Id, default);
+
+        Step("publish-printify").Status.Should().Be("failed");
+        Step("publish-printify").ErrorMessage.Should().Be("Push to Printify: your Printify API key was saved on another server and cannot be read here. "
+            + "Enter the key again on the API Keys page, then retry this step.");
+        printify.Verify(x => x.CreateProductAsync(It.IsAny<Guid>(), It.IsAny<CreatePrintifyProductRequestDto>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // Printify failing does not stop the video: only its step fails while the video part is still at work.

@@ -10,10 +10,10 @@ Secrets live only in Google Secret Manager; the repository holds templates and n
 |---|---|---|
 | `caddy` | `caddy:2` | Internet, ports 80/443; issues the Let's Encrypt certificate |
 | `fe` | `asia-southeast1-docker.pkg.dev/apcs-prod/apcs/apcs-fe:<tag>` | Caddy only |
-| `api` | `.../apcs-api:<tag>` (`API/Dockerfile`) | Caddy and `media-worker` only |
+| `api` | `.../apcs-api:<tag>` (`API/Dockerfile`) | Caddy and `media-worker`; the render VMs at `MEDIA_INTERNAL_BIND:8080` (see *Render VMs*) |
 | `media-worker` | `.../apcs-media-worker:<tag>` (`media-worker/Dockerfile`) | nothing; it reads jobs from the Redis stream and calls the API |
 | `redis` | `redis:7-alpine`, AOF and password | Docker network only |
-| `redis-media` | `redis:7-alpine`, AOF `everysec`, `noeviction`, its own password (`REDIS_MEDIA_PASSWORD`) | Docker network only; holds only the media job stream |
+| `redis-media` | `redis:7-alpine`, AOF `everysec`, `noeviction`, its own password (`REDIS_MEDIA_PASSWORD`) | Docker network, and the render VMs at `MEDIA_INTERNAL_BIND:6380`; holds only the media job stream |
 | `postgres-prod` | `pgvector/pgvector:pg18` | Docker network, and `127.0.0.1:2510` on the VM |
 | `postgres-dev` | `pgvector/pgvector:pg18`, SSL, **own compose project `apcs-dev`** (`deploy/dev-db/compose.yml`) | port 5432, the shared dev database; no release touches it |
 | `backup` | built from `deploy/backup` | nothing; runs `pg_dump` nightly |
@@ -41,6 +41,26 @@ Render and export-zip jobs use the stream queue (`MediaQueue__Mode=streams` in `
 from the cache Redis so a full cache cannot block job delivery, and the reverse), and the worker
 consumes it with the `media-workers` group. Both sides must use the same mode, because the API answers
 409 to polling claims while it is in stream mode.
+
+### Render VMs
+
+More media workers can run on their own VMs, in the managed instance group `apcs-render`, scaled by
+the custom metric `custom.googleapis.com/apcs/media_queue_load` (queued and due render/export jobs
+plus jobs holding a live lease). The files are in [`deploy/render`](../deploy/render).
+
+- A render VM reaches the API at `http://<APP_INTERNAL_HOST>:8080` and the media Redis at
+  `<APP_INTERNAL_HOST>:6380` over the VPC (`default-allow-internal`), not through Caddy, which answers
+  404 to `/internal/*`. `MEDIA_INTERNAL_BIND` in `deploy/env/common.env` publishes both ports on the
+  app VM's internal IP; `127.0.0.1` closes them. The worker accepts plain HTTP only to a private IPv4.
+- `deploy/render/start.sh <tag>` renders `media-worker.env` from Secret Manager at boot (the image holds
+  no secret) and starts the worker; `start.sh clean` removes the rendered secrets before imaging.
+- `deploy/render/media-queue-metric.sh` writes the metric every 30 s, zero included, from the app VM.
+  Run one copy, and only while the group is up. The VM's service account needs
+  `roles/monitoring.metricWriter`.
+- `release.sh` starts `redis-media` with `--no-recreate`, so a change to its published port needs
+  `docker compose up -d redis-media` once on the app VM.
+- The group runs in `only-scale-out` mode: the worker cancels its job on `SIGTERM`, so a VM removed
+  while busy leaves its job to lease recovery. Resize the group to 0 by hand once no job is running.
 
 ## Google Cloud resources
 
@@ -90,6 +110,16 @@ belongs to root and the API runs as `app`, so the default `/app/private-exports`
 the `RateLimiting__*` limits. The OCR text check, the video-quality worker, and admin "Run tests"
 need tools the runtime image does not contain and stay disabled.
 
+API instances share rate limit buckets in Redis. Each request costs one token. Signed-in
+requests share a bucket per user ID with a capacity of 60 and a refill of one token per second.
+Anonymous requests share a bucket per IP with a capacity of 300 tokens and a refill of 300
+tokens per minute. Auth and admin OTP endpoints also use dedicated buckets per IP with capacities
+of 20 and 5 tokens and refill rates of 20 and 5 tokens per minute, respectively. Redis only
+consumes tokens when every applicable bucket has one available.
+
+An empty bucket returns HTTP 429 with `Retry-After`. If Redis cannot process the limit check, the
+API returns HTTP 503, including for anonymous requests.
+
 ## Domain
 
 `APP_DOMAIN` in `deploy/env/common.env` and the URLs in the frontend's `deploy/fe.build.env` are the
@@ -97,7 +127,7 @@ only places the public host name appears. Until a domain is bought it is `<ip>.s
 resolves to the VM's IP so Caddy can still obtain a certificate (the app needs HTTPS: the session
 cookies are `Secure`). To move to a real domain:
 
-1. DNS: `A @`, `A www`, `A api`, `A logs` and `A status` → `<static IP>`.
+1. DNS: `A @`, `A www`, `A api`, `A logs`, `A status` and `A monitor` → `<static IP>`.
 2. Change `APP_DOMAIN` (backend) and `APP_DOMAIN`, `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_SITE_URL` (frontend), merge into `production`, tag both repositories.
 3. Add `https://<domain>` to the Google OAuth client's authorized JavaScript origins and point the PayOS webhook at `https://<domain>/api/subscriptions/webhooks/payos`.
 
@@ -173,6 +203,7 @@ A tag deploys only after every check passes; a failure stops the workflow before
 | Dozzle | `https://logs.<domain>` | live logs of every container, searchable, grouped by the `dev.dozzle.group` label (`app`, `data`, `edge`, `ops`) |
 | Uptime Kuma | `https://status.<domain>` | checks the site, `/health`, the certificate, and the dev database every minute and alerts Discord |
 | Cloud Monitoring (Ops Agent on the VM) | Google Cloud console → Monitoring | CPU, memory, disk, network; email alerts from `deploy/provision/create-alerts.sh` (CPU > 90% for 10 min, memory > 90%, disk > 85%) |
+| Beszel | `https://monitor.<domain>` with Beszel login | CPU, memory, disk, network, and container metrics for the application VM, database VM, and both database replicas |
 
 Both subdomains share one basic-auth login from the secret `apcs-ops-auth`
 (`gcloud secrets versions access latest --secret apcs-ops-auth`). Caddy answers Dozzle's
@@ -180,6 +211,44 @@ Both subdomains share one basic-auth login from the secret `apcs-ops-auth`
 worker refetches pages without the basic-auth credentials, so Chrome showed a bare
 "HTTP ERROR 401" instead of the login prompt. A browser still holding the old worker recovers after one
 reload.
+
+### Beszel
+
+The hub runs on `vm-apcs-prod` and shares the production Docker network with Caddy. Create the
+`monitor` DNS record pointing to the application VM and sign in at `https://monitor.<domain>` with
+your Beszel account. Caddy obtains and renews the TLS certificate.
+
+Open the SSH tunnel for first-admin setup and PocketBase maintenance. These endpoints are served
+on the hub's loopback port.
+
+```bash
+gcloud compute ssh vm-apcs-prod --project apcs-prod --zone asia-southeast1-b \
+  --tunnel-through-iap -- -N -L 8090:127.0.0.1:8090 -o ExitOnForwardFailure=yes
+```
+
+Copy [`deploy/beszel/`](../deploy/beszel/) to `/opt/apcs/beszel` on each monitored VM. On
+`vm-apcs-prod`, start the production infrastructure first so it creates the `apcs_apcs` network.
+Then start the hub from `/opt/apcs/beszel`.
+
+```bash
+sudo docker compose --env-file /opt/apcs/deploy/env/common.env -f hub.yml up -d --wait
+```
+
+On a fresh installation, create the first admin at `http://localhost:8090` through the SSH tunnel.
+Keep the `apcs-beszel_hub_data` Docker volume when upgrading or reinstalling the container. It holds
+the account, the hub's SSH key, and metrics.
+
+Copy the public key displayed by **Add System** to `/opt/apcs/beszel/hub.pub` on each monitored VM.
+Set `LISTEN=<VM internal IP>:45876` in `/opt/apcs/beszel/agent.env` and run
+`sudo docker compose -f agent.yml up -d --wait` from that directory. Add each VM in Beszel with its
+internal IP and port `45876`. The hub initiates the connection over the VPC using the configured
+SSH key.
+
+Update the compose files in `/opt/apcs/beszel` and run the same Compose commands to deploy a new
+Beszel version. For a replica without Docker Hub access, export the versioned agent image with
+`docker image save` on the application VM, transfer it over IAP, load it with `docker image load`
+on the replica, then run the agent command with `--pull never`. Backend releases sync
+`/opt/apcs/deploy`, so keep the running Beszel project in its own directory.
 
 ## Databases and roles
 
@@ -203,7 +272,7 @@ Schema changes follow [`migrations/README.md`](../migrations/README.md).
 ## Backups
 
 The `backup` container runs `deploy/backup/backup.sh` every day at 02:00 (Asia/Ho_Chi_Minh): a
-`pg_dump -Fc` of both databases, the Data Protection key ring, and a Redis snapshot, verified with
+`pg_dump -Fc` of the production database, the Data Protection key ring, and a Redis snapshot, verified with
 `pg_restore --list`, uploaded to the bucket (with the VM's service account) and to Google Drive when
 a token is configured, and reported to Discord. It keeps 7 daily and 4 weekly sets; pre-deploy sets
 are kept for 30 days. Every Sunday at 03:00, `deploy/scripts/restore-test.sh` restores the latest

@@ -15,7 +15,9 @@ COPY API/ API/
 RUN dotnet publish API/API.csproj -c Release -o /out --no-restore /p:UseAppHost=false
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+# `apt-get upgrade` applies Debian security fixes the base image does not have yet, which the release's Trivy scan blocks on.
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && apt-get install -y --no-install-recommends curl fontconfig fonts-dejavu-core libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app

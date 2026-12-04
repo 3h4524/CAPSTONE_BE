@@ -4,7 +4,9 @@ namespace APCS.Application.Abstractions.Commerce;
 public sealed record PrintifyShop(long Id, string Title, string SalesChannel);
 
 /// <summary>A product type of the Printify catalog, such as a Gildan 64000 T-shirt.</summary>
-public sealed record PrintifyBlueprint(long Id, string Title, string Brand, string Model, string? ImageUrl);
+/// <param name="ImageUrl">Its first picture.</param>
+/// <param name="ImageUrls">Its first pictures, to look closer at it before choosing it.</param>
+public sealed record PrintifyBlueprint(long Id, string Title, string Brand, string Model, string? ImageUrl, IReadOnlyList<string>? ImageUrls = null);
 
 /// <summary>A print provider (a print shop) with where it ships from.</summary>
 public sealed record PrintifyProvider(long Id, string Title, string? Country, string? Region);
@@ -13,7 +15,18 @@ public sealed record PrintifyProvider(long Id, string Title, string? Country, st
 public sealed record PrintifyCatalogVariant(long Id, string Title, string? Color, string? Size, IReadOnlyList<PrintifyPlaceholder> Placeholders);
 
 /// <summary>A print area of a variant (<c>front</c>, <c>back</c>…) and its size in pixels.</summary>
-public sealed record PrintifyPlaceholder(string Position, int Width, int Height);
+/// <param name="DecorationMethod">
+/// How the provider puts a design there, as Printify says: <c>dtf</c>, <c>dtg</c>, <c>embroidery</c>… A cap can have both a
+/// printed and an embroidered front, and the names do not tell which (<c>front</c> is embroidered on one provider and
+/// printed on another).
+/// </param>
+public sealed record PrintifyPlaceholder(string Position, int Width, int Height, string? DecorationMethod = null)
+{
+    /// <summary>Whether the design is stitched there: by its decoration method, else by a name saying so.</summary>
+    public bool IsEmbroidery => DecorationMethod is { Length: > 0 } method
+        ? method.Equals("embroidery", StringComparison.OrdinalIgnoreCase)
+        : Position.Contains("embroidery", StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>A provider's shipping rate for some variants to some countries, in cents.</summary>
 public sealed record PrintifyShippingRate(IReadOnlyList<long> VariantIds, IReadOnlyList<string> Countries, long FirstItemCents, long AdditionalItemCents, string Currency);
@@ -60,7 +73,9 @@ public sealed record PrintifyProbeProduct(
     long PrintProviderId,
     IReadOnlyList<long> VariantIds,
     string ImageId,
-    IReadOnlyList<string> Positions);
+    IReadOnlyList<string> Positions,
+    double X = 0.5,
+    double Scale = 1);
 
 /// <summary>
 /// A mock-up photo of a product: <c>Src</c> is its URL, <c>VariantIds</c> the product variants it shows and

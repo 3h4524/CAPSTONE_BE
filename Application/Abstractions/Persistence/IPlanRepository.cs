@@ -37,12 +37,14 @@ public interface IPlanRepository : IRepository<SubscriptionPlan>
     Task<SubscriptionPlan?> GetByIdForAdminAsync(Guid planId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Checks whether another plan already uses the given name or tier slug (BR193/BR194),
-    /// case-insensitively. <paramref name="excludePlanId"/> excludes the plan being edited.
+    /// Checks whether another plan already uses the given tier slug, or an active plan already
+    /// uses the given name when the plan being saved will be on sale. Names can be reused after
+    /// a plan is taken off sale; its tier remains unique for historical subscriptions.
     /// </summary>
     Task<bool> IsNameOrTierTakenAsync(
         string name,
         string tier,
         Guid? excludePlanId,
+        bool isActive,
         CancellationToken cancellationToken = default);
 }

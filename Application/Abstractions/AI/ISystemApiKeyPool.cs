@@ -36,6 +36,13 @@ public interface ISystemApiKeyPool
     /// <summary>Any one of the provider's keys, to check that the platform can serve it; null when it has none.</summary>
     string? AnyKey(string provider);
 
+    /// <summary>
+    /// How many requests the provider's keys may have running at once on this server today: each key in use, not refused
+    /// or used up for today, with its limit of requests at a time. Null when one of them has no such limit; 0 when no key
+    /// can be used today.
+    /// </summary>
+    Task<int?> RequestsAtOnceTodayAsync(string provider, CancellationToken cancellationToken = default);
+
     /// <summary>Reads the keys and limits again soon: an Admin changed them on this server.</summary>
     void Invalidate();
 

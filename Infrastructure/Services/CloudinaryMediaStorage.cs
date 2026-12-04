@@ -45,7 +45,7 @@ public sealed class CloudinaryMediaStorage(IOptions<CloudinaryOptions> options, 
         response.EnsureSuccessStatusCode();
         var bytes = await response.Content.ReadAsByteArrayAsync(ct);
         return new(key, result.Version, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), result.Width, result.Height,
-            storeTime, time.GetElapsedTime(readStarted), bytes.LongLength);
+            storeTime, time.GetElapsedTime(readStarted), result.Bytes > 0 ? result.Bytes : null);
     }
     public Task<byte[]> ReadImageAsync(string key, string? version, CancellationToken ct) =>
         clients.CreateClient("PrivateMedia").GetByteArrayAsync(SignRead(key, "image", version), ct);

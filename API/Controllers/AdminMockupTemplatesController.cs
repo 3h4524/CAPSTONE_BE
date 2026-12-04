@@ -97,6 +97,19 @@ public sealed class AdminMockupTemplatesController(
     public async Task<IActionResult> StartJob([FromBody] StartPrintifyTemplateJobRequestDto request, CancellationToken cancellationToken) =>
         (await builder.StartAsync(request, cancellationToken)).ToActionResult(this);
 
+    /// <summary>The measuring jobs of the last hour that no template was made from yet, the newest first.</summary>
+    [HttpGet("printify/jobs")]
+    [ProducesResponseType(typeof(IReadOnlyList<PrintifyTemplateJobDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ListJobs(CancellationToken cancellationToken) =>
+        (await builder.ListAsync(cancellationToken)).ToActionResult(this);
+
+    /// <summary>Forgets a measuring job that is over, without making a template from it.</summary>
+    [HttpDelete("printify/jobs/{jobId:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DismissJob(Guid jobId, CancellationToken cancellationToken) =>
+        (await builder.DismissAsync(jobId, cancellationToken)).ToActionResult(this);
+
     [HttpGet("printify/jobs/{jobId:guid}")]
     [ProducesResponseType(typeof(PrintifyTemplateJobDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

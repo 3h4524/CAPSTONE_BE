@@ -107,6 +107,7 @@ public sealed class GeneratedMockupSourceService(ICurrentUser user, IRepository<
             var mockup = toStore[index];
             mockup.StorageKey = saved.StorageKey;
             mockup.StorageVersion = saved.Version;
+            mockup.StorageBytes = saved.Bytes;
             mockup.ContentHash = saved.Hash;
             mockup.MockupWidthPx = saved.Width;
             mockup.MockupHeightPx = saved.Height;

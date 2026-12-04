@@ -26,9 +26,10 @@ public static class MockupAutoApproval
 
     /// <summary>Approves the stored mock-ups among <paramref name="stored"/> that wait for review; returns how many.</summary>
     /// <param name="stored">Mock-ups stored as video sources, every one of them, so replaced ones are recognised.</param>
-    public static int Approve(IReadOnlyCollection<MockupImage> stored, Guid userId, DateTime now)
+    /// <param name="replaced">The ones that others took the place of, when that is known better than from the rows alone.</param>
+    public static int Approve(IReadOnlyCollection<MockupImage> stored, Guid userId, DateTime now, IReadOnlySet<Guid>? replaced = null)
     {
-        var superseded = MockupSources.Superseded(stored);
+        var superseded = replaced ?? MockupSources.Superseded(stored);
         var waiting = stored.Where(row => row.DeletedAt == null && row.ContentHash != null && row.ApprovalStatus == "pending"
             && !superseded.Contains(row.Id) && AiStudioFrameIdentity.Read(row.Regions) is null).ToArray();
         foreach (var row in waiting)

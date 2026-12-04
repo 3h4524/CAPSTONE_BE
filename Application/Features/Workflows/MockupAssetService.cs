@@ -22,7 +22,7 @@ public interface IMockupAssetService
 
 public sealed class MockupAssetService(ICurrentUser user, IRepository<Product> products, IRepository<MockupImage> assets,
     IWorkflowStateRepository state, IUnitOfWork uow, IMediaStorage storage, MockupMetadataValidator validator,
-    VideoStoryboardPlanner planner, TimeProvider time, IContentModerationService? moderation = null) : IMockupAssetService
+    VideoStoryboardPlanner planner, TimeProvider time, IContentModerationService? moderation = null, ICurrentMockups? current = null) : IMockupAssetService
 {
     public async Task<Result<IReadOnlyList<MockupResponse>>> ListAsync(Guid productId, CancellationToken ct)
     {
@@ -31,7 +31,11 @@ public sealed class MockupAssetService(ICurrentUser user, IRepository<Product> p
         // before that it has no stored file to preview, approve or render from.
         // A composite made again after its template changed replaces the older one here (MockupSources.Superseded).
         var listed = await assets.FindAsync(x => x.ProductId == productId && x.DeletedAt == null && (x.SourceType != "generated" || x.ContentHash != null), ct);
-        return Result.Success<IReadOnlyList<MockupResponse>>(MockupSources.Current(listed).OrderByDescending(x => x.CreatedAt).Select(Map).ToArray());
+        var latest = MockupSources.Current(listed);
+        // Those of an earlier setup are only listed to be looked at: what goes on is the present one's.
+        var replaced = await current.ReplacedAsync(latest, ct);
+        return Result.Success<IReadOnlyList<MockupResponse>>(latest.OrderByDescending(x => x.CreatedAt)
+            .Select(x => Map(x) with { Outdated = replaced.Contains(x.Id) }).ToArray());
     }
     public async Task<Result<MockupResponse>> UploadAsync(Guid productId, Stream content, string name, long length, CancellationToken ct)
     {
@@ -52,7 +56,7 @@ public sealed class MockupAssetService(ICurrentUser user, IRepository<Product> p
         var entity = new MockupImage
         {
             Id = id, ProductId = productId, SourceType = "uploaded", StorageProvider = "cloudinary", StorageKey = saved.StorageKey,
-            StorageVersion = saved.Version, ContentHash = saved.Hash, MockupWidthPx = saved.Width, MockupHeightPx = saved.Height,
+            StorageVersion = saved.Version, StorageBytes = saved.Bytes, ContentHash = saved.Hash, MockupWidthPx = saved.Width, MockupHeightPx = saved.Height,
             Role = "Hero", ArtworkGroupKey = productId.ToString(), MetadataRevision = 1, ApprovalStatus = "pending",
             Regions = WorkflowJson.Write(new MockupRegions()), IsFinal = false, CreatedAt = time.GetUtcNow().UtcDateTime
         };
@@ -101,7 +105,7 @@ public sealed class MockupAssetService(ICurrentUser user, IRepository<Product> p
         // mock-up. Only the composites of its templates are reviewed so; AI images and uploaded photos keep their own.
         var made = await assets.FindAsync(x => x.ProductId == productId && x.DeletedAt == null
             && x.SourceType == MockupSources.Generated && x.ContentHash != null, ct);
-        var design = MockupSources.Current(made)
+        var design = (await current.CurrentAsync(made, ct))
             .Where(x => (x.ArtworkGroupKey ?? productId.ToString()) == request.ArtworkGroupKey).ToArray();
         if (design.Length == 0)
             return Result.Failure<IReadOnlyList<MockupResponse>>(Error.NotFound("MockupNotFound", "This design has no mock-ups to review."));

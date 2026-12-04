@@ -12,6 +12,7 @@ namespace APCS.Application.Features.Workflows;
 /// The photo the Etsy listing opens on: <c>printify</c> (Printify's photo of the garment it ships, the APCS mock-ups
 /// after it) or <c>apcs</c> (the first APCS mock-up). Printify's when the product is set on Apply mock-up, else APCS.
 /// </param>
+/// <param name="NoColorOption">The product is made in no color to choose (a plain mug), so no color is chosen.</param>
 /// <param name="Source">
 /// <c>mockup</c>: the product is read from the approved mock-ups when they use system templates (named after the
 /// Printify product, their colors mapped in <c>printify_color_map</c>), the provider chosen to make those colors.
@@ -31,7 +32,8 @@ public sealed record PrintifyPublishConfig(
     bool? AddMockups,
     string? Position = null,
     string? LeadPhoto = null,
-    string? Source = null)
+    string? Source = null,
+    bool? NoColorOption = null)
 {
     public const decimal DefaultProfit = 10m;
 
@@ -43,7 +45,7 @@ public sealed record PrintifyPublishConfig(
     {
         BlueprintId = setup.BlueprintId, BlueprintTitle = setup.BlueprintTitle,
         PrintProviderId = setup.PrintProviderId, PrintProviderTitle = setup.PrintProviderTitle,
-        Colors = setup.Colors, Sizes = setup.Sizes, Position = setup.Position,
+        Colors = setup.Colors, Sizes = setup.Sizes, Position = setup.Position, NoColorOption = setup.NoColorOption,
     };
 
     /// <summary>Why the node's own settings (the profit) cannot be used, when Apply mock-up chose the product.</summary>
@@ -54,7 +56,7 @@ public sealed record PrintifyPublishConfig(
     public string? Problem() =>
         BlueprintId is not > 0 ? "Push to Printify: choose a product type."
         : PrintProviderId is not > 0 ? "Push to Printify: choose a print provider."
-        : Colors is not { Count: > 0 } || Sizes is not { Count: > 0 } ? "Push to Printify: choose at least one color and one size."
+        : (Colors is not { Count: > 0 } && NoColorOption != true) || Sizes is not { Count: > 0 } ? "Push to Printify: choose at least one color and one size."
         : TargetProfit is < 0 or > 500 ? "Push to Printify: the profit per item must be between $0 and $500."
         : null;
 }

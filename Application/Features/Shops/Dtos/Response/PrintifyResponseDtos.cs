@@ -14,7 +14,7 @@ public sealed record PrintifyConnectionDto(
     DateTimeOffset? KeyCheckedAtUtc,
     int ProductsCreated);
 
-public sealed record PrintifyBlueprintDto(long Id, string Title, string Brand, string Model, string? ImageUrl);
+public sealed record PrintifyBlueprintDto(long Id, string Title, string Brand, string Model, string? ImageUrl, IReadOnlyList<string>? ImageUrls = null);
 
 /// <param name="Country">Where the provider ships from; a US provider delivers to US buyers fastest.</param>
 public sealed record PrintifyProviderDto(long Id, string Title, string? Country, string? Region);

@@ -129,6 +129,8 @@ public sealed class VideoPromptPreparationService(IGeminiTextGenerationProvider 
         {
             var shot = shots[index];
             if (shot.ProviderKey != AiVideoModel.ProviderKey || !AiVideoModel.UsesStructuredPrompt(shot.ModelKey)) continue;
+            // Preparation continues the shot from its opening frame; a reference shot has none, so its draft is sent as is.
+            if (shot.ImageRole == AiShotImageRoles.Reference) continue;
             var sceneIndex = Array.FindIndex(scenes, scene => scene.SceneOrder == shot.SceneOrder);
             if (sceneIndex < 0 || scenes[sceneIndex].AiPromptTrace is not { } draft || draft.Preparation is not null) continue;
             var scene = scenes[sceneIndex];

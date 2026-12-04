@@ -12,6 +12,8 @@ public sealed class SystemApiKeyPoolTests
 {
     private static readonly DateTimeOffset Noon = new(2026, 11, 14, 12, 0, 0, TimeSpan.Zero);
 
+    public TestContext TestContext { get; set; } = null!;
+
     [TestMethod]
     public async Task AcquireAsync_ByDefault_UsesTheFirstKeyUntilItIsUsedUp_ThenTheNext()
     {
@@ -142,6 +144,35 @@ public sealed class SystemApiKeyPoolTests
             await using var lease = await pool.AcquireAsync("ideogram");
             lease!.ApiKey.Should().Be("key-b");
         }
+    }
+
+    [TestMethod]
+    public async Task RequestsAtOnceToday_CountsThePlacesOfTheKeysThatCanStillBeUsedToday()
+    {
+        var ct = TestContext.CancellationToken;
+        var pool = Pool(Ideogram(["key-a", "key-b", "key-c"], dailyLimit: 1, concurrency: 8));
+
+        (await pool.RequestsAtOnceTodayAsync("ideogram", ct)).Should().Be(24);
+
+        // One refused for the day (out of credits), one used up: only the third still takes requests.
+        var refused = await pool.AcquireAsync("ideogram", ct);
+        await refused!.DisableForTodayAsync("Ideogram returned 402: out of credits", ct);
+        await refused.DisposeAsync();
+        var usedUp = await pool.AcquireAsync("ideogram", ct);
+        await usedUp!.DisposeAsync();
+
+        (await pool.RequestsAtOnceTodayAsync("ideogram", ct)).Should().Be(8);
+        var last = await pool.AcquireAsync("ideogram", ct);
+        await last!.DisposeAsync();
+        (await pool.RequestsAtOnceTodayAsync("ideogram", ct)).Should().Be(0, "no key can be used today");
+    }
+
+    [TestMethod]
+    public async Task RequestsAtOnceToday_NoLimitAtATime_OrNoKey()
+    {
+        var ct = TestContext.CancellationToken;
+        (await Pool(Ideogram(["key-a"])).RequestsAtOnceTodayAsync("ideogram", ct)).Should().BeNull("the key page sets no limit");
+        (await Pool(Ideogram(["key-a"], concurrency: 8)).RequestsAtOnceTodayAsync("minimax", ct)).Should().Be(0);
     }
 
     [TestMethod]

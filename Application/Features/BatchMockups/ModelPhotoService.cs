@@ -76,11 +76,12 @@ public sealed class ModelPhotoService(
         if (currentUser.TryGetUserId() is not Guid userId)
             return Result.Failure<IReadOnlyList<MockupTemplateResponseDto>>(MockupErrors.Unauthenticated("view"));
 
-        var normalizedType = productType?.Trim().ToLowerInvariant();
+        // A t-shirt and a hoodie share their model photos (apparel): either can dress the other.
+        var types = string.IsNullOrWhiteSpace(productType) ? null : MockupRules.ModelTypesFor(productType).ToList();
         var items = await Matching(templates.Query(), filter)
             .Where(template => template.IsActive == true && template.Kind == MockupRules.ModelKind
                 && (template.UserId == null || template.UserId == userId)
-                && (string.IsNullOrEmpty(normalizedType) || template.ProductType.ToLower() == normalizedType))
+                && (types == null || types.Contains(template.ProductType.ToLower())))
             .OrderBy(template => template.Name)
             .ToListAsync(cancellationToken);
 
@@ -150,7 +151,7 @@ public sealed class ModelPhotoService(
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.ModelPhotoRequired());
         if (PrintWithoutAi && request.GarmentSelection is null && !request.FindGarment)
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.GarmentSelectionRequired());
-        if (await IsNameTakenAsync(request.Name, null, cancellationToken))
+        if (!await TakeNameAsync(request.Name, null, cancellationToken))
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.DuplicateName());
         if (PrintWithoutAi && !mapService.IsAvailable)
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.ProcessingUnavailable());
@@ -251,7 +252,7 @@ public sealed class ModelPhotoService(
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.Unauthenticated("create"));
         if (PrintWithoutAi)
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.PhotoLinkNotStored());
-        if (await IsNameTakenAsync(photo.Name, null, cancellationToken))
+        if (!await TakeNameAsync(photo.Name, null, cancellationToken))
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.DuplicateName());
 
         var templateId = Guid.NewGuid();
@@ -333,7 +334,7 @@ public sealed class ModelPhotoService(
         var newGarment = PrintWithoutAi && (request.GarmentSelection is not null || request.FindGarment);
         if (PrintWithoutAi && request.Photo is not null && !newGarment)
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.GarmentSelectionRequired());
-        if (await IsNameTakenAsync(request.Name, id, cancellationToken))
+        if (!await TakeNameAsync(request.Name, id, cancellationToken))
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.DuplicateName());
         if (newGarment && !mapService.IsAvailable)
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.ProcessingUnavailable());
@@ -577,6 +578,9 @@ public sealed class ModelPhotoService(
             mapsReady ? compositor.BuildAssetUrl(template.BaseImageUrl, MockupRules.GarmentMaskKey(template)) : null,
             null, AllowBackground: false, Kind: MockupRules.ModelKind, Attributes: ModelPeople.Of(template), AiGenerated: template.AiGenerated);
     }
+
+    private Task<bool> TakeNameAsync(string name, Guid? excludeId, CancellationToken cancellationToken) =>
+        TemplateNames.TakeAsync(templates, name, excludeId, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
 
     private async Task<bool> IsNameTakenAsync(string name, Guid? excludeId, CancellationToken cancellationToken)
     {

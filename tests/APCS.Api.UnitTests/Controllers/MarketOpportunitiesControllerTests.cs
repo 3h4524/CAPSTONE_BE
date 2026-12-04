@@ -28,13 +28,13 @@ public sealed class MarketOpportunitiesControllerTests
         using var cancellation = new CancellationTokenSource();
         var service = new Mock<IOpportunityService>(MockBehavior.Strict);
         service.Setup(x => x.GetProfileAsync(cancellation.Token)).ReturnsAsync(profile);
-        service.Setup(x => x.SaveProfileAsync(profileRequest, cancellation.Token)).ReturnsAsync(profile);
+        service.Setup(x => x.SaveProfileAsync(profileRequest, cancellation.Token)).ReturnsAsync(Result.Success(profile));
         service.Setup(x => x.RefreshRankingAsync(cancellation.Token)).ReturnsAsync([opportunity]);
         service.Setup(x => x.ListAsync("active", 7, cancellation.Token)).ReturnsAsync([opportunity]);
         var controller = new MarketOpportunitiesController(service.Object, Mock.Of<IOpportunityAnalysisService>(), Open());
 
         (await controller.GetProfile(cancellation.Token)).Should().BeSameAs(profile);
-        (await controller.SaveProfile(profileRequest, cancellation.Token)).Should().BeSameAs(profile);
+        (await controller.SaveProfile(profileRequest, cancellation.Token)).Should().BeOfType<OkObjectResult>().Which.Value.Should().BeSameAs(profile);
         (await controller.Refresh(cancellation.Token)).Should().BeOfType<OkObjectResult>().Which.Value.Should().BeAssignableTo<IReadOnlyList<SellerOpportunityResponse>>().Which.Should().ContainSingle().Which.Should().BeSameAs(opportunity);
         (await controller.List("active", 7, cancellation.Token)).Should().BeAssignableTo<IReadOnlyList<SellerOpportunityResponse>>().Which.Should().ContainSingle().Which.Should().BeSameAs(opportunity);
         service.VerifyAll();
@@ -78,6 +78,18 @@ public sealed class MarketOpportunitiesControllerTests
         (await controller.Analyze(id, cancellation.Token)).Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(404);
         service.VerifyAll();
         analysisService.VerifyAll();
+    }
+
+    [TestMethod]
+    public async Task SaveProfile_WhenProfileIsInvalid_ReturnsBadRequest()
+    {
+        var request = new SellerResearchProfileRequest(null, [], [], [], [], null, null);
+        var service = new Mock<IOpportunityService>(MockBehavior.Strict);
+        service.Setup(x => x.SaveProfileAsync(request, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Failure<SellerResearchProfileResponse>(Error.Validation("One or more validation errors occurred.")));
+        var controller = new MarketOpportunitiesController(service.Object, Mock.Of<IOpportunityAnalysisService>(), Open());
+
+        (await controller.SaveProfile(request, default)).Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(400);
     }
 
     [TestMethod]

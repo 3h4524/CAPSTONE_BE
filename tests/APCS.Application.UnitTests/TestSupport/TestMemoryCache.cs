@@ -6,7 +6,7 @@ namespace APCS.Application.UnitTests.TestSupport;
 /// <summary>A cache that keeps values as JSON, as the real one does, so what comes back is a copy.</summary>
 internal sealed class TestMemoryCache : ICacheService
 {
-    private readonly Dictionary<string, string> values = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> values = new();
 
     public Task<T?> GetAsync<T>(string key, CancellationToken cancellationToken = default) =>
         Task.FromResult(values.TryGetValue(key, out var json) ? JsonSerializer.Deserialize<T>(json) : default);
@@ -19,14 +19,14 @@ internal sealed class TestMemoryCache : ICacheService
 
     public Task RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
-        values.Remove(key);
+        values.TryRemove(key, out _);
         return Task.CompletedTask;
     }
 
     public Task RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default)
     {
         foreach (var key in values.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToList())
-            values.Remove(key);
+            values.TryRemove(key, out _);
         return Task.CompletedTask;
     }
 }

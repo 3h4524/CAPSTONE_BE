@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
+using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Features.BatchMockups.Common;
 using APCS.Application.Features.Workflows;
 using APCS.Domain.Entities;
 using FluentAssertions;
@@ -10,6 +12,8 @@ namespace APCS.Application.UnitTests.Features.Workflows;
 [TestClass]
 public sealed class MockupAssetServiceTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6j8AAAAASUVORK5CYII=");
 
     [TestMethod]
@@ -63,6 +67,55 @@ public sealed class MockupAssetServiceTests
         var result = await fixture.MockupService.ListAsync(product.Id, default);
         result.Value.Select(x => x.Id).Should().Equal(latest.Id, older.Id);
         result.Value.Should().OnlyContain(x => x.ProductId == product.Id && x.ApprovedRevision == 3);
+    }
+
+    // A mock-up of a template used before, and one of the template chosen now, of the same design.
+    private static (MockupAssetService Service, Product Product, MockupImage Old, MockupImage Now) TemplateChanged(WorkflowTestData fixture)
+    {
+        var product = fixture.AddProduct();
+        var design = Guid.NewGuid();
+        var (old, now) = (Composite(fixture, product, "design-1"), Composite(fixture, product, "design-1"));
+        (old.DesignImageId, now.DesignImageId) = (design, design);
+        (old.MockupTemplateId, now.MockupTemplateId) = (Guid.NewGuid(), Guid.NewGuid());
+        var current = new Mock<ICurrentMockups>();
+        current.Setup(x => x.OutdatedAsync(It.IsAny<IReadOnlyCollection<MockupImage>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid> { old.Id });
+        var user = new Mock<ICurrentUser>();
+        user.SetupGet(x => x.UserId).Returns(WorkflowTestData.Owner);
+        return (new MockupAssetService(user.Object, fixture.Products.Object, fixture.Assets.Object, fixture.State.Object, fixture.Unit.Object,
+            fixture.Storage.Object, new(), new(), fixture.Time, current: current.Object), product, old, now);
+    }
+
+    [TestMethod]
+    public async Task ListAsync_TemplateChanged_MarksTheMockupsOfTheOldOne()
+    {
+        var (service, product, old, now) = TemplateChanged(new WorkflowTestData());
+
+        var listed = (await service.ListAsync(product.Id, TestContext.CancellationToken)).Value;
+
+        listed.Single(x => x.Id == old.Id).Outdated.Should().BeTrue();
+        listed.Single(x => x.Id == now.Id).Outdated.Should().BeFalse();
+    }
+
+    [TestMethod]
+    public async Task ReviewDesignAsync_TemplateChanged_DecidesOnlyTheMockupsOfTheNewOne()
+    {
+        var (service, product, old, now) = TemplateChanged(new WorkflowTestData());
+
+        var result = await service.ReviewDesignAsync(product.Id, new("design-1", true), TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        now.ApprovalStatus.Should().Be("approved");
+        old.ApprovalStatus.Should().Be("pending");
+    }
+
+    [TestMethod]
+    public void AutoApproval_LeavesTheReplacedOnesWaiting()
+    {
+        var (_, _, old, now) = TemplateChanged(new WorkflowTestData());
+
+        MockupAutoApproval.Approve([old, now], WorkflowTestData.Owner, DateTime.UtcNow, new HashSet<Guid> { old.Id }).Should().Be(1);
+        old.ApprovalStatus.Should().Be("pending");
     }
 
     [TestMethod]

@@ -1,5 +1,6 @@
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Persistence;
+using APCS.Application.Features.Subscriptions;
 using APCS.Application.UnitTests.TestSupport;
 using APCS.Common.Constants;
 using APCS.Domain.Entities;
@@ -238,5 +239,40 @@ public sealed class GetOverviewTests
         invoices.Verify(
             candidate => candidate.GetRecentWithPlanAsync(SubscriptionTestData.UserId, 3, It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [TestMethod]
+    public async Task GetOverviewAsync_WhenStorageUsageProvided_IncludesStorageQuotaCard()
+    {
+        var starter = SubscriptionTestData.CreateStarterPlan();
+        starter.StorageQuotaGb = 0.50m;
+        var active = new Subscription
+        {
+            Id = Guid.NewGuid(),
+            UserId = SubscriptionTestData.UserId,
+            PlanId = starter.Id,
+            Plan = starter,
+            BillingCycle = "monthly",
+            MonthlyPriceUsd = starter.MonthlyPriceUsd,
+            Status = "active",
+            StartDate = new DateOnly(2026, 9, 1),
+            RenewalDate = new DateOnly(2026, 10, 1)
+        };
+        var subscriptions = new Mock<ISubscriptionRepository>();
+        subscriptions.Setup(x => x.GetActiveWithPlanAsync(SubscriptionTestData.UserId, It.IsAny<CancellationToken>())).ReturnsAsync(active);
+        var plans = new Mock<IPlanRepository>();
+        plans.Setup(x => x.GetComparisonPlansAsync(starter.Id, It.IsAny<CancellationToken>())).ReturnsAsync([starter]);
+        var invoices = new Mock<IInvoiceRepository>();
+        invoices.Setup(x => x.GetRecentWithPlanAsync(SubscriptionTestData.UserId, 3, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var storage = new Mock<ISubscriptionStorageUsage>();
+        storage.Setup(x => x.GetAsync(SubscriptionTestData.UserId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StorageUsageMeasurement(512m * 1024m * 1024m, 0));
+
+        var service = SubscriptionTestData.CreateService(subscriptions, plans, invoices: invoices, storageUsage: storage.Object);
+        var result = await service.GetOverviewAsync(CancellationToken.None);
+
+        result.Value.UsageQuotas.Should().ContainSingle(q => q.QuotaCode == "storage")
+            .Which.Should().Match<Application.Features.Subscriptions.Dtos.Response.UsageQuotaDto>(q =>
+                q.Used == 0.50m && q.Limit == 0.50m && q.Unit == "GB" && q.PercentUsed == 100m && q.IsWarning);
     }
 }

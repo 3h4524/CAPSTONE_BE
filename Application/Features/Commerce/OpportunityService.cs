@@ -2,7 +2,10 @@ using System.Text.Json;
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Commerce;
 using APCS.Application.Abstractions.Persistence;
+using APCS.Application.Common.Validation;
+using APCS.Common.Models;
 using APCS.Domain.Entities;
+using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 
 namespace APCS.Application.Features.Commerce;
@@ -17,6 +20,7 @@ public sealed class OpportunityService(
     IRepository<MarketQueryObservation> queryObservations,
     IMarketListingReadQueries listingQueries,
     IUnitOfWork unitOfWork,
+    IValidator<SellerResearchProfileRequest> profileValidator,
     IMarketRadarAccess? access = null) : IOpportunityService
 {
     public async Task<MarketRadarAccessResponse> GetAccessAsync(CancellationToken cancellationToken = default)
@@ -72,13 +76,14 @@ public sealed class OpportunityService(
         return profile is null ? EmptyProfile(userId) : MapProfile(profile);
     }
 
-    public async Task<SellerResearchProfileResponse> SaveProfileAsync(
+    public async Task<Result<SellerResearchProfileResponse>> SaveProfileAsync(
         SellerResearchProfileRequest request,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var validation = await profileValidator.ValidateAsync(request, cancellationToken);
+        if (!validation.IsValid) return Result.Failure<SellerResearchProfileResponse>(validation.ToValidationError());
         var userId = RequireUserId();
-        ValidatePriceRange(request.MinimumPrice, request.MaximumPrice);
 
         var existing = (await profiles.FindAsync(x => x.UserId == userId, cancellationToken)).SingleOrDefault();
         var now = DbNow();
@@ -97,7 +102,7 @@ public sealed class OpportunityService(
         }
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
-        return MapProfile(existing);
+        return Result.Success(MapProfile(existing));
     }
 
     public async Task<IReadOnlyList<SellerNicheMarketInsightResponse>> GetMarketInsightsAsync(
@@ -453,12 +458,6 @@ public sealed class OpportunityService(
     }
 
     private Guid RequireUserId() => currentUser.UserId ?? throw new UnauthorizedAccessException("Authentication is required.");
-
-    private static void ValidatePriceRange(decimal? minimum, decimal? maximum)
-    {
-        if (minimum is < 0 || maximum is < 0 || (minimum is not null && maximum is not null && minimum > maximum))
-            throw new ArgumentException("Price range is invalid.");
-    }
 
     private static void ApplyProfile(SellerResearchProfile entity, SellerResearchProfileRequest request)
     {

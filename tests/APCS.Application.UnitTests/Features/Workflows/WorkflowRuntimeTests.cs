@@ -193,6 +193,8 @@ public sealed class WorkflowRuntimeTests
 
         listing.Status.Should().Be("failed");
         listing.ErrorMessage.Should().Be("Gemini is overloaded right now.");
+        listing.WorkflowNodeAttempts.Should().ContainSingle(attempt =>
+            attempt.AttemptNumber == 1 && attempt.Trigger == "initial" && attempt.Status == "failed");
         // The video is made from the mock-ups, so it still reaches Mockup Approval.
         run.Status.Should().Be("waiting_for_input");
         run.ErrorMessage.Should().BeNull();
@@ -241,6 +243,8 @@ public sealed class WorkflowRuntimeTests
 
         listing.Status.Should().Be("succeeded");
         listing.Attempt.Should().Be(2);
+        listing.WorkflowNodeAttempts.Should().ContainSingle(attempt =>
+            attempt.AttemptNumber == 2 && attempt.Trigger == "manual_retry" && attempt.Status == "succeeded");
         listing.ErrorMessage.Should().BeNull();
         listing.OutputSnapshot.Should().Contain("Vintage road trip tee");
         run.Status.Should().Be("waiting_for_input");

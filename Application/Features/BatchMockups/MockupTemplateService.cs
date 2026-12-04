@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
+using APCS.Application.Common;
 using APCS.Application.Common.Validation;
 using APCS.Application.Features.BatchMockups.Common;
 using APCS.Application.Features.BatchMockups.Dtos.Request;
@@ -40,8 +41,12 @@ public sealed class MockupTemplateService(
     TimeProvider timeProvider,
     ILogger<MockupTemplateService> logger,
     IPlanEntitlementService entitlements,
-    IRepository<PrintifyColorMap>? printifyColors = null) : IMockupTemplateService
+    IRepository<PrintifyColorMap>? printifyColors = null, SystemPlanUsage? systemPlanUsage = null) : IMockupTemplateService
 {
+    // The design worker, the run being made ready and the seller's screen may all ask for a job's mock-ups at once: each
+    // looks for the ones already made before making the rest, so one makes them at a time.
+    private static readonly KeyedTurns MakingMockups = new();
+
     public async Task<Result<IReadOnlyList<MockupTemplateResponseDto>>> ListAsync(string? productType, CancellationToken cancellationToken = default)
     {
         if (currentUser.TryGetUserId() is not Guid userId)
@@ -149,7 +154,7 @@ public sealed class MockupTemplateService(
         link is null
             ? null
             : new MockupTemplatePrintifyDto(link.BlueprintId, link.BlueprintTitle, link.PrintProviderId, link.PrintProviderTitle,
-                link.DefaultSizes ?? [], colors.TryGetValue(link.BlueprintId, out var own) ? own : [], link.BlueprintImageUrl);
+                link.DefaultSizes ?? [], colors.TryGetValue(link.BlueprintId, out var own) ? own : [], link.BlueprintImageUrl, link.Embroidered);
 
     /// <summary>The Printify colors of a template linked to Printify, or null for one that is not.</summary>
     private async Task<(MockupTemplatePrintifyLink Link, IReadOnlyList<PrintifyGarmentColorDto> Colors)?> PrintifyLinkAsync(
@@ -176,7 +181,7 @@ public sealed class MockupTemplateService(
 
         return Result.Success(new BatchMockupSelectionResponseDto(
             batch.Id, ReadSelection(batch.Config), ReadColors(batch.Config), ReadTemplateColors(batch.Config), ReadTemplateBackgrounds(batch.Config),
-            MockupRules.ReadAreaSources(batch.Config), MockupRules.ReadTemplatePlacements(batch.Config)));
+            MockupRules.ReadAreaSources(batch.Config), MockupRules.ReadTemplatePlacements(batch.Config), WrapLayouts.Read(batch.Config)));
     }
 
     public async Task<Result<BatchMockupSelectionResponseDto>> ApplyAsync(Guid batchJobId, ApplyMockupTemplatesRequestDto request, CancellationToken cancellationToken = default)
@@ -226,20 +231,27 @@ public sealed class MockupTemplateService(
                     candidates.First(template => template.Id == templateId).Name, stray));
         }
         // The job's own print position on a template, a system one too: it stays on the photo and, on a Printify
-        // template, inside Printify's print area.
-        var placements = request.TemplatePlacements ?? new Dictionary<Guid, MockupTemplatePlacementDto>();
-        foreach (var (templateId, placement) in placements)
+        // template, inside Printify's print area. Each other side of a template (back, sleeves) has a position of its own,
+        // on its own photo; a photo the selected templates do not have (any more) is left out, so a side taken off a
+        // template never stops a run.
+        var placements = new Dictionary<Guid, MockupTemplatePlacementDto>();
+        var photos = request.TemplatePlacements is { Count: > 0 }
+            ? candidates.Concat(await SidesAsync(candidates, null, cancellationToken)).ToDictionary(template => template.Id)
+            : [];
+        foreach (var (templateId, placement) in request.TemplatePlacements ?? new Dictionary<Guid, MockupTemplatePlacementDto>())
         {
-            var placedOn = candidates.First(template => template.Id == templateId);
+            if (!photos.TryGetValue(templateId, out var placedOn))
+                continue;
             if (MockupRules.ParsePrintLayout(placedOn.PrintAreaConfig) is not { } placedLayout)
                 return Result.Failure<BatchMockupSelectionResponseDto>(MockupErrors.InvalidPrintArea());
             var moved = MockupRules.WithPlacement(placedLayout, placement).Main;
             if (!AreasFit([moved], placedOn.OutputWidthPx, placedOn.OutputHeightPx))
                 return Result.Failure<BatchMockupSelectionResponseDto>(MockupErrors.InvalidPrintArea());
             if (MockupRules.PrintifyFrameOf(placedOn.PrintAreaConfig) is { } printifyFrame
-                && await PrintifyLinkAsync(templateId, cancellationToken) is not null
-                && !MockupRules.LiesWithin(moved, printifyFrame))
+                && !MockupRules.LiesWithin(moved, printifyFrame)
+                && await PrintifyLinkAsync(MockupRules.MainTemplateId(placedOn.PrintAreaConfig) ?? templateId, cancellationToken) is not null)
                 return Result.Failure<BatchMockupSelectionResponseDto>(MockupErrors.OutsidePrintifyArea(placedOn.Name));
+            placements[templateId] = placement;
         }
         var backgrounds = NormalizeTemplateBackgrounds(request.TemplateBackgrounds);
         // The cut mask is made now, so the mock-ups made later are plain URLs like every other one. A template's other
@@ -263,11 +275,24 @@ public sealed class MockupTemplateService(
             .Where(entry => entry.Areas.Count > 0)
             .ToDictionary(entry => entry.Key, entry => entry.Areas);
 
-        batch.Config = WriteSelection(batch.Config, request.TemplateIds, colors, colorsByTemplate, backgrounds, areaSources, placements);
+        // A round product's arrangement is kept even when nobody changed it: what Printify prints is read from it.
+        var wraps = new Dictionary<Guid, IReadOnlyList<WrapItemDto>>();
+        var round = candidates.Where(template => WrapPlaces.Of(template.PrintAreaConfig) is not null).ToList();
+        var roundSides = await SidesAsync(round, null, cancellationToken);
+        foreach (var template in round)
+        {
+            var parts = WrapLayouts.PartsOf(roundSides.Where(side => MockupRules.MainTemplateId(side.PrintAreaConfig) == template.Id).Prepend(template));
+            if (request.TemplateWraps?.GetValueOrDefault(template.Id) is { } arranged)
+                wraps[template.Id] = WrapLayouts.Normalize(arranged);
+            else if (parts.Count > 0)
+                wraps[template.Id] = WrapLayouts.Default(parts);
+        }
+
+        batch.Config = WriteSelection(batch.Config, request.TemplateIds, colors, colorsByTemplate, backgrounds, areaSources, placements, wraps);
         batch.UpdatedAt = timeProvider.GetUtcNow().UtcDateTime;
         await batches.UpdateAsync(batch, saveChange: true, cancellationToken);
 
-        return Result.Success(new BatchMockupSelectionResponseDto(batch.Id, request.TemplateIds, colors, colorsByTemplate, backgrounds, areaSources, placements));
+        return Result.Success(new BatchMockupSelectionResponseDto(batch.Id, request.TemplateIds, colors, colorsByTemplate, backgrounds, areaSources, placements, wraps));
     }
 
     public async Task<Result<MockupTemplateResponseDto>> CreateAsync(CreateMockupTemplateRequestDto request, bool system = false, CancellationToken cancellationToken = default)
@@ -301,7 +326,7 @@ public sealed class MockupTemplateService(
         }
 
         // A side is never listed on its own, so a taken name is not an error for it: SideNameAsync picks a free one.
-        if (main is null && await IsNameTakenAsync(request.Name, null, cancellationToken))
+        if (main is null && !await TakeNameAsync(request.Name, null, cancellationToken))
         {
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.DuplicateName());
         }
@@ -313,22 +338,27 @@ public sealed class MockupTemplateService(
         var storageKey = StorageKey(templateId);
         var photo = await ReadAllAsync(request.BaseImage!.Content, cancellationToken);
         var readable = MockupImageValidators.IsDirectlyReadable(photo);
-        var prepared = readable ? await TryPrepareAsync(photo, cancellationToken) : null;
         var areas = RequestedAreas(request.Areas, new MockupPosition(request.X, request.Y, request.Width, request.Height), null);
+        var mainArea = MockupRules.AreaPosition(areas[0]);
+        var curve = request.Curve ?? request.Roundness?.Around(mainArea);
+        var prepared = readable ? await TryPrepareAsync(photo, curve, cancellationToken) : null;
         // Checked against the analyzed photo first, so a rejected request leaves nothing stored.
-        if (prepared is { WidthPx: > 0, HeightPx: > 0 } && !AreasFit(areas, prepared.WidthPx, prepared.HeightPx))
-            return Result.Failure<MockupTemplateResponseDto>(MockupErrors.InvalidPrintArea());
+        if (prepared is { WidthPx: > 0, HeightPx: > 0 }
+            && (!AreasFit(areas, prepared.WidthPx, prepared.HeightPx) || CurveProblem(curve, mainArea, prepared.WidthPx, prepared.HeightPx) is not null))
+            return Result.Failure<MockupTemplateResponseDto>(CurveProblem(curve, mainArea, prepared.WidthPx, prepared.HeightPx) ?? MockupErrors.InvalidPrintArea());
 
         var uploaded = await UploadPhotoAsync(request.BaseImage, photo, storageKey, cancellationToken);
 
-        if (!AreasFit(areas, uploaded.WidthPx, uploaded.HeightPx))
+        var curveProblem = CurveProblem(curve, mainArea, uploaded.WidthPx, uploaded.HeightPx);
+        if (curveProblem is not null || !AreasFit(areas, uploaded.WidthPx, uploaded.HeightPx))
         {
             await TryDeleteImageAsync(storageKey, cancellationToken);
-            return Result.Failure<MockupTemplateResponseDto>(MockupErrors.InvalidPrintArea());
+            return Result.Failure<MockupTemplateResponseDto>(curveProblem ?? MockupErrors.InvalidPrintArea());
         }
 
         if (!readable)
-            prepared = await TryPrepareStoredAsync(uploaded.Url, cancellationToken);
+            prepared = await TryPrepareStoredAsync(uploaded.Url, curve, cancellationToken);
+        prepared = WithCurveMap(prepared, curve, uploaded.WidthPx, uploaded.HeightPx);
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var template = new MockupTemplate
@@ -338,7 +368,8 @@ public sealed class MockupTemplateService(
             Name = main is null ? request.Name.Trim() : await SideNameAsync(request.Name, templateId, cancellationToken),
             ProductType = request.ProductType,
             BaseImageUrl = uploaded.Url,
-            PrintAreaConfig = MockupRules.SerializePrintLayout(request.View, areas),
+            PrintAreaConfig = WrapPlaces.With(
+                MockupRules.WithCurve(MockupRules.SerializePrintLayout(request.View, areas), curve, request.PrintifyBox), request.Place),
             OutputWidthPx = uploaded.WidthPx,
             OutputHeightPx = uploaded.HeightPx,
             IsSystemTemplate = system,
@@ -356,6 +387,9 @@ public sealed class MockupTemplateService(
             await TryDeleteImageAsync(storageKey, cancellationToken);
             return Result.Failure<MockupTemplateResponseDto>(recolorError);
         }
+
+        // Measured now, so the design is seen right up to the product's edges before the first mock-up is made.
+        await MeasureRimAsync(template, cancellationToken);
 
         // A side and its link on the template are saved together, so a failure never leaves a side on its own.
         if (main is not null)
@@ -417,7 +451,7 @@ public sealed class MockupTemplateService(
         if (printifyLinked && request.BaseImage is not null)
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.PrintifyPhotoLocked());
 
-        if (!MockupRules.IsOtherView(template) && await IsNameTakenAsync(request.Name, id, cancellationToken))
+        if (!MockupRules.IsOtherView(template) && !await TakeNameAsync(request.Name, id, cancellationToken))
         {
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.DuplicateName());
         }
@@ -433,8 +467,20 @@ public sealed class MockupTemplateService(
             return Result.Failure<MockupTemplateResponseDto>(error);
         }
 
-        // The helper images are derived once per photo: again only for a new photo, or when they are missing.
-        var reprocess = request.BaseImage is not null || !MockupRules.HasCurrentMaps(template);
+        var current = MockupRules.ParsePrintLayout(template.PrintAreaConfig);
+        var areas = RequestedAreas(request.Areas, new MockupPosition(request.X, request.Y, request.Width, request.Height), current);
+        var mainArea = MockupRules.AreaPosition(areas[0]);
+        // Printify's own curve stays with its photo; an uploaded one follows its print area.
+        var storedCurve = MockupRules.CurveOf(template.PrintAreaConfig);
+        var curve = printifyLinked ? storedCurve : MockupRules.ResolveCurve(storedCurve, request.Roundness, mainArea);
+        // Judged on the photo the template has; a new photo is judged once its size is known.
+        if (curve is { IsValid: false }
+            || curve != storedCurve && request.BaseImage is null && CurveProblem(curve, mainArea, outputWidth, outputHeight) is not null)
+            return Result.Failure<MockupTemplateResponseDto>(MockupErrors.CurveNotOnPhoto());
+
+        // The helper images are derived once per photo: again only for a new photo, when they are missing, or when the
+        // product is bent another way.
+        var reprocess = request.BaseImage is not null || !MockupRules.HasCurrentMaps(template) || curve != storedCurve;
         if (reprocess && !mapService.IsAvailable)
             return Result.Failure<MockupTemplateResponseDto>(MockupErrors.ProcessingUnavailable());
 
@@ -444,8 +490,6 @@ public sealed class MockupTemplateService(
         else if (reprocess)
             photo = await TryDownloadAsync(template.BaseImageUrl, cancellationToken);
 
-        var current = MockupRules.ParsePrintLayout(template.PrintAreaConfig);
-        var areas = RequestedAreas(request.Areas, new MockupPosition(request.X, request.Y, request.Width, request.Height), current);
         var view = request.View ?? current?.View;
         // Printify's print area stays; the design's place inside it is the main print area, moved as in Printify's editor.
         var printifyFrame = printifyLinked ? MockupRules.PrintifyFrameOf(template.PrintAreaConfig) : null;
@@ -460,7 +504,7 @@ public sealed class MockupTemplateService(
             // A photo that was not uploaded just now is the JPEG the CDN keeps of it, which is always read.
             var readable = request.BaseImage is null || MockupImageValidators.IsDirectlyReadable(photo);
             if (readable)
-                prepared = await TryPrepareAsync(photo, cancellationToken);
+                prepared = await TryPrepareAsync(photo, curve, cancellationToken);
             // Checked before anything is stored, so a rejected request does not replace the photo.
             if (prepared is { WidthPx: > 0, HeightPx: > 0 } && !AreasFit(areas, prepared.WidthPx, prepared.HeightPx))
                 return Result.Failure<MockupTemplateResponseDto>(MockupErrors.InvalidPrintArea());
@@ -473,7 +517,7 @@ public sealed class MockupTemplateService(
                 outputWidth = uploaded.WidthPx;
                 outputHeight = uploaded.HeightPx;
                 if (!readable)
-                    prepared = await TryPrepareStoredAsync(uploaded.Url, cancellationToken);
+                    prepared = await TryPrepareStoredAsync(uploaded.Url, curve, cancellationToken);
             }
         }
 
@@ -481,9 +525,15 @@ public sealed class MockupTemplateService(
         {
             return await RefuseAsync(MockupErrors.InvalidPrintArea());
         }
+        if (!printifyLinked && CurveProblem(curve, mainArea, outputWidth, outputHeight) is { } curveProblem)
+            return await RefuseAsync(curveProblem);
+        // Without its map a bent product would be printed flat, or bent as it was before.
+        if (curve != storedCurve && photo is null)
+            return await RefuseAsync(MockupErrors.CurveNotPrepared());
 
         if (photo is not null)
         {
+            prepared = WithCurveMap(prepared, curve, outputWidth, outputHeight);
             if (await ApplyPreparedAsync(template, prepared, request.AllowRecolor, cancellationToken) is { } recolorError)
                 return await RefuseAsync(recolorError);
         }
@@ -499,9 +549,16 @@ public sealed class MockupTemplateService(
 
         template.Name = MockupRules.IsOtherView(template) ? await SideNameAsync(request.Name, template.Id, cancellationToken) : request.Name.Trim();
         template.ProductType = request.ProductType;
+        var printifyBox = MockupRules.PrintifyBoxOf(template.PrintAreaConfig);
+        var place = WrapPlaces.Of(template.PrintAreaConfig);
+        var rim = MockupRules.RimOf(template);
         template.PrintAreaConfig = MockupRules.KeepViewLinks(template.PrintAreaConfig, MockupRules.SerializePrintLayout(view, areas));
         if (printifyFrame is { } kept)
             template.PrintAreaConfig = MockupRules.WithPrintifyFrame(template.PrintAreaConfig, kept);
+        template.PrintAreaConfig = WrapPlaces.With(MockupRules.WithCurve(template.PrintAreaConfig, curve, printifyBox), place);
+        // What was measured of this photo still holds while its product is where it was.
+        if (rim is not null && photo is null && curve == rim.Curve && template.PrintMapsVersion is { } mapsVersion)
+            template.PrintAreaConfig = MockupRules.WithRim(template.PrintAreaConfig, rim, mapsVersion);
         template.OutputWidthPx = outputWidth;
         template.OutputHeightPx = outputHeight;
         template.UpdatedAt = timeProvider.GetUtcNow().UtcDateTime;
@@ -788,6 +845,8 @@ public sealed class MockupTemplateService(
             CreatedAt = now
         };
 
+        var quota = await ReserveMockupsAsync(userId, 1, cancellationToken);
+        if (quota.IsFailure) return Result.Failure<MockupImageResponseDto>(quota.Error);
         await mockupImages.AddAsync(mockupImage, cancellationToken: cancellationToken);
         template.UsageCount = (template.UsageCount ?? 0) + 1;
         template.UpdatedAt = now;
@@ -813,6 +872,16 @@ public sealed class MockupTemplateService(
         if (capCheck.IsFailure) return Result.Failure<GenerateAllMockupsResultDto>(capCheck.Error);
 
         return await GenerateAllCoreAsync(batch, userId, cancellationToken);
+    }
+
+    private async Task<Result> ReserveMockupsAsync(Guid userId, int count, CancellationToken ct)
+    {
+        var plan = await entitlements.GetAsync(userId, ct);
+        if (!plan.UsesOnlySystemKeys) return Result.Success();
+        if (systemPlanUsage is null) return Result.Failure(SystemPlanUsage.ConfigurationMissing("mockup"));
+        var quota = await systemPlanUsage.ReserveAsync(userId, "mockup",
+            PlanFeatures.DailyMockupCap, PlanFeatures.MonthlyMockups, ct, count);
+        return quota.IsFailure ? Result.Failure(quota.Error) : Result.Success();
     }
 
     public async Task<Result<GenerateAllMockupsResultDto>> GetJobMockupsAsync(Guid batchJobId, CancellationToken cancellationToken = default)
@@ -845,8 +914,55 @@ public sealed class MockupTemplateService(
         return await GenerateAllCoreAsync(batch, batch.UserId, cancellationToken);
     }
 
+    public async Task<bool> CanMakeAsDesignsFinishAsync(Guid batchJobId, int maximumProducts, CancellationToken cancellationToken = default)
+    {
+        var batch = await FindOwnedBatchAsync(batchJobId, cancellationToken);
+        if (batch is null || ReadRequireApproval(batch.Config) != false || ReadOverrides(batch.Config).Count > 0) return false;
+        var selectedIds = ReadSelection(batch.Config);
+        var productCount = await rows.Query().CountAsync(row => row.BatchJobId == batchJobId, cancellationToken);
+        if (selectedIds.Count == 0 || productCount == 0 || productCount > maximumProducts) return false;
+
+        var selected = await templates.Query()
+            .Where(template => selectedIds.Contains(template.Id) && template.IsActive == true && template.Kind != MockupRules.ModelKind
+                && (template.UserId == null || template.UserId == batch.UserId))
+            .ToListAsync(cancellationToken);
+        selected.AddRange(await SidesAsync(selected, batch.UserId, cancellationToken));
+        selected = WrapPlaces.PrintedOnly(selected, PlacesOf(selected, WrapLayouts.Read(batch.Config)));
+        // The most the job can make: every product on every template in every color it may get.
+        var colors = ReadColors(batch.Config).Count;
+        var byTemplate = ReadTemplateColors(batch.Config);
+        var planned = productCount * selected.Sum(template =>
+        {
+            var mainId = MockupRules.MainTemplateId(template.PrintAreaConfig) ?? template.Id;
+            return Math.Max(1, byTemplate.TryGetValue(mainId, out var own) ? own.Count : colors);
+        });
+        var plan = await entitlements.GetAsync(batch.UserId, cancellationToken);
+        if (plan.MaxMockupsPerRun >= 0 && planned > plan.MaxMockupsPerRun) return false;
+        return (await entitlements.RequireAllowanceAsync(batch.UserId, UsageAllowances.Mockups, planned, cancellationToken)).IsSuccess;
+    }
+
+    public async Task<Result<GenerateAllMockupsResultDto>> GenerateForFinishedDesignsAsync(Guid batchJobId, CancellationToken cancellationToken = default)
+    {
+        var batch = await FindOwnedBatchAsync(batchJobId, cancellationToken);
+        if (batch is null)
+            return Result.Failure<GenerateAllMockupsResultDto>(MockupErrors.BatchNotFound());
+        if (ReadRequireApproval(batch.Config) != false)
+            return Result.Failure<GenerateAllMockupsResultDto>(MockupErrors.ApprovalPending());
+
+        return await GenerateAllCoreAsync(batch, batch.UserId, cancellationToken, onlyFinished: true);
+    }
+
+    private async Task<Result<GenerateAllMockupsResultDto>> GenerateAllCoreAsync(BatchJob batch, Guid userId, CancellationToken cancellationToken,
+        bool create = true, bool onlyFinished = false)
+    {
+        using var turn = create ? await MakingMockups.TakeAsync(batch.Id, cancellationToken) : null;
+        return await GenerateAllInTurnAsync(batch, userId, create, onlyFinished, cancellationToken);
+    }
+
     // With `create` off nothing is written: the result holds only the mock-ups that already exist and are up to date.
-    private async Task<Result<GenerateAllMockupsResultDto>> GenerateAllCoreAsync(BatchJob batch, Guid userId, CancellationToken cancellationToken, bool create = true)
+    // With `onlyFinished`, the products whose designs are still being made are left for later.
+    private async Task<Result<GenerateAllMockupsResultDto>> GenerateAllInTurnAsync(BatchJob batch, Guid userId, bool create, bool onlyFinished,
+        CancellationToken cancellationToken)
     {
         var batchJobId = batch.Id;
         var selectedIds = ReadSelection(batch.Config);
@@ -880,6 +996,13 @@ public sealed class MockupTemplateService(
             backgrounds = ownBackgrounds;
             selectedTemplates.AddRange(sides);
         }
+        // How each design is arranged on a round product's print: its own way, else the job's.
+        var jobWraps = WrapLayouts.Read(batch.Config);
+        var designWraps = WrapLayouts.ReadDesigns(batch.Config);
+        IReadOnlyDictionary<Guid, IReadOnlyList<WrapItemDto>> WrapsOf(Guid designImageId) =>
+            designWraps.TryGetValue(designImageId, out var own)
+                ? own.Concat(jobWraps.Where(entry => !own.ContainsKey(entry.Key))).ToDictionary(entry => entry.Key, entry => entry.Value)
+                : jobWraps;
         var shownTemplateIds = selectedTemplates.Select(template => template.Id).ToHashSet();
         // A mock-up made its own way may use a template the job did not select.
         var otherTemplateIds = overrides.Values.Select(item => item.MockupTemplateId).Where(id => !shownTemplateIds.Contains(id)).Distinct().ToList();
@@ -888,6 +1011,15 @@ public sealed class MockupTemplateService(
                 && (template.UserId == null || template.UserId == userId))
             .ToListAsync(cancellationToken);
         var templatesById = selectedTemplates.Concat(otherTemplates).ToDictionary(template => template.Id);
+        var partsByMain = PartsByMain(templatesById.Values);
+        // A round product's photos that show a copy of the design get a mock-up of it, one of which leads.
+        List<MockupTemplate> MadeFor(Guid designImageId) =>
+            WrapPlaces.PrintedOnly(selectedTemplates, PlacesOf(selectedTemplates, WrapsOf(designImageId)));
+        // What is seen of the print at a round product's two edges is measured once for each of its photos.
+        if (create)
+            await EnsureRimsAsync(templatesById.Values, cancellationToken);
+        // A pattern is laid on the photos as one picture of the print, made once for each design.
+        var sheetless = new HashSet<string>();
 
         var rowIds = await rows.Query()
             .Where(row => row.BatchJobId == batchJobId)
@@ -924,6 +1056,16 @@ public sealed class MockupTemplateService(
             noApprovedImageCount = rowsWithImages - targetImages.Select(image => image.BatchJobProductId!.Value).Distinct().Count();
         }
 
+        if (onlyFinished)
+        {
+            // A product being generated may have a design approved already that its next one replaces.
+            var finished = (await rows.Query()
+                .Where(row => row.BatchJobId == batchJobId && row.Status == BatchJobProductStatuses.Approved)
+                .Select(row => row.Id)
+                .ToListAsync(cancellationToken)).ToHashSet();
+            targetImages = targetImages.Where(image => finished.Contains(image.BatchJobProductId!.Value)).ToList();
+        }
+
         // A print area may print another design of the job, chosen for the job or for one mock-up; it must still be one of the job's.
         var areaDesignIds = areaSources.Values.SelectMany(byArea => byArea.Values)
             .Concat(overrides.Values.SelectMany(item => item.Areas ?? []).Select(area => new MockupAreaSourceDto(area.Source ?? "", area.DesignImageId)))
@@ -935,6 +1077,11 @@ public sealed class MockupTemplateService(
         var productIds = targetImages.Select(image => image.ProductId).Distinct().ToList();
         var productsById = (await products.Query().Where(product => productIds.Contains(product.Id)).ToListAsync(cancellationToken))
             .ToDictionary(product => product.Id);
+        if (create)
+        {
+            foreach (var design in targetImages)
+                sheetless.UnionWith(await EnsureSheetsAsync(design, productsById.GetValueOrDefault(design.ProductId)?.ProductType, templatesById.Values, WrapsOf(design.Id), cancellationToken));
+        }
 
         var designImageIds = targetImages.Select(image => image.Id).ToList();
         var knownTemplateIds = templatesById.Keys.ToHashSet();
@@ -953,20 +1100,19 @@ public sealed class MockupTemplateService(
         {
             // Free makes a few mockups per run, and Free and the Pro trial count every new one. At most
             // this many are made: one per approved design, chosen template and colour.
-            var planned = targetImages.Count * selectedTemplates.Sum(template =>
+            var planned = 0;
+            foreach (var designId in targetImages.Select(design => design.Id))
             {
-                var palette = colorsByTemplate.TryGetValue(template.Id, out var ownColors) ? ownColors : selectedColors;
-                return template.AllowRecolor && MockupRules.HasCurrentMaps(template) && palette.Count > 0 ? palette.Count : 1;
-            });
-            // Colors added to one design's mock-up alone count too.
-            planned += targetImages.Sum(design => selectedTemplates.Sum(template =>
-            {
-                var palette = colorsByTemplate.TryGetValue(template.Id, out var ownColors) ? ownColors : selectedColors;
-                var recolorable = template.AllowRecolor && MockupRules.HasCurrentMaps(template);
-                IEnumerable<string?> made = recolorable && palette.Count > 0
-                    ? palette.Cast<string?>() : [recolorable ? template.GarmentColor : null];
-                return MockupRules.AddedSlotColors(overrides, design.Id, template.Id, made).Count;
-            }));
+                foreach (var template in MadeFor(designId))
+                {
+                    var palette = colorsByTemplate.TryGetValue(template.Id, out var ownColors) ? ownColors : selectedColors;
+                    var recolorable = template.AllowRecolor && MockupRules.HasCurrentMaps(template);
+                    IReadOnlyList<string?> made = recolorable && palette.Count > 0
+                        ? palette.Cast<string?>().ToList() : [recolorable ? template.GarmentColor : null];
+                    // Colors added to one design's mock-up alone count too.
+                    planned += made.Count + MockupRules.AddedSlotColors(overrides, designId, template.Id, made).Count;
+                }
+            }
             // And sides added to one design's mock-up alone.
             planned += targetImages.Sum(design => AddedSides(design.Id).Count());
             var plan = await entitlements.GetAsync(userId, cancellationToken);
@@ -1007,7 +1153,7 @@ public sealed class MockupTemplateService(
         // Makes one mock-up slot, from the job's settings or its own; false when the rest of this template's colors
         // would fail the same way.
         bool MakeSlot(DesignImage designImage, Product product, MockupTemplate template, MockupRules.MockupPrintLayout layout,
-            string? color, string slotKey, MockupOverrideDto? custom)
+            string? color, string slotKey, MockupOverrideDto? custom, IReadOnlySet<Guid> leads)
         {
             // Made from the job's settings, or from the ones chosen for this mock-up alone.
             var made = (Template: template, Color: color, Layout: layout,
@@ -1029,7 +1175,14 @@ public sealed class MockupTemplateService(
 
             var resolved = MockupRules.ResolveAreas(MockupRules.WithPlacement(made.Layout, jobPlacements.GetValueOrDefault(made.Template.Id)),
                 custom, areaSources.GetValueOrDefault(made.Template.Id));
-            var placements = Placements(resolved, designImage, areaDesigns,
+            var arranged = Arranged(made.Template, designImage, WrapsOf(designImage.Id), partsByMain);
+            if (arranged?.Any(placement => sheetless.Contains(placement.OverlayStorageKey)) == true)
+            {
+                failedTemplateIds.Add(made.Template.Id);
+                AddError($"{product.Name}: the pattern of the design could not be made. Try again.");
+                return true;
+            }
+            var placements = arranged ?? Placements(resolved, designImage, areaDesigns,
                 () => AddError($"A design chosen for a print area of {made.Template.Name} is no longer in this job, so that area was left empty."));
             if (placements.Count == 0)
             {
@@ -1079,7 +1232,8 @@ public sealed class MockupTemplateService(
                 BackgroundColor = layers.BackgroundColor,
                 SourceType = MockupSources.Generated,
                 MetadataRevision = MockupSources.FirstRevision,
-                Role = MockupSources.RoleForView(made.Layout.View),
+                Role = MockupSources.RoleForView(WrapPlaces.Of(made.Template.PrintAreaConfig) is null ? made.Layout.View
+                    : leads.Contains(made.Template.Id) ? MockupRules.ViewFront : MockupRules.ViewSide),
                 Regions = MockupSources.NoRegions,
                 ArtworkGroupKey = MockupSources.ArtworkGroupKey(designImage.Id),
                 VariantKey = layers.GarmentColor,
@@ -1096,7 +1250,8 @@ public sealed class MockupTemplateService(
             if (!productsById.TryGetValue(designImage.ProductId, out var product))
                 continue;
 
-            var matchingTemplates = selectedTemplates
+            var leads = WrapPlaces.Leads(selectedTemplates, PlacesOf(selectedTemplates, WrapsOf(designImage.Id)));
+            var matchingTemplates = MadeFor(designImage.Id)
                 .Where(template => string.Equals(template.ProductType, product.ProductType, StringComparison.OrdinalIgnoreCase))
                 .ToList();
             if (matchingTemplates.Count == 0)
@@ -1139,12 +1294,13 @@ public sealed class MockupTemplateService(
                         removed.Add(new(slotKey, product.Id, designImage.Id, template.Id, template.Name, color,
                             RemovedPreviewUrl(shownTemplate, designImage, kept, kept is null ? color : kept.GarmentColor,
                                 kept is null ? MockupRules.ResolveBackground(backgrounds.GetValueOrDefault(template.Id), color) : kept.BackgroundColor,
-                                areaSources.GetValueOrDefault(shownTemplate.Id), areaDesigns, jobPlacements.GetValueOrDefault(shownTemplate.Id)),
+                                areaSources.GetValueOrDefault(shownTemplate.Id), areaDesigns, jobPlacements.GetValueOrDefault(shownTemplate.Id),
+                                Arranged(shownTemplate, designImage, WrapsOf(designImage.Id), partsByMain)),
                             kept));
                         continue;
                     }
 
-                    if (!MakeSlot(designImage, product, template, layout, color, slotKey, custom))
+                    if (!MakeSlot(designImage, product, template, layout, color, slotKey, custom, leads))
                         break;
                 }
             }
@@ -1156,10 +1312,15 @@ public sealed class MockupTemplateService(
                 if (templatesById.TryGetValue(templateId, out var side)
                     && string.Equals(side.ProductType, product.ProductType, StringComparison.OrdinalIgnoreCase)
                     && MockupRules.ParsePrintLayout(side.PrintAreaConfig) is { } sideLayout)
-                    MakeSlot(designImage, product, side, sideLayout, color, slotKey, overrides[slotKey]);
+                    MakeSlot(designImage, product, side, sideLayout, color, slotKey, overrides[slotKey], leads);
             }
         }
 
+        if (created.Count > 0)
+        {
+            var quota = await ReserveMockupsAsync(userId, created.Count, cancellationToken);
+            if (quota.IsFailure) return Result.Failure<GenerateAllMockupsResultDto>(quota.Error);
+        }
         foreach (var mockupImage in created)
             await mockupImages.AddAsync(mockupImage, cancellationToken: cancellationToken);
 
@@ -1180,7 +1341,8 @@ public sealed class MockupTemplateService(
         var allImages = current.Select(item => MapImage(item.Image) with { SlotKey = item.SlotKey, Override = item.Override }).ToList();
 
         return Result.Success(new GenerateAllMockupsResultDto(
-            created.Count, noDesignImageCount, noCompatibleTemplateCount, errors, allImages, noApprovedImageCount, removed, jobPlacements));
+            created.Count, noDesignImageCount, noCompatibleTemplateCount, errors, allImages, noApprovedImageCount, removed, jobPlacements,
+            jobWraps, designWraps));
     }
 
     public async Task<Result<GenerateAllMockupsResultDto>> SaveOverrideAsync(Guid batchJobId, SaveMockupOverrideRequestDto request, CancellationToken cancellationToken = default)
@@ -1337,6 +1499,32 @@ public sealed class MockupTemplateService(
             replacedMockupImageId is Guid replacedId ? [replacedId] : [], cancellationToken);
     }
 
+    public async Task<Result<GenerateAllMockupsResultDto>> SaveDesignWrapAsync(Guid batchJobId, SaveDesignWrapRequestDto request, CancellationToken cancellationToken = default)
+    {
+        if (currentUser.TryGetUserId() is not Guid userId)
+            return Result.Failure<GenerateAllMockupsResultDto>(MockupErrors.Unauthenticated("edit"));
+        if (request.Items is not null && WrapLayouts.Problem(request.Items) is { } problem)
+            return Result.Failure<GenerateAllMockupsResultDto>(Error.Validation(problem));
+
+        var found = await FindEditableSlotsAsync(batchJobId, [MockupRules.SlotKey(request.DesignImageId, request.MockupTemplateId, null)], cancellationToken);
+        if (found.IsFailure)
+            return Result.Failure<GenerateAllMockupsResultDto>(found.Error);
+        var batch = found.Value.Batch;
+        var template = await templates.Query().SingleOrDefaultAsync(item => item.Id == request.MockupTemplateId && item.IsActive == true, cancellationToken);
+        if (template is null || WrapPlaces.Of(template.PrintAreaConfig) is null || MockupRules.MainTemplateId(template.PrintAreaConfig) is not null)
+            return Result.Failure<GenerateAllMockupsResultDto>(MockupErrors.TemplateNotFoundSingle());
+
+        var photos = (await SidesAsync([template], userId, cancellationToken)).Prepend(template).Select(photo => photo.Id).ToList();
+        var shownBefore = await mockupImages.Query()
+            .Where(image => image.DesignImageId == request.DesignImageId && image.MockupTemplateId != null && photos.Contains(image.MockupTemplateId.Value)
+                && image.DeletedAt == null && image.SourceType == MockupSources.Generated)
+            .Select(image => image.Id)
+            .ToListAsync(cancellationToken);
+        batch.Config = WrapLayouts.WithDesign(batch.Config, request.DesignImageId, request.MockupTemplateId,
+            request.Items is null ? null : WrapLayouts.Normalize(request.Items));
+        return await StoreOverridesAndRegenerateAsync(batch, userId, ReadOverrides(batch.Config), shownBefore, cancellationToken);
+    }
+
     // What the job's settings no longer make (a template taken out, a color dropped, a template photo or print area edited
     // since, a mock-up changed on its own, an earlier preview) goes. Otherwise "Add this product's mock-ups" would bring
     // such older versions in beside the current ones. One already among the video sources stays: it may be approved or in
@@ -1473,6 +1661,9 @@ public sealed class MockupTemplateService(
         }
     }
 
+    private Task<bool> TakeNameAsync(string name, Guid? excludeId, CancellationToken cancellationToken) =>
+        TemplateNames.TakeAsync(templates, name, excludeId, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
+
     private async Task<bool> IsNameTakenAsync(string name, Guid? excludeId, CancellationToken cancellationToken)
     {
         var candidate = name.Trim().ToLowerInvariant();
@@ -1499,11 +1690,14 @@ public sealed class MockupTemplateService(
     }
 
     // Preparing only adds realism; a photo that cannot be analyzed is still a usable base photo.
-    private async Task<PreparedBasePhoto?> TryPrepareAsync(byte[] photo, CancellationToken cancellationToken, bool preview = false)
+    private async Task<PreparedBasePhoto?> TryPrepareAsync(byte[] photo, MockupCurve? curve, CancellationToken cancellationToken) =>
+        await TryAsync(() => curve is null ? mapService.PrepareAsync(photo, preview: false, cancellationToken) : mapService.PrepareRoundAsync(photo, cancellationToken), cancellationToken);
+
+    private async Task<PreparedBasePhoto?> TryAsync(Func<Task<PreparedBasePhoto>> prepare, CancellationToken cancellationToken)
     {
         try
         {
-            return await mapService.PrepareAsync(photo, preview, cancellationToken);
+            return await prepare();
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -1513,8 +1707,8 @@ public sealed class MockupTemplateService(
     }
 
     // For a photo in a format that is not analyzed as uploaded: its JPEG from the CDN is.
-    private async Task<PreparedBasePhoto?> TryPrepareStoredAsync(string baseImageUrl, CancellationToken cancellationToken) =>
-        await TryDownloadAsync(baseImageUrl, cancellationToken) is { } jpeg ? await TryPrepareAsync(jpeg, cancellationToken) : null;
+    private async Task<PreparedBasePhoto?> TryPrepareStoredAsync(string baseImageUrl, MockupCurve? curve, CancellationToken cancellationToken) =>
+        await TryDownloadAsync(baseImageUrl, cancellationToken) is { } jpeg ? await TryPrepareAsync(jpeg, curve, cancellationToken) : null;
 
     private async Task<byte[]?> TryDownloadAsync(string baseImageUrl, CancellationToken cancellationToken)
     {
@@ -1593,7 +1787,7 @@ public sealed class MockupTemplateService(
         var bytes = await ReadAllAsync(photo!.Content, cancellationToken);
         // Nothing is stored for a preview, so a format that is only read from the CDN's JPEG has none to read.
         var prepared = MockupImageValidators.IsDirectlyReadable(bytes)
-            ? await TryPrepareAsync(bytes, cancellationToken, preview: true)
+            ? await TryAsync(() => mapService.PrepareAsync(bytes, preview: true, cancellationToken), cancellationToken)
             : null;
         if (prepared is null)
             return Result.Success(new GarmentMaskPreviewResponseDto(false, "the photo could not be analyzed.", null));
@@ -1628,6 +1822,15 @@ public sealed class MockupTemplateService(
     private static bool FitsWithin(MockupPosition position, int outputWidth, int outputHeight) =>
         position.X >= 0 && position.Y >= 0 && position.Width > 0 && position.Height > 0
         && position.X + position.Width <= outputWidth && position.Y + position.Height <= outputHeight;
+
+    // A round product's print is bent in a layer larger than its print area, which has to lie on the photo.
+    private static Error? CurveProblem(MockupCurve? curve, MockupPosition area, int photoWidth, int photoHeight) =>
+        curve is null || curve.IsValid && curve.Fits(area, photoWidth, photoHeight) ? null : MockupErrors.CurveNotOnPhoto();
+
+    // A round product's print is bent by its curve instead of by the folds a fabric has.
+    private PreparedBasePhoto? WithCurveMap(PreparedBasePhoto? prepared, MockupCurve? curve, int photoWidth, int photoHeight) =>
+        prepared is null || curve is null ? prepared
+        : prepared with { DisplacementPng = mapService.CurveMap(curve, photoWidth, photoHeight) };
 
     private static bool AreasFit(IEnumerable<MockupAreaDto> areas, int outputWidth, int outputHeight) =>
         areas.All(area => area.X >= 0 && area.Y >= 0 && MockupRules.AreaFits(area, outputWidth, outputHeight));
@@ -1692,11 +1895,11 @@ public sealed class MockupTemplateService(
     // when it could not be made anyway.
     private string? RemovedPreviewUrl(MockupTemplate template, DesignImage design, MockupOverrideDto? custom, string? color,
         string? background, IReadOnlyDictionary<string, MockupAreaSourceDto>? sources, IReadOnlyDictionary<Guid, DesignImage> areaDesigns,
-        MockupTemplatePlacementDto? jobPlacement)
+        MockupTemplatePlacementDto? jobPlacement, List<MockupPlacement>? arranged)
     {
         if (MockupRules.ParsePrintLayout(template.PrintAreaConfig) is not { } layout)
             return null;
-        var placements = Placements(MockupRules.ResolveAreas(MockupRules.WithPlacement(layout, jobPlacement), custom, sources), design, areaDesigns);
+        var placements = arranged ?? Placements(MockupRules.ResolveAreas(MockupRules.WithPlacement(layout, jobPlacement), custom, sources), design, areaDesigns);
         if (placements.Count == 0)
             return null;
         try
@@ -1710,11 +1913,110 @@ public sealed class MockupTemplateService(
     }
 
     private string Compose(string baseImageUrl, DesignImage design, IReadOnlyList<MockupPlacement> placements, MockupLayers layers) =>
-        placements is [{ Rotation: 0, Corners: null } only] && only.OverlayStorageKey == design.StorageKey
+        placements is [{ Rotation: 0, Corners: null, OnPrint: null } only] && only.OverlayStorageKey == design.StorageKey
             ? compositor.BuildCompositeUrl(baseImageUrl, design.StorageKey, only.Area, layers)
             : compositor.BuildCompositeUrl(baseImageUrl, placements, layers);
 
     private static string StorageKey(Guid templateId) => MockupRules.BaseImageKey(templateId);
+
+    private static Dictionary<Guid, IReadOnlyDictionary<string, MockupPrintBox>> PartsByMain(IEnumerable<MockupTemplate> templatesWithSides) =>
+        templatesWithSides.GroupBy(WrapPlaces.MainIdOf).ToDictionary(group => group.Key, group => WrapLayouts.PartsOf(group));
+
+    // The places each round product is made on, as the design is arranged on it.
+    private static Dictionary<Guid, IReadOnlyList<string>> PlacesOf(IEnumerable<MockupTemplate> templatesWithSides,
+        IReadOnlyDictionary<Guid, IReadOnlyList<WrapItemDto>> wraps) =>
+        PartsByMain(templatesWithSides)
+            .Where(entry => entry.Value.Count > 0 && wraps.ContainsKey(entry.Key))
+            .ToDictionary(entry => entry.Key, entry => WrapLayouts.PlacesOf(wraps[entry.Key], entry.Value));
+
+    /// <summary>
+    /// The copies of a design on a round product's print, every one of them: the photo shows those that face it. Null for
+    /// a template whose design is placed on its photo instead.
+    /// </summary>
+    private static List<MockupPlacement>? Arranged(MockupTemplate template, DesignImage design,
+        IReadOnlyDictionary<Guid, IReadOnlyList<WrapItemDto>> wraps, IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, MockupPrintBox>> partsByMain)
+    {
+        if (!MockupRules.HasCurrentMaps(template) || WrapPlaces.Of(template.PrintAreaConfig) is null
+            || MockupRules.PrintifyBoxOf(template.PrintAreaConfig) is null || MockupRules.CurveOf(template.PrintAreaConfig) is null)
+            return null;
+        var mainId = WrapPlaces.MainIdOf(template);
+        var items = wraps.GetValueOrDefault(mainId)
+            ?? (partsByMain.GetValueOrDefault(mainId) is { Count: > 0 } parts ? WrapLayouts.Default(parts) : null);
+        if (items is not null && WrapLayouts.NeedsSheet(items))
+        {
+            return SheetOn(template, design, items) is { } sheet
+                ? [new MockupPlacement(sheet.StorageKey, new MockupPosition(0, 0, 0, 0), sheet.WidthPx, sheet.HeightPx, OnPrint: new MockupPrintBox(0, 0, 1, 1))]
+                : null;
+        }
+        return items?.Select(item => new MockupPlacement(design.StorageKey, new MockupPosition(0, 0, 0, 0), design.ImageWidthPx, design.ImageHeightPx,
+            item.Rotation, OnPrint: new MockupPrintBox(item.X, item.Y, item.Width, item.Height))).ToList();
+    }
+
+    private static WrapSheet? SheetOn(MockupTemplate template, DesignImage design, IReadOnlyList<WrapItemDto> items) =>
+        WrapLayouts.AspectOf(template.PrintAreaConfig) is { } aspect ? WrapLayouts.SheetOf(design.Id, items, aspect) : null;
+
+    // Makes the pictures a design's patterns are laid on the photos as. Returns the keys of those that could not be made.
+    private async Task<IReadOnlyList<string>> EnsureSheetsAsync(DesignImage design, string? productType, IEnumerable<MockupTemplate> photos,
+        IReadOnlyDictionary<Guid, IReadOnlyList<WrapItemDto>> wraps, CancellationToken cancellationToken)
+    {
+        var failed = new List<string>();
+        var sheets = photos
+            .Where(photo => string.Equals(photo.ProductType, productType, StringComparison.OrdinalIgnoreCase) && WrapPlaces.Of(photo.PrintAreaConfig) is not null)
+            .Select(photo => wraps.GetValueOrDefault(WrapPlaces.MainIdOf(photo)) is { } items && WrapLayouts.NeedsSheet(items) ? SheetOn(photo, design, items) : null)
+            .OfType<WrapSheet>()
+            .DistinctBy(sheet => sheet.StorageKey);
+        foreach (var sheet in sheets)
+        {
+            try
+            {
+                await mapService.EnsureWrapSheetAsync(design.ImageUrl, compositor.BuildAssetUrl(design.ImageUrl, sheet.StorageKey), sheet.StorageKey,
+                    sheet.WidthPx, sheet.HeightPx,
+                    (width, height) => WrapLayouts.CopiesOf(sheet.Items, width, height, sheet.WidthPx, sheet.HeightPx)
+                        .Select(copy => (copy.X, copy.Y, copy.Width, copy.Height, copy.Rotation)), cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Could not make the pattern of design {DesignId}.", design.Id);
+                failed.Add(sheet.StorageKey);
+            }
+        }
+        return failed;
+    }
+
+    // Without it the mock-up is made all the same: only what is seen at the product's edges is missing.
+    private async Task EnsureRimsAsync(IEnumerable<MockupTemplate> photos, CancellationToken cancellationToken)
+    {
+        foreach (var template in photos)
+        {
+            if (!await MeasureRimAsync(template, cancellationToken))
+                continue;
+            template.UpdatedAt = timeProvider.GetUtcNow().UtcDateTime;
+            await templates.UpdateAsync(template, saveChange: true, cancellationToken);
+        }
+    }
+
+    // Whether the edges of a round product were measured now, and are kept on its template.
+    private async Task<bool> MeasureRimAsync(MockupTemplate template, CancellationToken cancellationToken)
+    {
+        if (!MockupRules.HasCurrentMaps(template) || WrapPlaces.Of(template.PrintAreaConfig) is null
+            || MockupRules.CurveOf(template.PrintAreaConfig) is not { } curve || MockupRules.RimOf(template) is not null)
+            return false;
+        try
+        {
+            var rim = await mapService.MakeRimAsync(
+                compositor.BuildAssetUrl(template.BaseImageUrl, MockupRules.GarmentMaskKey(template)), curve,
+                MockupRules.RimMapKey(MockupRules.HelperKeyPrefix(template.Id, template.PrintMapsVersion!.Value)), cancellationToken);
+            if (rim is null)
+                return false;
+            template.PrintAreaConfig = MockupRules.WithRim(template.PrintAreaConfig, rim, template.PrintMapsVersion.Value);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Could not measure the edges of the product on mock-up template {TemplateId}.", template.Id);
+            return false;
+        }
+    }
 
     private MockupTemplateResponseDto Map(MockupTemplate template, Guid userId, IReadOnlyList<MockupTemplate>? sides = null,
         MockupTemplatePrintifyDto? printify = null)
@@ -1759,26 +2061,7 @@ public sealed class MockupTemplateService(
             .ToHashSet(StringComparer.Ordinal);
     }
 
-    private static IReadOnlyList<Guid> ReadSelection(string config)
-    {
-        try
-        {
-            var node = JsonNode.Parse(config);
-            var ids = node?[MockupRules.ConfigKey]?.AsArray();
-            if (ids is null)
-                return [];
-
-            return ids
-                .Select(id => Guid.TryParse(id?.ToString(), out var value) ? value : (Guid?)null)
-                .Where(id => id.HasValue)
-                .Select(id => id!.Value)
-                .ToList();
-        }
-        catch (JsonException)
-        {
-            return [];
-        }
-    }
+    private static IReadOnlyList<Guid> ReadSelection(string config) => MockupRules.ReadSelection(config);
 
     private static IReadOnlyList<string> ReadColors(string config)
     {
@@ -1927,7 +2210,8 @@ public sealed class MockupTemplateService(
         IReadOnlyDictionary<Guid, IReadOnlyList<string>> colorsByTemplate,
         IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, string>> backgrounds,
         IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, MockupAreaSourceDto>> areaSources,
-        IReadOnlyDictionary<Guid, MockupTemplatePlacementDto> placements)
+        IReadOnlyDictionary<Guid, MockupTemplatePlacementDto> placements,
+        IReadOnlyDictionary<Guid, IReadOnlyList<WrapItemDto>> wraps)
     {
         JsonObject root;
         try
@@ -1979,6 +2263,7 @@ public sealed class MockupTemplateService(
 
         MockupRules.WriteAreaSources(root, areaSources);
         MockupRules.WriteTemplatePlacements(root, placements);
+        WrapLayouts.Write(root, wraps);
         return root.ToJsonString();
     }
 }

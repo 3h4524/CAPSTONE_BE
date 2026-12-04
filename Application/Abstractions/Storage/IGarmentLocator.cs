@@ -11,4 +11,11 @@ public interface IGarmentLocator
     /// null when none is found, or the clothes model is not installed or failed on the image.
     /// </summary>
     Task<Region?> LocateAsync(MockupImage image, WornGarment garment, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The box around the print on <paramref name="garment"/> in <paramref name="image"/> (its logo or artwork), as shares
+    /// of the image; null when the garment is plain, the print cannot be told apart, or the model is not available.
+    /// </summary>
+    Task<Region?> LocateArtworkAsync(MockupImage image, WornGarment garment, CancellationToken cancellationToken) =>
+        Task.FromResult<Region?>(null);
 }

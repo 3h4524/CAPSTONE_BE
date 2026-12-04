@@ -83,7 +83,7 @@ public sealed class PrintifyAdminCatalog(
     }
 
     internal Task<IReadOnlyList<PrintifyBlueprint>> BlueprintsAsync(string token, CancellationToken cancellationToken) =>
-        CachedAsync("printify:blueprints:v1", () => printify.GetBlueprintsAsync(token, cancellationToken), cancellationToken);
+        CachedAsync("printify:blueprints:v2", () => printify.GetBlueprintsAsync(token, cancellationToken), cancellationToken);
 
     internal async Task<IReadOnlyList<PrintifyProvider>> ProvidersAsync(string token, long blueprintId, CancellationToken cancellationToken)
     {
@@ -100,7 +100,7 @@ public sealed class PrintifyAdminCatalog(
     }
 
     internal Task<IReadOnlyList<PrintifyCatalogVariant>> VariantsAsync(string token, long blueprintId, long providerId, CancellationToken cancellationToken) =>
-        CachedAsync($"printify:catalog:{blueprintId}:{providerId}:variants:v1",
+        CachedAsync($"printify:catalog:{blueprintId}:{providerId}:variants:v2",
             () => printify.GetVariantsAsync(token, blueprintId, providerId, cancellationToken), cancellationToken);
 
     /// <summary>

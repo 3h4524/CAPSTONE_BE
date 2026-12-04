@@ -24,6 +24,8 @@ namespace APCS.Application.UnitTests.Features.DesignGeneration;
 [TestClass]
 public sealed class DesignGenerationServiceTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private static readonly Guid UserId = Guid.NewGuid();
     private static readonly DateTimeOffset UtcNow = new(2026, 9, 24, 8, 0, 0, TimeSpan.Zero);
 
@@ -56,7 +58,9 @@ public sealed class DesignGenerationServiceTests
         TestEntitlements? entitlements = null,
         string[]? designStatuses = null,
         IContentModerationService? moderation = null,
-        ISystemApiKeyPool? systemKeys = null)
+        ISystemApiKeyPool? systemKeys = null,
+        IRepository<WorkflowRunGroup>? runGroups = null,
+        IRunGroupStartQueue? runGroupStarts = null)
     {
         var batchId = Guid.NewGuid();
         var job = new BatchJob
@@ -188,7 +192,8 @@ public sealed class DesignGenerationServiceTests
             [Mock.Of<IImageGenerationProvider>()], Mock.Of<IPublicImageService>(), Mock.Of<IDesignBackgroundRemover>(), queue.Object,
             Mock.Of<IBatchJobClaims>(), unitOfWork.Object, new FakeTimeProvider(UtcNow), new StartGenerationValidator(),
             Microsoft.Extensions.Options.Options.Create(new DesignGenerationSettings(1)),
-            entitlements ?? TestEntitlements.AllowAll(), moderation: moderation, systemKeys: systemKeys);
+            entitlements ?? TestEntitlements.AllowAll(), moderation: moderation, systemKeys: systemKeys,
+            runGroups: runGroups, runGroupStarts: runGroupStarts);
 
         return new Fixture
         {
@@ -370,7 +375,7 @@ public sealed class DesignGenerationServiceTests
     [TestMethod]
     public async Task StartAsync_PlanWithoutThePlatformsKeys_StillNeedsTheSellersOwnKey()
     {
-        var features = PlanFeatures.All.ToDictionary(feature => feature.Code, feature => new PlanFeatureValue(true, null));
+        var features = PlanFeatures.All.ToDictionary(feature => feature.Code, feature => new PlanFeatureValue(feature.Code != PlanFeatures.SystemKeysOnly, null));
         features[PlanFeatures.SystemImageKeys] = new PlanFeatureValue(false, null);
         var fixture = CreateFixture(hasGeminiKey: false, entitlements: TestEntitlements.Plan(features: features),
             systemKeys: PlatformIdeogramKeys());
@@ -713,6 +718,60 @@ public sealed class DesignGenerationServiceTests
 
         result.IsSuccess.Should().BeTrue();
         result.Value.Should().ContainSingle(j => j.Id == fixture.Job.Id);
+    }
+
+    private static WorkflowRunGroup WaitingGroup(Guid jobId, string gateMode, string? notice = null) => new()
+    {
+        Id = Guid.NewGuid(), UserId = UserId, BatchJobId = jobId, Status = "waiting_for_targets", ErrorMessage = notice,
+        DefinitionSnapshot = $$$"""{"version":2,"nodes":[{"id":"gate","type":"approval-gate","label":"Mockup Approval","position":{"x":0,"y":0},"config":{"mode":"{{{gateMode}}}"}}],"edges":[]}""",
+        TargetOverrides = "{}", IdempotencyKey = "key", RequestHash = "hash", CreatedAt = UtcNow.UtcDateTime
+    };
+
+    [TestMethod]
+    public async Task RetryFailedAsync_AutoRunThatGaveUpOnTheDesigns_IsGotReadyAgainToFollowTheRetry()
+    {
+        // Started with the designs; none could be made, so it stopped at Mockup Approval with a notice.
+        var groups = new List<WorkflowRunGroup>();
+        var starts = new Mock<IRunGroupStartQueue>();
+        var fixture = CreateFixture(
+            jobStatus: BatchJobStatuses.Failed,
+            rowStatus: BatchJobProductStatuses.Failed,
+            editProduct: product => product.ProcessingStatus = "failed",
+            runGroups: MockRepo(groups).Object,
+            runGroupStarts: starts.Object);
+        var gaveUp = WaitingGroup(fixture.Job.Id, "auto", "None of the designs could be made, so the run did not go on. Stop it, then Run again.");
+        var manual = WaitingGroup(fixture.Job.Id, "manual");
+        var otherJob = WaitingGroup(Guid.NewGuid(), "auto", "Another notice.");
+        groups.AddRange([gaveUp, manual, otherJob]);
+
+        var result = await fixture.Service.RetryFailedAsync(fixture.Job.Id, TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        gaveUp.ErrorMessage.Should().BeNull();
+        starts.Verify(x => x.Enqueue(new RunGroupStartRequest(gaveUp.Id, UserId, true)), Times.Once);
+        // A manual Mockup Approval waits for the seller anyway, and another job's run is not this retry's.
+        starts.Verify(x => x.Enqueue(It.Is<RunGroupStartRequest>(request => request.GroupId != gaveUp.Id)), Times.Never);
+        otherJob.ErrorMessage.Should().Be("Another notice.");
+    }
+
+    [TestMethod]
+    public async Task RetryFailedAsync_AutoRunAlreadyGettingReady_IsLeftToFinish()
+    {
+        var groups = new List<WorkflowRunGroup>();
+        var starts = new Mock<IRunGroupStartQueue>();
+        var fixture = CreateFixture(
+            jobStatus: BatchJobStatuses.Failed,
+            rowStatus: BatchJobProductStatuses.Failed,
+            editProduct: product => product.ProcessingStatus = "failed",
+            runGroups: MockRepo(groups).Object,
+            runGroupStarts: starts.Object);
+        var busy = WaitingGroup(fixture.Job.Id, "auto");
+        groups.Add(busy);
+        starts.Setup(x => x.IsPending(busy.Id)).Returns(true);
+
+        await fixture.Service.RetryFailedAsync(fixture.Job.Id, TestContext.CancellationToken);
+
+        starts.Verify(x => x.Enqueue(It.IsAny<RunGroupStartRequest>()), Times.Never);
     }
 
     [TestMethod]

@@ -93,8 +93,20 @@ public sealed record AiVideoSceneOptions(
 /// (the image of scene <see cref="RefScene"/>, an earlier scene).
 /// </summary>
 public sealed record SceneSource(string Kind, Guid? TemplateId = null, string? VariantKey = null, string? Role = null, int? RefScene = null);
+/// <param name="Animation">
+/// How the text comes in, lives and goes (one of <see cref="VideoOverlay.Animations"/>); null for the plain fade every overlay
+/// had before text animations, left out of the JSON so the snapshots of those videos do not change.
+/// </param>
 public sealed record VideoOverlay(string Id, string Type, string Text, int StartFrame, int EndFrame, double X, double Y,
-    string Align, string Preset, double FontScale, string TextColor, string BackgroundColor);
+    string Align, string Preset, double FontScale, string TextColor, string BackgroundColor,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Animation = null)
+{
+    /// <summary>The text animations the composition draws (OVERLAY_ANIMATIONS in media-worker/src/video-composition.tsx).</summary>
+    public static readonly IReadOnlySet<string> Animations = new HashSet<string>(
+        ["fade", "pop", "slide_up", "bounce", "typewriter", "word_pop", "highlight", "neon", "stamp", "pulse", "shine", "glitch"],
+        StringComparer.Ordinal);
+}
 public sealed record VideoMusicConfig(Guid TrackId, int StartFrame = 0, int SourceOffsetFrames = 0, double Volume = .25,
     int FadeInFrames = 15, int FadeOutFrames = 15, bool Loop = true, bool Muted = false);
 public sealed record VideoEditConfig(int Version = 1, VideoMusicConfig? Music = null, IReadOnlyList<VideoOverlay>? Overlays = null);
@@ -148,7 +160,10 @@ public sealed record GenerateVideoConfig(
     // Before a batch run, some products' own settings, set in Generate Video: every design of such a product renders
     // with them instead of the shared ones (see ForProduct).
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyDictionary<Guid, GenerateVideoConfig>? ProductConfigs = null)
+    IReadOnlyDictionary<Guid, GenerateVideoConfig>? ProductConfigs = null,
+    // The location every reference-to-video scene is filmed in (AiVideoBackgrounds); null uses the white cyclorama.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? AiBackgroundCode = null)
 {
     /// <summary>The settings one product's videos use: its own when it has them, else these, without the other products'.</summary>
     public GenerateVideoConfig ForProduct(Guid productId) =>
@@ -188,7 +203,7 @@ public sealed record MockupReviewRequest(long ExpectedRevision, bool Approved);
 /// <paramref name="LeftOut"/> (the colors the seller does not sell), which are rejected.</summary>
 public sealed record MockupDesignReviewRequest(string ArtworkGroupKey, bool Approved, IReadOnlyList<Guid>? LeftOut = null);
 public sealed record MockupResponse(Guid Id, Guid ProductId, string SourceType, string Role, string? ArtworkGroupKey, string? VariantKey, long Revision, string ApprovalStatus, long? ApprovedRevision, int Width, int Height, MockupRegions Regions, string PreviewUrl, IReadOnlyList<string> Warnings,
-    Guid? MockupTemplateId = null, Guid? DesignImageId = null);
+    Guid? MockupTemplateId = null, Guid? DesignImageId = null, bool Outdated = false);
 public sealed record AiStudioFrameReferenceInput(byte[] Bytes, string MimeType);
 public sealed record AiStudioFrameRequest(Guid SourceMockupId, string Layout, string OutputFormat, bool Regenerate = false,
     string? ExpectedFingerprint = null, decimal? ConfirmedEstimatedCostUsd = null, string? CustomPrompt = null,
@@ -219,7 +234,21 @@ public sealed record ScenePlan(Guid MockupId, long SourceRevision, string Source
     Point? AiCropPosition = null);
 public sealed record AiShotPlan(int SceneOrder, Guid MockupId, string SourceHash, string Model, string Preset, string Prompt, int DurationSeconds, string Fingerprint,
     string ProviderKey = VeoVideoModel.ProviderKey, string ModelKey = VeoVideoModel.ModelKey, int PromptVersion = 1, Region? SourceCrop = null,
-    string Resolution = VeoVideoModel.Resolution, decimal PricePerSecondUsd = VeoVideoModel.PricePerSecondUsd);
+    string Resolution = VeoVideoModel.Resolution, decimal PricePerSecondUsd = VeoVideoModel.PricePerSecondUsd,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? ImageRole = null,
+    // A reference shot's location: a public image sent after the product as reference image 2 (AiVideoBackgrounds).
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? BackgroundImageUrl = null);
+
+/// <summary>
+/// How an AI shot gives the provider its approved image. Absent (null) means the opening frame, as every shot did before;
+/// <see cref="Reference"/> sends it as a reference to the product instead, with no opening frame and no crop.
+/// </summary>
+public static class AiShotImageRoles
+{
+    public const string Reference = "reference_image";
+}
 public sealed record Storyboard(string Template, int TemplateVersion, int DurationSeconds, string ProductType, IReadOnlyList<ScenePlan> Scenes, string Fingerprint,
     string OutputFormat = VideoOutputFormats.Default, int Width = 1080, int Height = 1920, string AspectRatio = "9:16",
     string Mode = "standard", int TransitionOverlapFrames = 0, IReadOnlyList<AiShotPlan>? AiShots = null, int? OutputDurationFrames = null,
@@ -302,10 +331,10 @@ public sealed record VideoQualityJobPayload(Guid VideoId, int? SceneOrder = null
 public sealed record AiShotJobState(int SceneOrder, string Fingerprint, string? OperationName = null, string? DownloadUri = null,
     string? StorageKey = null, string? StorageVersion = null, string Status = "pending", string? Failure = null, int Resubmissions = 0,
     string? KeyId = null, DateTime? SubmittedAt = null, DateTime? NextAttemptAt = null, int BusyAttempts = 0,
-    bool Callback = false, DateTime? AnnouncedAt = null, DateTime? PolledAt = null);
+    bool Callback = false, DateTime? AnnouncedAt = null, DateTime? PolledAt = null, Guid? QuotaReservationId = null);
 /// <param name="TargetSceneOrder">The one scene selected for an isolated generation or regeneration. Stored clips for the other scenes remain reusable.</param>
 public sealed record AiRenderJobPayload(Guid VideoId, Storyboard Storyboard, IReadOnlyList<AiShotJobState> AiShotStates,
-    int? TargetSceneOrder = null);
+    int? TargetSceneOrder = null, bool EnforceSystemClipQuota = false);
 /// <summary>Immutable media references for reconstructing one scene of a completed video.</summary>
 public sealed record VideoSceneExportSource(int SceneOrder, Guid MockupId, long SourceRevision, string SourceHash,
     string ImageStorageKey, string? ImageStorageVersion, string? ClipFingerprint = null,

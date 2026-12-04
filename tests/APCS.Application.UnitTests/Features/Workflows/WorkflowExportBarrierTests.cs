@@ -97,6 +97,32 @@ public sealed class WorkflowExportBarrierTests
     }
 
     [TestMethod]
+    public async Task Advance_ApprovedCompositeReplacedByANewerOne_LeavesTheOlderOneOutOfThePackage()
+    {
+        var fixture = new WorkflowTestData();
+        var run = WorkflowRunServiceTests.PrepareReview(fixture);
+        PassReview(fixture, run, "rejected");
+        var (design, template) = (Guid.NewGuid(), Guid.NewGuid());
+        MockupImage Composite(int minutesAgo)
+        {
+            var row = WorkflowTestData.Asset(run.ProductId);
+            row.SourceType = APCS.Application.Features.BatchMockups.Common.MockupSources.Generated;
+            row.DesignImageId = design; row.MockupTemplateId = template; row.GarmentColor = "White";
+            row.CreatedAt = WorkflowTestData.Now.UtcDateTime.AddMinutes(-minutesAgo);
+            fixture.AssetRows.Add(row);
+            return row;
+        }
+        var older = Composite(10);
+        var newer = Composite(1);
+
+        await fixture.Runtime.AdvanceAsync(run, default);
+
+        // As Publish to Etsy and Push to Printify take them: the same template and color made again replaces the older one.
+        var ids = WorkflowJson.Read<ExportJobPayload>(fixture.JobRows.Single().Payload).ApprovedMockups!.Select(x => x.Id).ToArray();
+        ids.Should().Contain(newer.Id).And.NotContain(older.Id);
+    }
+
+    [TestMethod]
     public async Task Advance_ApprovedVideo_ExportsItWithTheProduct()
     {
         var fixture = new WorkflowTestData();

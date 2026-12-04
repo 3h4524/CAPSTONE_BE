@@ -1,3 +1,4 @@
+using APCS.Domain.Entities;
 using APCS.Application.Abstractions.Persistence;
 
 namespace APCS.Application.Features.Workflows;
@@ -21,7 +22,7 @@ public interface IMediaLeaseRecovery
 /// <see cref="WorkflowRunReconciler"/> had to catch the runs up afterwards.
 /// </remarks>
 public sealed class MediaLeaseRecovery(IWorkflowStateRepository state, IUnitOfWork uow, WorkflowRuntime runtime,
-    ISceneVideoNotifier? sceneNotifier = null) : IMediaLeaseRecovery
+    ISceneVideoNotifier? sceneNotifier = null, IRepository<WorkflowNodeAttempt>? attempts = null) : IMediaLeaseRecovery
 {
     /// <summary>Jobs settled in one pass, so a pass stays short; the rest follow on the next one.</summary>
     public const int MaximumPerPass = 100;
@@ -44,12 +45,17 @@ public sealed class MediaLeaseRecovery(IWorkflowStateRepository state, IUnitOfWo
                 // Another claim, heartbeat or recovery may have settled it since it was read.
                 if (job is null || job.Status != "leased" || job.LeaseExpiresAt >= now) continue;
 
+                if (job.LeaseToken is not null)
+                    await MediaWorkflowAttempt.FinishAsync(attempts, job.WorkflowNodeRunId, "failed", now,
+                        job.Stage, "MEDIA_LEASE_EXPIRED", ct);
+
                 job.LeaseToken = null; job.LeaseExpiresAt = null; job.UpdatedAt = now;
                 if (run is null || !MediaJobRunRules.Works(job.Kind, run.Status)) job.Status = "cancelled";
                 else if (job.Attempt >= job.MaximumAttempts)
                 {
                     job.Status = "failed";
                     job.ErrorMessage = ExhaustedMessage;
+                    await state.ReleaseSystemAiAsync(job.Id, ct);
                     await runtime.FailAsync(run, job.WorkflowNodeRunId, ExhaustedMessage, ct);
                     failed = true;
                 }

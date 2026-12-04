@@ -45,7 +45,7 @@ public sealed class FeatureCatalogTests
         entries.Should().HaveCount(PlanFeatures.All.Count);
         entries[0].Should().Match<FeatureCatalogEntry>(entry => entry.Code == PlanFeatures.AiVideo && entry.Label == "Veo videos");
         entries.Single(entry => entry.Code == PlanFeatures.StudioKeyframe).TrialAvailable
-            .Should().BeFalse("a code with no row keeps the trial exclusion defined in code");
+            .Should().BeTrue("trial availability is configurable in the feature catalog, not hardcoded by feature code");
     }
 
     [TestMethod]

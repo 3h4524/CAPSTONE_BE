@@ -180,6 +180,11 @@ public sealed class PromptDefaultsResolverTests
     [DataRow("Route 66 Road Trip", "Route 66 Road Trip")]
     [DataRow("Teeth Whitening Club", "Teeth Whitening Club")]
     [DataRow("T-Shirt", "T-Shirt")]
+    [DataRow("Apres Ski Club Trucker Hat", "Apres Ski Club")]
+    [DataRow("Frog Pond Embroidered Dad Cap", "Frog Pond")]
+    [DataRow("Retro Sunset Snapback", "Retro Sunset")]
+    [DataRow("Witch Hat Halloween Cap", "Witch Hat Halloween")]
+    [DataRow("Captain Cat Club", "Captain Cat Club")]
     public async Task ResolveAsync_ProductWordsAnywhereInTheName_AreLeftOutOfTheSubject(string name, string subject)
     {
         (await ResolveAsync(Product(name: name), PhraseTemplate)).Subject.Should().Be(subject);

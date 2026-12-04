@@ -9,7 +9,7 @@ public sealed class RateLimitingOptions
     public bool Enabled { get; set; } = true;
 
     [Range(1, 100_000)]
-    public int UserPermitsPerMinute { get; set; } = 600;
+    public int UserTokenLimit { get; set; } = 60;
 
     [Range(1, 100_000)]
     public int AnonymousPermitsPerMinute { get; set; } = 300;
@@ -19,7 +19,4 @@ public sealed class RateLimitingOptions
 
     [Range(1, 1_000)]
     public int OtpPermitsPerMinute { get; set; } = 5;
-
-    [Range(1, 1_000)]
-    public int AssistantChatPermitsPerMinute { get; set; } = 20;
 }

@@ -71,7 +71,10 @@ public enum WornGarment
     UpperBody,
 
     /// <summary>A bag the person carries, with its face to the camera: a tote bag.</summary>
-    Bag
+    Bag,
+
+    /// <summary>A hat on the person's head, its front to the camera: a cap.</summary>
+    Hat
 }
 
 /// <summary>How the garment on a photo of a person is found.</summary>

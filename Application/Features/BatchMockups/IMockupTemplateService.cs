@@ -78,6 +78,19 @@ public interface IMockupTemplateService
     Task<Result<GenerateAllMockupsResultDto>> GenerateAllForJobAsync(Guid batchJobId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Whether the mock-ups of a job still generating can be made product by product, as each design is done: its
+    /// designs are approved automatically, it has at most <paramref name="maximumProducts"/> products, and the plan
+    /// allows every mock-up the whole job could make (otherwise some would be made before the plan refuses the rest).
+    /// </summary>
+    Task<bool> CanMakeAsDesignsFinishAsync(Guid batchJobId, int maximumProducts, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The same as <see cref="GenerateAllForJobAsync"/> for the products whose design is approved so far, while the job
+    /// goes on generating the others (see <see cref="CanMakeAsDesignsFinishAsync"/>).
+    /// </summary>
+    Task<Result<GenerateAllMockupsResultDto>> GenerateForFinishedDesignsAsync(Guid batchJobId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Makes one of the job's mock-ups its own way (another template, garment color, background or print area, or
     /// none at all) and returns the job's mock-ups made again. The change is kept with the job, so it applies every
     /// time the job's mock-ups are made, whatever its shared settings become.
@@ -89,6 +102,12 @@ public interface IMockupTemplateService
     /// and returns the job's mock-ups made once. Nothing is kept unless every change can be.
     /// </summary>
     Task<Result<GenerateAllMockupsResultDto>> SaveOverridesAsync(Guid batchJobId, SaveMockupOverridesRequestDto request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Arranges one design of a job on the print of a round product, apart from the job's arrangement, and returns the
+    /// job's mock-ups made again. The arrangement is kept with the job.
+    /// </summary>
+    Task<Result<GenerateAllMockupsResultDto>> SaveDesignWrapAsync(Guid batchJobId, SaveDesignWrapRequestDto request, CancellationToken cancellationToken = default);
 
     /// <summary>Puts one of the job's mock-ups back on the job's shared settings and returns the job's mock-ups made again.</summary>
     Task<Result<GenerateAllMockupsResultDto>> ResetOverrideAsync(Guid batchJobId, string slotKey, Guid? replacedMockupImageId, CancellationToken cancellationToken = default);

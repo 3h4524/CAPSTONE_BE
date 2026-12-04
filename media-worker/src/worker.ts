@@ -1,6 +1,6 @@
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
-import { cpus, tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { exportPayloadSchema, renderPayloadSchema, workerJobSchema } from "./contracts";
@@ -16,7 +16,10 @@ import { followAiShot, readAiShotPollingSettings } from "./ai-shot-polling";
 const baseUrl = new URL(process.env.APCS_API_URL ?? "http://host.docker.internal:5191");
 const key = process.env.MEDIA_WORKER_API_KEY ?? "";
 if (key.length < 32 || key.length > 256) throw new Error("Set MEDIA_WORKER_API_KEY (32–256 characters)");
-if (baseUrl.protocol !== "https:" && !["localhost", "127.0.0.1", "host.docker.internal", "api"].includes(baseUrl.hostname)) throw new Error("Worker requires HTTPS outside a local/container network");
+// A render VM reaches the API over the VPC by its internal IPv4 address (RFC 1918), which never leaves Google's network.
+const privateIpv4 = /^(10\.\d+|172\.(1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+$/;
+if (baseUrl.protocol !== "https:" && !["localhost", "127.0.0.1", "host.docker.internal", "api"].includes(baseUrl.hostname)
+  && !privateIpv4.test(baseUrl.hostname)) throw new Error("Worker requires HTTPS outside a local/container/private network");
 const renderer = new RemotionVideoRenderer();
 // Bundle the composition now, so the first job does not wait for it.
 void renderer.prewarm();
@@ -30,7 +33,7 @@ const aiSceneConcurrency = Number.isInteger(configuredAiConcurrency) && configur
   : 1;
 // Scenes of one export rendered at the same time (EXPORT_SCENE_CONCURRENCY): by default what fits in the host's cores, so a
 // small host keeps rendering them one after another.
-const exportSceneConcurrency = readExportSceneConcurrency(process.env.EXPORT_SCENE_CONCURRENCY, cpus().length, renderConcurrency);
+const exportSceneConcurrency = readExportSceneConcurrency(process.env.EXPORT_SCENE_CONCURRENCY, availableParallelism(), renderConcurrency);
 // How often a scene still being generated is asked about: the provider takes minutes, so asking every few seconds
 // only adds load on the API and the database.
 const aiShotPolling = readAiShotPollingSettings(process.env);

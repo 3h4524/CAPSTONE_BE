@@ -867,9 +867,10 @@ public sealed class DesignGenerationProcessingTests
     }
 
     [TestMethod]
-    [DataRow("mug", "", true)]
+    [DataRow("phone_case", "", true)]
     [DataRow("poster", "  ", true)]
-    [DataRow("mug", "A watercolor of {subject}.", false)]
+    [DataRow("phone_case", "A watercolor of {subject}.", false)]
+    [DataRow("mug", "", false, DisplayName = "A mug is printed on one side of it, as a graphic")]
     [DataRow("tshirt", "", false)]
     public async Task ProcessBatchJobAsync_EdgeToEdgePrintFromNoTemplate_AsksForTheArtworkItself_NotAPhoto(
         string productType, string systemPrompt, bool asked)
@@ -892,6 +893,32 @@ public sealed class DesignGenerationProcessingTests
 
         prompts.Should().ContainSingle().Which.Contains("Output only the flat, print-ready artwork, filling the whole image")
             .Should().Be(asked);
+    }
+
+    [TestMethod]
+    [DataRow("cap", true)]
+    [DataRow("tshirt", false)]
+    public async Task ProcessBatchJobAsync_CapDesign_AsksForASmallBadgeSimpleEnoughToEmbroider(string productType, bool cap)
+    {
+        await using var db = CreateContext();
+        var jobId = Seed(db, productCount: 1, existingUsage: 0);
+        (await db.Products.SingleAsync(TestContext.CancellationToken)).ProductType = productType;
+        await db.SaveChangesAsync(TestContext.CancellationToken);
+        db.ChangeTracker.Clear();
+        var prompts = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var provider = new Mock<IImageGenerationProvider>();
+        provider.Setup(x => x.GenerateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, string, bool, bool, CancellationToken>((_, prompt, _, _, _, _) => prompts.Add(prompt))
+            .ReturnsAsync(ImageGenerationResult.Success(Png, "image/png", "test-model", 0.04m));
+        var remover = new Mock<IDesignBackgroundRemover>();
+        remover.Setup(x => x.RemoveBackground(It.IsAny<byte[]>())).Returns(Png);
+
+        await CreateService(db, provider: provider, backgroundRemover: remover.Object).ProcessBatchJobAsync(jobId, TestContext.CancellationToken);
+
+        var prompt = prompts.Should().ContainSingle().Which;
+        prompt.Contains("front panel of a cap").Should().Be(cap);
+        prompt.Contains("Simple enough to be embroidered").Should().Be(cap, "whether a cap is embroidered is only known from its template");
+        prompt.Should().Contain("plain solid white background", "a cap's design is a graphic on its own, like a shirt's");
     }
 
     [TestMethod]

@@ -110,6 +110,20 @@ public sealed class BatchMockupsControllerTests
     }
 
     [TestMethod]
+    public async Task SaveDesignWrap_ReturnsTheJobsMockups()
+    {
+        var batchId = Guid.NewGuid();
+        var request = new SaveDesignWrapRequestDto(Guid.NewGuid(), Guid.NewGuid(), null);
+        var response = new GenerateAllMockupsResultDto(1, 0, 0, [], []);
+        var service = new Mock<IMockupTemplateService>();
+        service.Setup(x => x.SaveDesignWrapAsync(batchId, request, It.IsAny<CancellationToken>())).ReturnsAsync(Result.Success(response));
+
+        var result = await new BatchMockupsController(service.Object).SaveDesignWrap(batchId, request, CancellationToken.None);
+
+        result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeSameAs(response);
+    }
+
+    [TestMethod]
     public async Task ResetOverride_PassesTheSlotAndTheReplacedMockup()
     {
         var batchId = Guid.NewGuid();
