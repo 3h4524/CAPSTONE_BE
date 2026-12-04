@@ -105,6 +105,11 @@ Set `APCS_API_DATABASE_CONNECTION_STRING` in `apcs-prod-secrets` to override the
 target. To restore `postgres-prod`, publish a new secret version with that field removed and
 recreate the API container with the rendered configuration.
 
+The renderer also copies optional `ConnectionStrings__ReadReplicaUser` and
+`ConnectionStrings__ReadReplicaAnalytics` from `apcs-prod-secrets` and `Instagram__AccessToken`
+and `Instagram__AccountId` from `apcs-prod-external` into the API environment. Remove dev replica
+settings from the latest secret when switching the API back to the production database.
+
 Production-specific settings in `api.env.tpl`: `ASPNETCORE_ENVIRONMENT=Production` (Development
 would enable Swagger and the anonymous `/api/dev/*` endpoints), `ASPNETCORE_FORWARDEDHEADERS_ENABLED`
 (client IPs from Caddy), the Data Protection key ring on the `keyring` volume (part of the backup;
