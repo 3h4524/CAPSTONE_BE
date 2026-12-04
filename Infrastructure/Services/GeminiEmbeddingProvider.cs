@@ -31,8 +31,12 @@ public sealed class GeminiEmbeddingProvider(
         if (string.IsNullOrWhiteSpace(text))
             throw new ArgumentException("Embedding input cannot be empty.", nameof(text));
 
+        // Query embeddings are insensitive to casing and repeated whitespace for our RAG contract.
+        // Normalize the local key so equivalent queries reuse the same in-process embedding even
+        // when the distributed cache is unavailable.
+        var normalizedText = RagCacheKeys.NormalizeText(text);
         var cacheKey = $"rag-embedding:{settings.Model}:{settings.Dimensions}:"
-            + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+            + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedText)));
         if (cache.TryGetValue(cacheKey, out var cachedObject) && cachedObject is float[] cached)
             return cached.ToArray();
 

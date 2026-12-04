@@ -162,4 +162,10 @@ public interface IPrintifyClient
 
     /// <summary>Asks Printify to publish the product to the store's sales channel; it finishes in the background.</summary>
     Task PublishAsync(string token, long shopId, string productId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Asks Printify to pass only the product's title, description and tags on to its listing in the store's sales
+    /// channel; the listing's photos, variants and prices stay as they are there.
+    /// </summary>
+    Task PublishTextAsync(string token, long shopId, string productId, CancellationToken cancellationToken);
 }

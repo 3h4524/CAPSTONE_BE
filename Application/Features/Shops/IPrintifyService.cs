@@ -37,4 +37,10 @@ public interface IPrintifyService
     /// to it, once.
     /// </summary>
     Task<Result<PrintifyProductDto>> SyncAsync(Guid productId, string printifyProductId, SyncPrintifyProductRequestDto request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends the product's saved listing (title, description, tags) to a Printify product APCS made from it and, once that
+    /// product is on Etsy, on to its Etsy listing: only the text, so its photos, prices and variants stay as they are.
+    /// </summary>
+    Task<Result<PrintifyProductDto>> UpdateListingTextAsync(Guid productId, string printifyProductId, CancellationToken cancellationToken = default);
 }

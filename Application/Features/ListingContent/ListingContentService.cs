@@ -6,11 +6,14 @@ using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Rag;
 using APCS.Application.Features.Entitlements;
 using APCS.Application.Features.ListingContent.Common;
+using APCS.Application.Common.Validation;
 using APCS.Application.Features.ListingContent.Dtos;
+using APCS.Application.Features.ListingContent.Validators;
 using APCS.Application.Features.Rag.Dtos;
 using APCS.Application.Features.UsageStatistics;
 using APCS.Common.Models;
 using APCS.Domain.Entities;
+using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ListingContentEntity = APCS.Domain.Entities.ListingContent;
@@ -36,8 +39,12 @@ public sealed class ListingContentService(
     TimeProvider timeProvider,
     ILogger<ListingContentService> logger,
     IPlanEntitlementService entitlements,
-    IRepository<DesignImage>? designs = null, SystemPlanUsage? systemPlanUsage = null) : IListingContentService
+    IRepository<DesignImage>? designs = null, SystemPlanUsage? systemPlanUsage = null,
+    IValidator<UpdateListingContentRequestDto>? updateValidator = null) : IListingContentService
 {
+    /// <summary>What a listing the seller wrote without one generated records as its model.</summary>
+    internal const string SellerModel = "seller";
+
     /// <summary>Longest design text and artwork prompt put in the listing prompt.</summary>
     internal const int MaxDesignTextLength = 200, MaxDesignPromptLength = 600;
 
@@ -102,6 +109,8 @@ public sealed class ListingContentService(
         var edited = await titles.Query().Where(item => item.ListingContentId == listingId).OrderByDescending(item => item.VersionNumber)
                 .Select(item => (bool?)item.IsUserEdited).FirstOrDefaultAsync(cancellationToken) == true
             || await descriptions.Query().Where(item => item.ListingContentId == listingId).OrderByDescending(item => item.VersionNumber)
+                .Select(item => (bool?)item.IsUserEdited).FirstOrDefaultAsync(cancellationToken) == true
+            || await tags.Query().Where(item => item.ListingContentId == listingId).OrderByDescending(item => item.VersionNumber)
                 .Select(item => (bool?)item.IsUserEdited).FirstOrDefaultAsync(cancellationToken) == true;
         if (edited) return true;
         var prompt = await histories.Query().Where(item => item.ListingContentId == listingId).OrderByDescending(item => item.GenerationNumber)
@@ -398,7 +407,112 @@ Regeneration rules:
         return Result.Success(new ListingContentResponseDto(
             productId, row.Id, title.CurrentTitle, description.CurrentDescription,
             tagRows.Select(item => new ListingContentTagDto(item.TagValue, item.TagType, item.Position)).ToArray(),
-            title.VersionNumber, row.ModelVersion, row.UpdatedAt ?? row.CreatedAt));
+            title.VersionNumber, row.ModelVersion, row.UpdatedAt ?? row.CreatedAt,
+            title.IsUserEdited || description.IsUserEdited || tag.IsUserEdited));
+    }
+
+    public async Task<Result<ListingContentResponseDto>> UpdateAsync(Guid productId, UpdateListingContentRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!currentUser.IsAuthenticated || currentUser.UserId is not Guid userId)
+            return Result.Failure<ListingContentResponseDto>(Error.Unauthorized("ListingContent.Unauthenticated", "Please sign in to edit listing content."));
+        var validation = await (updateValidator ?? new UpdateListingContentValidator()).ValidateAsync(request, cancellationToken);
+        if (!validation.IsValid)
+            return Result.Failure<ListingContentResponseDto>(validation.ToValidationError());
+        var owned = await products.Query()
+            .Where(item => item.Id == productId && item.UserId == userId && item.DeletedAt == null)
+            .Select(item => new { item.MainKeywords })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (owned is null)
+            return Result.Failure<ListingContentResponseDto>(Error.NotFound("ListingContent.ProductNotFound", "The product was not found."));
+
+        var listing = await listings.Query().Where(item => item.ProductId == productId).SingleOrDefaultAsync(cancellationToken);
+        var lastTitle = listing is null ? null
+            : await titles.Query().Where(item => item.ListingContentId == listing.Id).OrderByDescending(item => item.VersionNumber).FirstOrDefaultAsync(cancellationToken);
+        var lastDescription = listing is null ? null
+            : await descriptions.Query().Where(item => item.ListingContentId == listing.Id).OrderByDescending(item => item.VersionNumber).FirstOrDefaultAsync(cancellationToken);
+        var lastTags = listing is null ? null
+            : await tags.Query().Where(item => item.ListingContentId == listing.Id).OrderByDescending(item => item.VersionNumber).FirstOrDefaultAsync(cancellationToken);
+        // Written again (by a run, or in another tab) since the seller opened it: theirs would silently replace it.
+        if ((lastTitle?.VersionNumber ?? 0) != request.ExpectedVersion)
+            return Result.Failure<ListingContentResponseDto>(Error.Conflict("ListingContent.Changed",
+                "The listing changed since you opened it. Reload it, then make your changes again."));
+
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        if (listing is null)
+        {
+            listing = new ListingContentEntity
+            {
+                Id = Guid.NewGuid(), ProductId = productId, AiModelUsed = SellerModel, ModelVersion = SellerModel,
+                GenerationTimeSeconds = 0, ApprovalStatus = "pending", CreatedAt = now, UpdatedAt = now
+            };
+            await listings.AddAsync(listing, cancellationToken: cancellationToken);
+        }
+        else
+        {
+            listing.UpdatedAt = now;
+            await listings.UpdateAsync(listing, cancellationToken: cancellationToken);
+        }
+
+        var title = request.Title.Trim();
+        var description = request.Description.Trim();
+        var values = request.Tags.Select(tag => tag.Trim()).ToArray();
+        // A new listing is not saved yet, so it has no versions to count: it starts at 1.
+        var version = await NextVersionAsync(listing.Id, cancellationToken);
+        // The AI's text stays beside the seller's, so the listing knows (and the database checks) what was changed.
+        var aiTitle = lastTitle?.AiGeneratedTitle ?? string.Empty;
+        var aiDescription = lastDescription?.AiGeneratedDescription ?? string.Empty;
+        var aiTagList = (await histories.Query().Where(item => item.ListingContentId == listing.Id).OrderByDescending(item => item.GenerationNumber)
+                .Select(item => item.TagsGenerated).FirstOrDefaultAsync(cancellationToken) ?? [])
+            .Select(tag => tag.Trim().ToLowerInvariant()).ToArray();
+        var aiTags = aiTagList.ToHashSet();
+        var tagsEdited = !values.Select(value => value.ToLowerInvariant()).SequenceEqual(aiTagList);
+        var previousTags = lastTags is null ? []
+            : await tagItems.Query().Where(item => item.ListingTagId == lastTags.Id).ToListAsync(cancellationToken);
+        var keywords = ParseKeywords(owned.MainKeywords);
+
+        await titles.AddAsync(new ListingTitle
+        {
+            Id = Guid.NewGuid(), ListingContentId = listing.Id, AiGeneratedTitle = aiTitle, CurrentTitle = title,
+            IsUserEdited = title != aiTitle, CharacterCount = title.Length,
+            IncludesPrimaryKeyword = keywords.Any(keyword => title.Contains(keyword, StringComparison.OrdinalIgnoreCase)),
+            SeoScore = 0, VersionNumber = version, CreatedAt = now, ModifiedAt = now
+        }, cancellationToken: cancellationToken);
+        await descriptions.AddAsync(new ListingDescription
+        {
+            Id = Guid.NewGuid(), ListingContentId = listing.Id, AiGeneratedDescription = aiDescription, CurrentDescription = description,
+            IsUserEdited = description != aiDescription, WordCount = description.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length,
+            StructureFollowed = lastDescription?.StructureFollowed ?? JsonSerializer.Serialize(new { standard = false }),
+            KeywordDensityOptimal = lastDescription?.KeywordDensityOptimal ?? false,
+            SeoScore = 0, VersionNumber = version, CreatedAt = now, ModifiedAt = now
+        }, cancellationToken: cancellationToken);
+        var tagSet = new ListingTag
+        {
+            Id = Guid.NewGuid(), ListingContentId = listing.Id, TagCount = values.Length,
+            TagTypeDistribution = JsonSerializer.Serialize(new
+            {
+                ai = values.Count(value => aiTags.Contains(value.ToLowerInvariant())),
+                user = values.Count(value => !aiTags.Contains(value.ToLowerInvariant())),
+            }),
+            SeoScore = 0, IsUserEdited = tagsEdited, VersionNumber = version, CreatedAt = now, ModifiedAt = now
+        };
+        await tags.AddAsync(tagSet, cancellationToken: cancellationToken);
+        var types = previousTags.GroupBy(item => item.NormalizedValue).ToDictionary(group => group.Key, group => group.First().TagType);
+        for (var index = 0; index < values.Length; index++)
+        {
+            var normalized = values[index].ToLowerInvariant();
+            await tagItems.AddAsync(new ListingTagItem
+            {
+                Id = Guid.NewGuid(), ListingTagId = tagSet.Id, TagValue = values[index], NormalizedValue = normalized,
+                TagType = types.GetValueOrDefault(normalized) ?? "long_tail", Position = index + 1,
+                Source = aiTags.Contains(normalized) ? "ai" : "user", CreatedAt = now
+            }, cancellationToken: cancellationToken);
+        }
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        return Result.Success(new ListingContentResponseDto(productId, listing.Id, title, description,
+            values.Select((value, index) => new ListingContentTagDto(value, types.GetValueOrDefault(value.ToLowerInvariant()) ?? "long_tail", index + 1)).ToArray(),
+            version, listing.ModelVersion, now, title != aiTitle || description != aiDescription || tagsEdited));
     }
 
     public async Task<Result<ListingSeoScoreResponseDto>> EvaluateSeoAsync(Guid productId, CancellationToken cancellationToken = default)

@@ -36,6 +36,14 @@ Use integration tests when correctness depends on framework/provider behavior:
 
 The opt-in APCS.Infrastructure.IntegrationTests project verifies API-key ownership, soft-delete filtering and safe projection against PostgreSQL using a session-local temporary table and rollback. It is run separately from the unit-test solution with APCS_TEST_CONNECTION_STRING configured. No public table rows are changed. Do not label mock-based tests as integration coverage; use isolated real services for provider-dependent behavior.
 
+`ReplicaRoutingTests` uses session-local tables in an isolated PostgreSQL test database
+to simulate a stale replica, verify tracked account/workflow updates, and check
+primary routing during transactions and after writes. The shared dev DDL guard also
+blocks temporary-table DDL for personal dev logins, so do not point these fixtures at
+shared dev or bypass the guard. Its read-pool protection test uses an UPDATE matching
+no rows to verify primary fallback sessions reject writes. Run it with
+`dotnet test tests/APCS.Infrastructure.IntegrationTests -- --filter FullyQualifiedName~ReplicaRoutingTests`.
+
 ## Test conventions
 
 - Mirror the production namespace and folder beneath the corresponding test project.
@@ -83,6 +91,9 @@ Run the Release build, full coverage report, and behavioral gate used by CI:
 ```powershell
 ./scripts/Test-WithCoverage.ps1
 ```
+
+The coverage command runs the five unit-test projects only. PostgreSQL/Redis integration tests run in the separate
+CI integration job, which provisions their services before executing `dotnet test Capstone.sln`.
 
 The behavioral gate requires at least 80% line coverage and 70% branch coverage. `scripts/Test-WithCoverage.ps1` and `.github/workflows/backend-ci.yml` enforce the gate; this document explains how to work with it.
 

@@ -223,6 +223,13 @@ public sealed class PrintifyClient(
         using var _ = await SendAsync(HttpMethod.Post, $"shops/{shopId}/products/{Uri.EscapeDataString(productId)}/publish.json", token, body, cancellationToken);
     }
 
+    public async Task PublishTextAsync(string token, long shopId, string productId, CancellationToken cancellationToken)
+    {
+        // Photos stay off: APCS adds its own mock-ups to the Etsy listing, which Printify's would replace.
+        var body = new { title = true, description = true, images = false, variants = false, tags = true, keyFeatures = false, shipping_template = false };
+        using var _ = await SendAsync(HttpMethod.Post, $"shops/{shopId}/products/{Uri.EscapeDataString(productId)}/publish.json", token, body, cancellationToken);
+    }
+
     internal static PrintifyProduct ReadProduct(JsonElement root)
     {
         string? externalId = null, handle = null;

@@ -17,7 +17,7 @@ public interface IMarketInsightsService
 }
 
 public sealed class MarketInsightsService(
-    IRepository<MarketListingSnapshot> snapshots,
+    IAnalyticsRepository<MarketListingSnapshot> snapshots,
     IMarketResearchQueue marketResearchQueue,
     ICurrentUser currentUser) : IMarketInsightsService
 {

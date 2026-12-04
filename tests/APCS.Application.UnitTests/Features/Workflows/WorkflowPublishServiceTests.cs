@@ -21,6 +21,7 @@ public sealed class WorkflowPublishServiceTests
     private readonly Mock<IWorkflowPublishQueue> queue = new();
     private readonly Mock<IPrintifyService> printify = new();
     private readonly Mock<IEtsyPublishingService> etsy = new();
+    private readonly Mock<IInstagramPublishingService> instagram = new();
     private readonly Mock<IListingPace> pace = new();
     private readonly Mock<IPrintifyMockupMatcher> matcher = new();
     private readonly Mock<ISellerSecrets> secrets = new();
@@ -72,7 +73,7 @@ public sealed class WorkflowPublishServiceTests
             .ReturnsAsync(Result.Success(Product("publishing")));
 
         return new WorkflowPublishService(fixture.Nodes.Object, fixture.Runs.Object, fixture.State.Object, fixture.Unit.Object, runtime,
-            printify.Object, etsy.Object, fixture.Time, NullLogger<WorkflowPublishService>.Instance, pace.Object, matcher.Object,
+            printify.Object, etsy.Object, instagram.Object, fixture.Time, NullLogger<WorkflowPublishService>.Instance, pace.Object, matcher.Object,
             reservations: reservations, secrets: secrets.Object);
     }
 

@@ -18,18 +18,19 @@ public sealed class WorkflowCapabilityRegistry
     // there is one), or right after Mockup Approval without a video. Each runs in the background through
     // WorkflowPublishService.
     public const string PrintifyStep = "publish-printify";
-    public static readonly string[] PublishSteps = [PrintifyStep, "publish-etsy"];
+    public static readonly string[] PublishSteps = [PrintifyStep, "publish-etsy", "publish-instagram"];
     // The order a run goes through its steps. The steps of the line must be connected in this order; Listing Content is
     // not one of them (it needs no approval), and neither is Push to Printify, which branches off the line and starts
     // right after Mockup Approval, beside the video.
     public static readonly string[] RunOrder =
-        ["product-input", .. BatchSteps, "apply-mockup", "approval-gate", PrintifyStep, .. Pipeline.Skip(3), "publish-etsy"];
+        ["product-input", .. BatchSteps, "apply-mockup", "approval-gate", PrintifyStep, .. Pipeline.Skip(3), "publish-etsy", "publish-instagram"];
     public WorkflowCapabilities Get() => new(2,
         Pipeline.Select(type => new NodeCapability(type, true, "Standard MVP executor"))
             .Concat(BatchSteps.Select(type => new NodeCapability(type, true, "Runs as a batch job from the canvas.")))
             .Concat(new[] { new NodeCapability("generate-listing", true, "Generates listing content with Gemini."),
                 new NodeCapability("publish-printify", true, "Creates the product on Printify, which publishes it to Etsy and fulfils its orders."),
-                new NodeCapability("publish-etsy", true, "Creates an Etsy draft listing (a digital download, or a physical item without a print partner).") }).ToArray(),
+                new NodeCapability("publish-etsy", true, "Creates an Etsy draft listing (a digital download, or a physical item without a print partner)."),
+                new NodeCapability("publish-instagram", true, "Pushes approved media to Instagram when the Instagram system-user token is configured.") }).ToArray(),
         [new("standard", true, "available", "Showcase from approved mockups. No AI model cost.", true),
          new("ai_shot", true, "available", "Build a video from individually configured AI scenes.", false,
              new CostRange("USD", VideoDurationPolicy.MinimumAiSceneSeconds * AiVideoModel.LitePricePerSecondUsd, VideoDurationPolicy.MaximumVideoSeconds * AiVideoModel.PricePerSecondUsd,
