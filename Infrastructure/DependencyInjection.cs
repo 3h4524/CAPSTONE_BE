@@ -307,6 +307,20 @@ public static class DependencyInjection
             "user", provider.GetRequiredService<ILogger<ReadRoutingMetrics>>()));
         services.AddKeyedSingleton<ReadRoutingMetrics>("AnalyticsReads", (provider, _) => new ReadRoutingMetrics(
             "analytics", provider.GetRequiredService<ILogger<ReadRoutingMetrics>>()));
+        services.AddKeyedSingleton<DbContextOptions<AppDbContext>>("UserReads", (provider, _) =>
+            new DbContextOptionsBuilder<AppDbContext>()
+                .UseNpgsql(provider.GetRequiredKeyedService<ReadReplicaDataSource>("UserReads").DataSource, npgsql => npgsql
+                    .UseVector()
+                    .EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null))
+                .AddInterceptors(provider.GetRequiredKeyedService<ReadRoutingMetrics>("UserReads"))
+                .Options);
+        services.AddKeyedSingleton<DbContextOptions<AppDbContext>>("AnalyticsReads", (provider, _) =>
+            new DbContextOptionsBuilder<AppDbContext>()
+                .UseNpgsql(provider.GetRequiredKeyedService<ReadReplicaDataSource>("AnalyticsReads").DataSource, npgsql => npgsql
+                    .UseVector()
+                    .EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null))
+                .AddInterceptors(provider.GetRequiredKeyedService<ReadRoutingMetrics>("AnalyticsReads"))
+                .Options);
         services.Configure<ReplicationHealthOptions>(configuration.GetSection("Replication:Health"));
         services.AddHealthChecks().AddCheck<ReplicationHealthCheck>("postgresql", tags: ["ready"]);
         services.AddSingleton<APCS.Infrastructure.BackgroundServices.WorkflowActivitySignal>();
@@ -322,19 +336,9 @@ public static class DependencyInjection
                 provider.GetRequiredService<APCS.Infrastructure.Persistence.AfterCommitInterceptor>(),
                 provider.GetRequiredService<APCS.Infrastructure.Persistence.MediaJobQueuedInterceptor>()));
         services.AddScoped<ReadOnlyAppDbContext>(provider => new ReadOnlyAppDbContext(
-            new DbContextOptionsBuilder<AppDbContext>()
-                .UseNpgsql(provider.GetRequiredKeyedService<ReadReplicaDataSource>("UserReads").DataSource, npgsql => npgsql
-                    .UseVector()
-                    .EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null))
-                .AddInterceptors(provider.GetRequiredKeyedService<ReadRoutingMetrics>("UserReads"))
-                .Options));
+            provider.GetRequiredKeyedService<DbContextOptions<AppDbContext>>("UserReads")));
         services.AddScoped<AnalyticsDbContext>(provider => new AnalyticsDbContext(
-            new DbContextOptionsBuilder<AppDbContext>()
-                .UseNpgsql(provider.GetRequiredKeyedService<ReadReplicaDataSource>("AnalyticsReads").DataSource, npgsql => npgsql
-                    .UseVector()
-                    .EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null))
-                .AddInterceptors(provider.GetRequiredKeyedService<ReadRoutingMetrics>("AnalyticsReads"))
-                .Options));
+            provider.GetRequiredKeyedService<DbContextOptions<AppDbContext>>("AnalyticsReads")));
 
         services.AddScoped<IOnboardingProgressRepository>(provider => new OnboardingProgressRepository(
             connectionString,
