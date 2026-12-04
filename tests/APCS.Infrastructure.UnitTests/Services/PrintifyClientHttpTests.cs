@@ -199,6 +199,20 @@ public sealed class PrintifyClientHttpTests
     }
 
     [TestMethod]
+    public async Task PublishTextAsync_AsksForTheTextOnly_SoTheListingKeepsItsPhotosAndPrices()
+    {
+        respond = _ => Json("");
+        var client = Create();
+
+        await client.PublishTextAsync("t", 777, "p-1", default);
+
+        requests.Single().Method.Should().Be(HttpMethod.Post);
+        requests.Single().RequestUri!.AbsolutePath.Should().Be("/v1/shops/777/products/p-1/publish.json");
+        bodies[0].Should().Contain("\"title\":true").And.Contain("\"description\":true").And.Contain("\"tags\":true")
+            .And.Contain("\"images\":false").And.Contain("\"variants\":false").And.Contain("\"shipping_template\":false");
+    }
+
+    [TestMethod]
     public async Task ProductCalls_ReadUpdateAndPublish()
     {
         respond = _ => Json(ProductJson);
