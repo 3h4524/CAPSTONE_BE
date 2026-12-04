@@ -38,7 +38,8 @@ for line in (deploy_dir / "env" / "common.env").read_text().splitlines():
         key, _, value = line.partition("=")
         values[key.strip()] = value.strip()
 prod_secrets = json.loads(os.environ["PROD_SECRETS"])
-values.update(json.loads(os.environ["PROD_EXTERNAL"]))
+prod_external = json.loads(os.environ["PROD_EXTERNAL"])
+values.update(prod_external)
 values.update(prod_secrets)
 values.update(json.loads(os.environ["OPS_AUTH"]))
 values.update(json.loads(os.environ["DEV_SECRETS"]))
@@ -53,6 +54,19 @@ values["APCS_API_DATABASE_CONNECTION_STRING"] = database_connection or (
     "Host=postgres-prod;Port=5432;Database=apcs;Username=apcs_app;"
     f"Password={values.get('APCS_APP_PASSWORD', '')};Maximum Pool Size=40"
 )
+optional_api_settings = (
+    (prod_secrets, ("ConnectionStrings__ReadReplicaUser", "ConnectionStrings__ReadReplicaAnalytics")),
+    (prod_external, ("Instagram__AccessToken", "Instagram__AccountId")),
+)
+api_settings = []
+for source, names in optional_api_settings:
+    for name in names:
+        value = source.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, str) or any(char in value for char in "\r\n"):
+            sys.exit(f"{name} must be a single-line setting")
+        api_settings.append(f"{name}={value}\n")
 
 placeholder = re.compile(r"\$\{([A-Z0-9_]+)\}")
 missing = set()
@@ -71,6 +85,8 @@ for template in sorted((deploy_dir / "env").glob("*.env.tpl")):
     name = template.name[: -len(".tpl")]
     target = deploy_dir / ".env" if name == "compose.env" else env_dir / name
     outputs[target] = render(template.read_text())
+    if name == "api.env" and api_settings:
+        outputs[target] = outputs[target].rstrip("\n") + "\n" + "".join(api_settings)
 
 if missing:
     sys.exit("Secret Manager is missing: " + ", ".join(sorted(missing)))
