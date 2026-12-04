@@ -20,6 +20,8 @@ namespace APCS.Application.UnitTests.Features.WorkflowProducts;
 [TestClass]
 public sealed class WorkflowProductServiceTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private static readonly Guid Owner = Guid.NewGuid();
     private static readonly DateTime Start = new(2026, 12, 1, 8, 0, 0, DateTimeKind.Utc);
 
@@ -30,6 +32,7 @@ public sealed class WorkflowProductServiceTests
     private readonly List<ListingTitle> titleRows = [];
     private readonly List<PromoVideo> videoRows = [];
     private readonly List<BatchJobProduct> jobProductRows = [];
+    private readonly List<Workflow> workflowRows = [];
     private readonly Mock<IListingContentService> listings = new();
     private readonly Mock<IPrintifyService> printify = new();
 
@@ -67,7 +70,7 @@ public sealed class WorkflowProductServiceTests
     [TestMethod]
     public async Task ListAsync_ShowsEachDesignOnce_FromItsNewestRun_NewestFirst()
     {
-        var result = await Service().ListAsync(new());
+        var result = await Service().ListAsync(new(), cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
         result.Value.TotalCount.Should().Be(3);
@@ -84,7 +87,7 @@ public sealed class WorkflowProductServiceTests
     [TestMethod]
     public async Task ListAsync_PublishedFilter_ListsOnlyProductsPrintifyFinished()
     {
-        var result = await Service().ListAsync(new(Status: WorkflowProductStatuses.Published));
+        var result = await Service().ListAsync(new(Status: WorkflowProductStatuses.Published), cancellationToken: TestContext.CancellationToken);
 
         result.Value.Items.Should().ContainSingle().Which.DesignNumber.Should().Be(2);
     }
@@ -92,8 +95,8 @@ public sealed class WorkflowProductServiceTests
     [TestMethod]
     public async Task ListAsync_SearchAndProductType_NarrowTheList()
     {
-        var byName = await Service().ListAsync(new(Search: "MUG"));
-        var byBatch = await Service().ListAsync(new(Search: "summer", ProductType: "tshirt"));
+        var byName = await Service().ListAsync(new(Search: "MUG"), cancellationToken: TestContext.CancellationToken);
+        var byBatch = await Service().ListAsync(new(Search: "summer", ProductType: "tshirt"), cancellationToken: TestContext.CancellationToken);
 
         byName.Value.Items.Should().ContainSingle().Which.ProductName.Should().Be("Camping mug");
         byBatch.Value.Items.Should().HaveCount(2).And.OnlyContain(item => item.ProductType == "tshirt");
@@ -102,7 +105,7 @@ public sealed class WorkflowProductServiceTests
     [TestMethod]
     public async Task ListAsync_PagesThroughTheProducts()
     {
-        var result = await Service().ListAsync(new(PageNumber: 2, PageSize: 2));
+        var result = await Service().ListAsync(new(PageNumber: 2, PageSize: 2), cancellationToken: TestContext.CancellationToken);
 
         result.Value.Should().BeEquivalentTo(new { TotalCount = 3, PageNumber = 2, PageSize = 2, TotalPages = 2 });
         result.Value.Items.Should().ContainSingle().Which.DesignNumber.Should().Be(2);
@@ -116,7 +119,7 @@ public sealed class WorkflowProductServiceTests
         stranger.UserId = Guid.NewGuid();
         Run(stranger, null, "completed", Start.AddHours(5)).UserId = stranger.UserId;
 
-        var result = await Service().ListAsync(new());
+        var result = await Service().ListAsync(new(), cancellationToken: TestContext.CancellationToken);
 
         result.Value.Items.Select(item => item.ProductName).Should().OnlyContain(name => name == "Road trip tee");
     }
@@ -124,7 +127,7 @@ public sealed class WorkflowProductServiceTests
     [TestMethod]
     public async Task ListAsync_UnknownStatus_FailsValidation()
     {
-        var result = await Service().ListAsync(new(Status: "shipped"));
+        var result = await Service().ListAsync(new(Status: "shipped"), cancellationToken: TestContext.CancellationToken);
 
         result.Error.Type.Should().Be(ErrorType.Validation);
     }
@@ -132,7 +135,7 @@ public sealed class WorkflowProductServiceTests
     [TestMethod]
     public async Task GetFiltersAsync_OffersTheBatchesWorkflowsAndTypesWithProducts()
     {
-        var result = await Service().GetFiltersAsync();
+        var result = await Service().GetFiltersAsync(cancellationToken: TestContext.CancellationToken);
 
         result.Value.Batches.Should().ContainSingle().Which.Should().BeEquivalentTo(new { batch.Id, Name = "Summer drop", Count = 3 });
         result.Value.Workflows.Should().ContainSingle().Which.Count.Should().Be(3);
@@ -146,7 +149,7 @@ public sealed class WorkflowProductServiceTests
         listings.Setup(x => x.GetAsync(tee.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result.Success(new ListingContentResponseDto(tee.Id, Guid.NewGuid(), "Edited title", "Text", [], 2, "m", Start)));
 
-        var result = await Service().GetAsync(run.Id);
+        var result = await Service().GetAsync(run.Id, cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
         result.Value.Design!.Id.Should().Be(first.Id);
@@ -164,7 +167,7 @@ public sealed class WorkflowProductServiceTests
         var run = runRows[0];
         run.UserId = Guid.NewGuid();
 
-        var result = await Service().GetAsync(run.Id);
+        var result = await Service().GetAsync(run.Id, cancellationToken: TestContext.CancellationToken);
 
         result.Error.Type.Should().Be(ErrorType.NotFound);
     }
@@ -176,7 +179,7 @@ public sealed class WorkflowProductServiceTests
         printify.Setup(x => x.UpdateListingTextAsync(tee.Id, "p-1", It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result.Success(new PrintifyProductDto(tee.Id, "p-1", "Edited title", "published", "42", "https://www.etsy.com/listing/42", [], null, true, 0, [])));
 
-        var result = await Service().PushListingAsync(run.Id);
+        var result = await Service().PushListingAsync(run.Id, cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
         printify.Verify(x => x.UpdateListingTextAsync(tee.Id, "p-1", It.IsAny<CancellationToken>()), Times.Once);
@@ -187,7 +190,7 @@ public sealed class WorkflowProductServiceTests
     {
         var run = runRows.Single(row => row.ProductId == mug.Id);
 
-        var result = await Service().PushListingAsync(run.Id);
+        var result = await Service().PushListingAsync(run.Id, cancellationToken: TestContext.CancellationToken);
 
         result.Error.Type.Should().Be(ErrorType.Validation);
         printify.VerifyNoOtherCalls();
@@ -203,7 +206,7 @@ public sealed class WorkflowProductServiceTests
     {
         var design = new DesignImage
         {
-            Id = Guid.NewGuid(), ProductId = product.Id, ImageGeneratorModel = "m", StorageProvider = "s", StorageKey = "k", ImageUrl = $"design-{variation}",
+            Id = Guid.NewGuid(), ProductId = product.Id, Product = product, ImageGeneratorModel = "m", StorageProvider = "s", StorageKey = "k", ImageUrl = $"design-{variation}",
             FileFormat = "png", ApprovalStatus = "approved", VariationIndex = variation, CreatedAt = Start,
         };
         designRows.Add(design);
@@ -251,7 +254,7 @@ public sealed class WorkflowProductServiceTests
             jobProductRows.Add(new() { Id = Guid.NewGuid(), BatchJob = job, BatchJobId = job.Id, ProductId = tee.Id, BatchId = batch.Id, Status = "completed" });
         var run = runRows.Single(row => row.ArtworkGroupKey == first.Id.ToString() && row.Status == "completed");
 
-        var result = await Service().GetAsync(run.Id);
+        var result = await Service().GetAsync(run.Id, cancellationToken: TestContext.CancellationToken);
 
         result.Value.MockupJobId.Should().Be(newer.Id);
     }
@@ -259,16 +262,120 @@ public sealed class WorkflowProductServiceTests
     [TestMethod]
     public async Task GetAsync_ProductNoDesignJobMade_HasNoMockupJob()
     {
-        var result = await Service().GetAsync(runRows.Single(row => row.ProductId == mug.Id).Id);
+        var result = await Service().GetAsync(runRows.Single(row => row.ProductId == mug.Id).Id, cancellationToken: TestContext.CancellationToken);
 
         result.Value.MockupJobId.Should().BeNull();
     }
 
-    private BatchJob Job(DateTime created) => new()
+    private BatchJob Job(DateTime created, string config = "{}") => new()
     {
-        Id = Guid.NewGuid(), UserId = Owner, BatchId = batch.Id, Name = "Designs", SourceFileType = "manual", Status = "completed", Config = "{}",
+        Id = Guid.NewGuid(), UserId = Owner, BatchId = batch.Id, Name = "Designs", SourceFileType = "manual", Status = "completed", Config = config,
         Priority = "normal", JobType = "design_generation", CreatedAt = created,
     };
+
+    /// <summary>A cap a workflow's design job made and approved, then stopped before its run: plus a rejected design of it.</summary>
+    private (Product Cap, DesignImage Approved, BatchJob Job) CapNeverRun()
+    {
+        workflowRows.Add(workflow);
+        var cap = Product("Trucker hat", "cap");
+        var approved = Design(cap, 1);
+        approved.CreatedAt = Start.AddHours(5);
+        Design(cap, 2).ApprovalStatus = "rejected";
+        var job = Job(Start.AddHours(4), $"{{\"workflowId\":\"{workflow.Id}\",\"requireApproval\":true}}");
+        jobProductRows.Add(new() { Id = Guid.NewGuid(), BatchJob = job, BatchJobId = job.Id, ProductId = cap.Id, Product = cap, BatchId = batch.Id, Status = "completed" });
+        // The tee was run for both its designs, so its job adds nothing.
+        jobProductRows.Add(new() { Id = Guid.NewGuid(), BatchJob = job, BatchJobId = job.Id, ProductId = tee.Id, Product = tee, BatchId = batch.Id, Status = "completed" });
+        return (cap, approved, job);
+    }
+
+    private void Composite(DesignImage design, Guid templateId, string url, DateTime created) => mockupRows.Add(new()
+    {
+        Id = Guid.NewGuid(), ProductId = design.ProductId, DesignImageId = design.Id, ArtworkGroupKey = design.Id.ToString(), MockupTemplateId = templateId,
+        StorageProvider = "cloudinary", StorageKey = "", MockupImageUrl = url, SourceType = "generated", Role = "Hero", Regions = "{}",
+        ApprovalStatus = "pending", MetadataRevision = 1, CreatedAt = created,
+    });
+
+    [TestMethod]
+    public async Task ListAsync_ShowsAnApprovedDesignOfAWorkflowJobNeverRun_AsNotStarted_WhereItWasMade()
+    {
+        var (cap, approved, job) = CapNeverRun();
+
+        var result = await Service().ListAsync(new(), cancellationToken: TestContext.CancellationToken);
+
+        result.Value.TotalCount.Should().Be(4);
+        result.Value.Items[0].Should().BeEquivalentTo(new
+        {
+            RunId = (Guid?)null, ProductId = cap.Id, ProductType = "cap", WorkflowName = "Tees to Etsy", BatchJobId = (Guid?)job.Id,
+            ArtworkGroupKey = approved.Id.ToString(), DesignNumber = 1, RunStatus = WorkflowProductStatuses.NotStarted, PreviewUrl = "design-1",
+        });
+    }
+
+    [TestMethod]
+    public async Task ListAsync_NotStartedFilter_ListsOnlyTheDesignsNeverRun_AndOtherStatusesNone()
+    {
+        CapNeverRun();
+
+        var notStarted = await Service().ListAsync(new(Status: WorkflowProductStatuses.NotStarted), cancellationToken: TestContext.CancellationToken);
+        var completed = await Service().ListAsync(new(Status: WorkflowProductStatuses.Completed), cancellationToken: TestContext.CancellationToken);
+        var byType = await Service().ListAsync(new(ProductType: "CAP"), cancellationToken: TestContext.CancellationToken);
+
+        notStarted.Value.Items.Should().ContainSingle().Which.ProductName.Should().Be("Trucker hat");
+        completed.Value.Items.Should().NotContain(item => item.RunId == null);
+        byType.Value.TotalCount.Should().Be(1);
+    }
+
+    [TestMethod]
+    public async Task ListAsync_JobNotStartedFromAWorkflow_AddsNothing()
+    {
+        var cap = Product("Plain hat", "cap");
+        Design(cap, 1);
+        var job = Job(Start);
+        jobProductRows.Add(new() { Id = Guid.NewGuid(), BatchJob = job, BatchJobId = job.Id, ProductId = cap.Id, Product = cap, BatchId = batch.Id, Status = "completed" });
+
+        var result = await Service().ListAsync(new(), cancellationToken: TestContext.CancellationToken);
+
+        result.Value.TotalCount.Should().Be(3);
+    }
+
+    [TestMethod]
+    public async Task GetFiltersAsync_OffersTheTypesOfDesignsNeverRunToo()
+    {
+        CapNeverRun();
+
+        var result = await Service().GetFiltersAsync(cancellationToken: TestContext.CancellationToken);
+
+        result.Value.ProductTypes.Should().Equal("cap", "mug", "tshirt");
+    }
+
+    [TestMethod]
+    public async Task GetNotStartedAsync_ShowsTheNewestCompositeOfEachTemplate_NotStoredYet()
+    {
+        var (_, approved, job) = CapNeverRun();
+        var template = Guid.NewGuid();
+        Composite(approved, template, "https://res.cloudinary.com/old.png", Start);
+        Composite(approved, template, "https://res.cloudinary.com/new.png", Start.AddMinutes(5));
+
+        var result = await Service().GetNotStartedAsync(approved.Id, cancellationToken: TestContext.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        result.Value.MockupJobId.Should().Be(job.Id);
+        result.Value.Summary.RunStatus.Should().Be(WorkflowProductStatuses.NotStarted);
+        result.Value.Mockups.Should().ContainSingle().Which.Url.Should().Be("https://res.cloudinary.com/new.png");
+        result.Value.Steps.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task GetNotStartedAsync_DesignThatWasRunOrRejected_IsNotFound()
+    {
+        CapNeverRun();
+        var rejected = designRows.Single(design => design.ApprovalStatus == "rejected");
+
+        var ran = await Service().GetNotStartedAsync(first.Id, cancellationToken: TestContext.CancellationToken);
+        var notApproved = await Service().GetNotStartedAsync(rejected.Id, cancellationToken: TestContext.CancellationToken);
+
+        ran.Error.Type.Should().Be(ErrorType.NotFound);
+        notApproved.Error.Type.Should().Be(ErrorType.NotFound);
+    }
 
     private WorkflowProductService Service()
     {
@@ -280,7 +387,7 @@ public sealed class WorkflowProductServiceTests
             .Returns((string key, string _, string? _, bool _) => $"signed:{key}");
         return new(user.Object, Rows(runRows).Object, Rows(nodeRows).Object, Rows(mockupRows).Object, Rows(designRows).Object,
             Rows(titleRows).Object, Rows(videoRows).Object, listings.Object, printify.Object, storage.Object,
-            jobProducts: Rows(jobProductRows).Object);
+            jobProducts: Rows(jobProductRows).Object, workflows: Rows(workflowRows).Object);
     }
 
     private static Mock<IRepository<T>> Rows<T>(List<T> rows) where T : class

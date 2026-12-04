@@ -28,6 +28,12 @@ public sealed class WorkflowProductsController(IWorkflowProductService service) 
     public async Task<IActionResult> Get(Guid runId, CancellationToken cancellationToken) =>
         (await service.GetAsync(runId, cancellationToken)).ToActionResult(this);
 
+    /// <summary>A design a workflow's design job made and approved that was never run.</summary>
+    [HttpGet("designs/{designId:guid}")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetNotStarted(Guid designId, CancellationToken cancellationToken) =>
+        (await service.GetNotStartedAsync(designId, cancellationToken)).ToActionResult(this);
+
     /// <summary>Sends the saved listing to the Printify product the run made, and on to its Etsy listing.</summary>
     [HttpPost("{runId:guid}/push-listing")]
     public async Task<IActionResult> PushListing(Guid runId, CancellationToken cancellationToken) =>

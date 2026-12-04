@@ -4,8 +4,9 @@ namespace APCS.Application.Features.WorkflowProducts.Dtos.Response;
 
 /// <summary>
 /// One product a workflow made: one design of a batch product and the run that made it (its newest run, when the design
-/// was run more than once).
+/// was run more than once), or an approved design of a workflow's design job that was never run.
 /// </summary>
+/// <param name="RunId">The run that made it; null for a design never run (<c>RunStatus</c> is <c>not_started</c>).</param>
 /// <param name="RunGroupId">The group of runs the design was run in, started for the whole batch; null for a run of one product.</param>
 /// <param name="BatchJobId">The design job of that group, which the workflow page opens the run with.</param>
 /// <param name="ArtworkGroupKey">The design the run made its mock-ups and video of; null for a run of one product.</param>
@@ -14,7 +15,7 @@ namespace APCS.Application.Features.WorkflowProducts.Dtos.Response;
 /// <param name="CurrentStep">The step the run is at; null once every step is done.</param>
 /// <param name="Printify">Where the run's Push to Printify is; null for a workflow without that step.</param>
 public sealed record WorkflowProductSummaryDto(
-    Guid RunId,
+    Guid? RunId,
     Guid ProductId,
     string ProductName,
     string ProductType,

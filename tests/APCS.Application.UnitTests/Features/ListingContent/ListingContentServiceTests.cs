@@ -20,6 +20,8 @@ namespace APCS.Application.UnitTests.Features.ListingContent;
 [TestClass]
 public sealed class ListingContentServiceTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private static readonly Guid Owner = Guid.NewGuid();
     private readonly Product product = new() { Id = Guid.NewGuid(), UserId = Owner, Name = "Road trip tee", ProductType = "tshirt" };
     private readonly Mock<IGeminiTextGenerationProvider> generator = new();
@@ -295,7 +297,7 @@ public sealed class ListingContentServiceTests
         Listed("a prompt");
         historyRows[0].TagsGenerated = ["road trip"];
 
-        var result = await Service().UpdateAsync(product.Id, new(" My road trip tee ", "A softer tee.", ["road trip", "camping gift"], ExpectedVersion: 1));
+        var result = await Service().UpdateAsync(product.Id, new(" My road trip tee ", "A softer tee.", ["road trip", "camping gift"], ExpectedVersion: 1), cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
         result.Value.VersionNumber.Should().Be(2);
@@ -314,7 +316,7 @@ public sealed class ListingContentServiceTests
     {
         Listed("a prompt");
 
-        var result = await Service().UpdateAsync(product.Id, new("My title", "Mine.", [], ExpectedVersion: 0));
+        var result = await Service().UpdateAsync(product.Id, new("My title", "Mine.", [], ExpectedVersion: 0), cancellationToken: TestContext.CancellationToken);
 
         result.Error.Code.Should().Be("ListingContent.Changed");
         added.Should().BeEmpty();
@@ -324,7 +326,7 @@ public sealed class ListingContentServiceTests
     [TestMethod]
     public async Task UpdateAsync_ProductWithoutAListing_GetsOneWrittenByTheSeller()
     {
-        var result = await Service().UpdateAsync(product.Id, new("My title", "Mine.", ["gift"], ExpectedVersion: 0));
+        var result = await Service().UpdateAsync(product.Id, new("My title", "Mine.", ["gift"], ExpectedVersion: 0), cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
         result.Value.VersionNumber.Should().Be(1);
@@ -340,7 +342,7 @@ public sealed class ListingContentServiceTests
         Listed("a prompt");
         var tags = Enumerable.Range(0, count).Select(i => (i.ToString() + new string('x', length)).Substring(0, length)).ToArray();
 
-        var result = await Service().UpdateAsync(product.Id, new("My title", "Mine.", tags, ExpectedVersion: 1));
+        var result = await Service().UpdateAsync(product.Id, new("My title", "Mine.", tags, ExpectedVersion: 1), cancellationToken: TestContext.CancellationToken);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Details!.Values.SelectMany(messages => messages).Should().Contain(message);
@@ -353,7 +355,7 @@ public sealed class ListingContentServiceTests
         Listed("a prompt for other details");
         tagRows[0].IsUserEdited = true;
 
-        await Service().GetOrGenerateAsync(product.Id);
+        await Service().GetOrGenerateAsync(product.Id, cancellationToken: TestContext.CancellationToken);
 
         generator.Verify(x => x.GenerateAsync(It.IsAny<GeminiTextGenerationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }

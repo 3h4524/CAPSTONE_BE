@@ -25,6 +25,8 @@ namespace APCS.Application.UnitTests.Features.Shops;
 [TestClass]
 public sealed class PrintifyServiceTests
 {
+    private static readonly string[] CatTeeTags = ["cat", "tee"];
+
     public TestContext TestContext { get; set; } = null!;
 
     private readonly Guid userId = Guid.NewGuid();
@@ -345,7 +347,7 @@ public sealed class PrintifyServiceTests
         again.Value.EtsyListingId.Should().Be("4455");
         VerifyMade(1);
         printify.Verify(x => x.UpdateTextAsync("token", 777, "p-1", "Better Cat Tee", $"A better tee.\n\n{EtsyListingText.AiDisclosure}",
-            It.Is<IReadOnlyList<string>>(tags => tags.SequenceEqual(new[] { "cat", "tee" })), It.IsAny<CancellationToken>()), Times.Once);
+            It.Is<IReadOnlyList<string>>(tags => tags.SequenceEqual(CatTeeTags)), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     private void Listing(string title, string description, params string[] tags) =>
@@ -357,18 +359,18 @@ public sealed class PrintifyServiceTests
     {
         var service = Create();
         OnPrintify(external: "4455");
-        await service.CreateProductAsync(productId, CreateRequest());
+        await service.CreateProductAsync(productId, CreateRequest(), cancellationToken: TestContext.CancellationToken);
         Listing("Better Cat Tee", "A better tee.", "cat", "tee");
 
-        var result = await service.UpdateListingTextAsync(productId, "p-1");
+        var result = await service.UpdateListingTextAsync(productId, "p-1", cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
         printify.Verify(x => x.UpdateTextAsync("token", 777, "p-1", "Better Cat Tee", $"A better tee.\n\n{EtsyListingText.AiDisclosure}",
-            It.Is<IReadOnlyList<string>>(tags => tags.SequenceEqual(new[] { "cat", "tee" })), It.IsAny<CancellationToken>()), Times.Once);
+            It.Is<IReadOnlyList<string>>(tags => tags.SequenceEqual(CatTeeTags)), It.IsAny<CancellationToken>()), Times.Once);
         printify.Verify(x => x.PublishTextAsync("token", 777, "p-1", It.IsAny<CancellationToken>()), Times.Once);
         printify.Verify(x => x.PublishAsync(It.IsAny<string>(), It.IsAny<long>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         // The next run's push finds the same text and sends nothing again.
-        await service.CreateProductAsync(productId, CreateRequest() with { Title = "Better Cat Tee", Description = "A better tee.", Tags = ["cat", "tee"] });
+        await service.CreateProductAsync(productId, CreateRequest() with { Title = "Better Cat Tee", Description = "A better tee.", Tags = ["cat", "tee"] }, cancellationToken: TestContext.CancellationToken);
         VerifyTextUpdates(1);
     }
 
@@ -377,10 +379,10 @@ public sealed class PrintifyServiceTests
     {
         var service = Create();
         OnPrintify();
-        await service.CreateProductAsync(productId, CreateRequest());
+        await service.CreateProductAsync(productId, CreateRequest(), cancellationToken: TestContext.CancellationToken);
         Listing("Better Cat Tee", "A better tee.");
 
-        var result = await service.UpdateListingTextAsync(productId, "p-1");
+        var result = await service.UpdateListingTextAsync(productId, "p-1", cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
         VerifyTextUpdates(1);
@@ -392,11 +394,11 @@ public sealed class PrintifyServiceTests
     {
         var service = Create();
         OnPrintify();
-        await service.CreateProductAsync(productId, CreateRequest());
+        await service.CreateProductAsync(productId, CreateRequest(), cancellationToken: TestContext.CancellationToken);
         OnPrintify(locked: true);
         Listing("Better Cat Tee", "A better tee.");
 
-        var result = await service.UpdateListingTextAsync(productId, "p-1");
+        var result = await service.UpdateListingTextAsync(productId, "p-1", cancellationToken: TestContext.CancellationToken);
 
         result.Error.Code.Should().Be("shop.printify_publishing");
         VerifyTextUpdates(0);
@@ -407,11 +409,11 @@ public sealed class PrintifyServiceTests
     {
         var service = Create();
         OnPrintify();
-        await service.CreateProductAsync(productId, CreateRequest());
+        await service.CreateProductAsync(productId, CreateRequest(), cancellationToken: TestContext.CancellationToken);
         listingContent.Setup(x => x.GetAsync(productId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result.Failure<ListingContentResponseDto>(Error.NotFound("ListingContent.NotFound", "none")));
 
-        var result = await service.UpdateListingTextAsync(productId, "p-1");
+        var result = await service.UpdateListingTextAsync(productId, "p-1", cancellationToken: TestContext.CancellationToken);
 
         result.Error.Type.Should().Be(ErrorType.Validation);
         VerifyTextUpdates(0);

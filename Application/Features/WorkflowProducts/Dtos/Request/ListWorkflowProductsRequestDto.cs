@@ -12,7 +12,10 @@ public sealed record ListWorkflowProductsRequestDto(
     string? ProductType = null,
     string? Status = null);
 
-/// <summary>The groups the status filter offers, each standing for run states (or, for published, a finished Printify push).</summary>
+/// <summary>
+/// The groups the status filter offers, each standing for run states (or, for published, a finished Printify push; for not
+/// started, an approved design of a workflow's design job that was never run).
+/// </summary>
 public static class WorkflowProductStatuses
 {
     public const string InProgress = "in_progress";
@@ -21,6 +24,7 @@ public static class WorkflowProductStatuses
     public const string Failed = "failed";
     public const string Cancelled = "cancelled";
     public const string Published = "published";
+    public const string NotStarted = "not_started";
 
-    public static readonly string[] All = [InProgress, NeedsAction, Completed, Failed, Cancelled, Published];
+    public static readonly string[] All = [InProgress, NeedsAction, Completed, Failed, Cancelled, Published, NotStarted];
 }
