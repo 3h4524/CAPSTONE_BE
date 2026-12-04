@@ -103,6 +103,20 @@ Common currently owns `Result`, `Error`, `ErrorType`, paging, configuration help
 
 `Query()` always runs against the database, so it does not see writes staged but not yet saved. A method that writes and then reads the same data back must save (or use `saveChange: true`) in between.
 
+`IRepository<T>` and focused command repositories always use the primary `AppDbContext`.
+`GetByIdAsync` and `FindAsync` return primary-tracked entities; command code may mutate
+them and save through the same `IUnitOfWork`. Authentication, authorization, quota decisions,
+workflow transitions and reads inside a write transaction must remain on this path.
+`Query()` remains untracked but primary-backed, including response reloads after writes.
+
+Use `IReadRepository<T>` only for queries which tolerate replication delay, and
+`IAnalyticsRepository<T>` for reporting. Both expose only an untracked query root.
+These explicit readers use the primary when that scope has pending tracked changes,
+an open primary transaction, or a successful `SaveChanges`; otherwise they use their
+configured read pool. They are not substitutes for command repositories or authorization.
+`MarketInsightsService` is an analytics reader; RAG retrieval uses a read context as
+described in `ASSISTANT.md`. Data-source routing never promotes a standby.
+
 Create a focused repository, on top of `IRepository<T>`, only when an operation needs more than common CRUD — a consistency boundary, a lifecycle query, or a lookup shape `Query()` cannot express cleanly. `IAuthTokenRepository` is the current example: it adds `GetByHashAsync` and `GetRedeemableAsync` on top of the inherited `IRepository<AuthToken>` members.
 
 ### Database-first schema workflow

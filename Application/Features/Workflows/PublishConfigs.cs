@@ -92,6 +92,14 @@ public sealed record EtsyPublishConfig(
         : null;
 }
 
+/// <summary>Settings for the Instagram output node. The token is deliberately not stored in workflow JSON.</summary>
+public sealed record InstagramPublishConfig(string? Caption = null, bool? IncludeVideo = true)
+{
+    public string? Problem() => Caption is { Length: > 2200 }
+        ? "Push to Instagram: the caption must be 2,200 characters or fewer."
+        : null;
+}
+
 /// <summary>Where a publish node is, kept as its output snapshot so a restart carries on instead of starting over.</summary>
 /// <param name="Stage"><c>queued</c>, <c>publishing</c> (Printify is publishing to Etsy) or <c>done</c>.</param>
 public sealed record PublishNodeState(

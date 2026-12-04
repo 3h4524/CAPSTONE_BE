@@ -36,7 +36,7 @@ public sealed class MarketInsightsServiceTests
                     && request.LimitPerQuery == 25
                     && request.TopN == 3)))
             .Returns(response);
-        var snapshots = new Mock<IRepository<MarketListingSnapshot>>();
+        var snapshots = new Mock<IAnalyticsRepository<MarketListingSnapshot>>();
         var currentUser = new Mock<ICurrentUser>();
         currentUser.SetupGet(user => user.UserId).Returns(ownerId);
         var service = new MarketInsightsService(snapshots.Object, queue.Object, currentUser.Object);
@@ -51,7 +51,7 @@ public sealed class MarketInsightsServiceTests
     public async Task CollectQueryAsync_WhenKeywordIsEmpty_ThrowsWithoutCallingResearch()
     {
         var queue = new Mock<IMarketResearchQueue>(MockBehavior.Strict);
-        var snapshots = new Mock<IRepository<MarketListingSnapshot>>();
+        var snapshots = new Mock<IAnalyticsRepository<MarketListingSnapshot>>();
         var currentUser = new Mock<ICurrentUser>();
         currentUser.SetupGet(user => user.UserId).Returns(Guid.NewGuid());
         var service = new MarketInsightsService(snapshots.Object, queue.Object, currentUser.Object);

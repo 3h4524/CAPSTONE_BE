@@ -24,11 +24,13 @@ public sealed class RagService(
     IRagEmbeddingProvider embeddingProvider,
     IOptions<RagRetrievalOptions> retrievalOptions,
     IRagIngestionQueue ingestionQueue,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    IRagTokenizer ragTokenizer,
+    ReadOnlyAppDbContext? readDbContext = null)
     : IRagService
 {
-    private const int ChunkSize = 1400;
-    private const int ChunkOverlap = 200;
+    private const int ChunkTokenLimit = 400;
+    private const int ChunkTokenOverlap = 50;
     private const int MinimumEfSearch = 40;
     private const int MaximumEfSearch = 1000;
     private const int MaximumKnownItemSources = 5000;
@@ -109,7 +111,7 @@ public sealed class RagService(
             UpdatedAt = DateTime.UtcNow
         };
 
-        var chunks = SplitIntoChunks(normalizedContent, NormalizeContentType(request.ContentType)).ToArray();
+            var chunks = SplitIntoChunks(normalizedContent, NormalizeContentType(request.ContentType), ragTokenizer).ToArray();
         if (chunks.Length == 0)
             throw new ArgumentException("Document content cannot be empty after normalization.", nameof(request));
 
@@ -140,7 +142,7 @@ public sealed class RagService(
 
         try
         {
-            var chunks = SplitIntoChunks(document.IngestionContent, document.ContentType).ToArray();
+            var chunks = SplitIntoChunks(document.IngestionContent, document.ContentType, ragTokenizer).ToArray();
             if (chunks.Length == 0)
                 throw new InvalidOperationException("Document content cannot be empty after normalization.");
 
@@ -173,7 +175,7 @@ public sealed class RagService(
                     DocumentId = document.Id,
                     Content = content,
                     ChunkIndex = index,
-                    TokenCount = EstimateTokenCount(content),
+                    TokenCount = CountTokens(content, ragTokenizer),
                     Metadata = document.IngestionMetadata
                 };
                 var embedding = new RagEmbedding
@@ -626,7 +628,16 @@ public sealed class RagService(
             * (request.Platform is not null || request.Niche is not null || request.MinimumViralScore is not null ? 4 : 1));
         var queryVector = new Vector(await embeddingProvider.CreateEmbeddingAsync(request.Query, cancellationToken));
 
-        var query = dbContext.RagEmbeddings
+        // FAQ/policy cache generations change immediately on publish. Reading a lagging
+        // standby could otherwise populate the new cache generation with the old corpus.
+        var requiresFreshCorpus = request.VideoExperience is not null
+            || string.Equals(request.ContentType, "faq", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(request.ContentType, "policy", StringComparison.OrdinalIgnoreCase);
+        var searchDb = dbContext.RequiresPrimaryReads || requiresFreshCorpus ? dbContext : readDbContext ?? dbContext;
+        // Each retry owns a fresh transaction; vector and lexical reads stay on one connection.
+        return await searchDb.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+        var query = searchDb.RagEmbeddings
             .AsNoTracking()
             .Where(x => x.EmbeddingModel == embeddingProvider.ModelName
                 && x.Chunk.Document.Status == RagDocumentStatuses.Ready);
@@ -654,7 +665,7 @@ public sealed class RagService(
 
         // HNSW returns at most hnsw.ef_search rows (40 by default) and applies the WHERE filters after
         // the index scan, so the candidate count above was silently capped at 40 or fewer.
-        await using var searchScope = await BeginVectorSearchScopeAsync(candidateCount, settings, cancellationToken);
+        await using var searchScope = await BeginVectorSearchScopeAsync(searchDb, candidateCount, settings, cancellationToken);
 
         var vectorRows = await query
             .OrderBy(x => x.Embedding.CosineDistance(queryVector))
@@ -751,6 +762,7 @@ public sealed class RagService(
         return new SearchExecution(candidateCount, vectorCandidateCount, lexicalCandidateCount,
             candidatesBeforeMetadataFilter, metadataFilteredCandidateCount, thresholdRejectedCandidateCount,
             metadataMatchedCandidateCount, rerankedCandidateCount, finalCandidates);
+        });
     }
 
     public async Task<IReadOnlyList<RagAdminDocumentDto>> GetAdminDocumentsAsync(
@@ -951,21 +963,22 @@ public sealed class RagService(
     /// so the search opens its own one unless the caller already runs inside a transaction.
     /// </summary>
     private async Task<IDbContextTransaction?> BeginVectorSearchScopeAsync(
+        AppDbContext searchDb,
         int candidateCount,
         RagRetrievalOptions settings,
         CancellationToken cancellationToken)
     {
-        if (!dbContext.Database.IsNpgsql())
+        if (!searchDb.Database.IsNpgsql())
             return null;
 
-        var transaction = dbContext.Database.CurrentTransaction is null
-            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+        var transaction = searchDb.Database.CurrentTransaction is null
+            ? await searchDb.Database.BeginTransactionAsync(cancellationToken)
             : null;
         var efSearch = Math.Clamp(candidateCount, MinimumEfSearch, MaximumEfSearch);
         var setEfSearch = "SET LOCAL hnsw.ef_search = " + efSearch.ToString(CultureInfo.InvariantCulture);
-        await dbContext.Database.ExecuteSqlRawAsync(setEfSearch, cancellationToken);
+        await searchDb.Database.ExecuteSqlRawAsync(setEfSearch, cancellationToken);
         if (settings.UseIterativeIndexScan)
-            await dbContext.Database.ExecuteSqlRawAsync("SET LOCAL hnsw.iterative_scan = relaxed_order", cancellationToken);
+            await searchDb.Database.ExecuteSqlRawAsync("SET LOCAL hnsw.iterative_scan = relaxed_order", cancellationToken);
         return transaction;
     }
 
@@ -1014,7 +1027,7 @@ public sealed class RagService(
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    private static IEnumerable<string> SplitIntoChunks(string content, string contentType)
+    private static IEnumerable<string> SplitIntoChunks(string content, string contentType, IRagTokenizer tokenizer)
     {
         if (string.Equals(contentType, RagContentTypes.Policy, StringComparison.OrdinalIgnoreCase))
         {
@@ -1022,34 +1035,26 @@ public sealed class RagService(
                 .Where(section => !string.IsNullOrWhiteSpace(section));
             foreach (var section in sections)
             {
-                foreach (var chunk in SplitTextIntoChunks(section))
+                foreach (var chunk in SplitTextIntoChunks(section, tokenizer))
                     yield return chunk;
             }
 
             yield break;
         }
 
-        foreach (var chunk in SplitTextIntoChunks(content))
+        foreach (var chunk in SplitTextIntoChunks(content, tokenizer))
             yield return chunk;
     }
 
-    private static IEnumerable<string> SplitTextIntoChunks(string content)
+    internal static IEnumerable<string> SplitTextIntoChunks(string content, IRagTokenizer tokenizer)
     {
         var start = 0;
         while (start < content.Length)
         {
-            var length = Math.Min(ChunkSize, content.Length - start);
-            var end = start + length;
-            if (end < content.Length)
-            {
-                var boundary = content.LastIndexOfAny([' ', '\n', '.', ',', ';', ':'], end - 1, Math.Min(250, length));
-                if (boundary > start + ChunkSize / 2)
-                    end = boundary + 1;
-            }
-
+            var end = FindChunkEnd(content, start, ChunkTokenLimit, tokenizer);
             yield return content[start..end].Trim();
             if (end >= content.Length) yield break;
-            start = Math.Max(start + 1, end - ChunkOverlap);
+            start = FindOverlapStart(content, start, end, ChunkTokenOverlap, tokenizer);
         }
     }
 
@@ -1064,8 +1069,54 @@ public sealed class RagService(
             ? string.IsNullOrWhiteSpace(request.SourceUrl) ? sourceType : request.SourceUrl.Trim()
             : request.SourceId.Trim();
 
-    private static int EstimateTokenCount(string content) => Math.Max(1,
-        content.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length * 4 / 3);
+    internal static int CountTokens(string content, IRagTokenizer tokenizer) => tokenizer.CountTokens(content);
+
+    private static int FindChunkEnd(string content, int start, int tokenLimit, IRagTokenizer tokenizer)
+    {
+        var low = start + 1;
+        var high = content.Length;
+        var best = low;
+        while (low <= high)
+        {
+            var middle = low + (high - low) / 2;
+            if (tokenizer.CountTokens(content[start..middle]) <= tokenLimit)
+            {
+                best = middle;
+                low = middle + 1;
+            }
+            else
+                high = middle - 1;
+        }
+
+        if (best >= content.Length)
+            return content.Length;
+
+        var boundary = content.LastIndexOfAny([' ', '\n', '.', ',', ';', ':', '!', '?'], best - 1,
+            Math.Min(250, best - start));
+        return boundary > start ? boundary + 1 : best;
+    }
+
+    private static int FindOverlapStart(string content, int chunkStart, int chunkEnd, int tokenOverlap, IRagTokenizer tokenizer)
+    {
+        var low = chunkStart;
+        var high = chunkEnd - 1;
+        var best = chunkEnd - 1;
+        while (low <= high)
+        {
+            var middle = low + (high - low) / 2;
+            if (tokenizer.CountTokens(content[middle..chunkEnd]) <= tokenOverlap)
+            {
+                best = middle;
+                high = middle - 1;
+            }
+            else
+                low = middle + 1;
+        }
+
+        while (best < chunkEnd && best > chunkStart && !char.IsWhiteSpace(content[best - 1]))
+            best++;
+        return Math.Max(chunkStart + 1, Math.Min(best, chunkEnd - 1));
+    }
 
     private static string[] TokenizeQuery(string query) => query
         .Split([' ', ',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '/', '\\'], StringSplitOptions.RemoveEmptyEntries)

@@ -17,6 +17,7 @@ using APCS.Application.Features.DesignGeneration.Common;
 using APCS.Application.Features.Commerce;
 using APCS.Application.Features.Subscriptions;
 using APCS.Application.Features.Subscriptions.Common;
+using APCS.Application.Features.Shops;
 using APCS.Common.Constants;
 using APCS.Common.Extensions;
 using APCS.Domain.Entities;
@@ -32,6 +33,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Pgvector.EntityFrameworkCore;
 
 namespace APCS.Infrastructure;
@@ -210,6 +212,16 @@ public static class DependencyInjection
             .Bind(configuration.GetSection(EtsyOptions.SectionName));
         services.AddOptions<PrintifyOptions>()
             .Bind(configuration.GetSection(PrintifyOptions.SectionName));
+        services.AddOptions<InstagramOptions>()
+            .Bind(configuration.GetSection(InstagramOptions.SectionName));
+        services.AddHttpClient("InstagramGraph", (provider, client) =>
+        {
+            var options = provider.GetRequiredService<IOptions<InstagramOptions>>().Value;
+            client.BaseAddress = new Uri(options.GraphBaseUrl.EndsWith('/') ? options.GraphBaseUrl : $"{options.GraphBaseUrl}/");
+            client.Timeout = TimeSpan.FromSeconds(Math.Clamp(options.RequestTimeoutSeconds, 10, 300));
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("APCS-Instagram/1.0");
+        });
+        services.AddScoped<IInstagramPublishingService, InstagramPublishingService>();
         services.AddOptions<MarketResearchOptions>()
             .Bind(configuration.GetSection(MarketResearchOptions.SectionName))
             .ValidateDataAnnotations()
@@ -272,11 +284,22 @@ public static class DependencyInjection
             client.DefaultRequestHeaders.UserAgent.ParseAdd("APCS-Shop/1.0");
         });
         services.AddScoped<IMarketListingQueries, MarketListingQueries>();
+        services.AddScoped<IMarketListingReadQueries, MarketListingReadQueries>();
         services.AddScoped<IMarketResearchScheduleService, MarketResearchScheduleService>();
         services.AddScoped<IMarketInsightScheduleService, MarketInsightScheduleService>();
 
         var connectionString = configuration.GetRequiredConnectionStringValue(
             ConfigurationKeys.ConnectionStrings.DefaultConnection);
+        var replicationOptions = configuration.GetSection("Replication").Get<ReplicationHealthOptions>()
+            ?? new ReplicationHealthOptions();
+        var userReadConnection = PrepareReadConnection(configuration.GetConnectionString("ReadReplicaUser"), connectionString);
+        var analyticsReadConnection = PrepareReadConnection(configuration.GetConnectionString("ReadReplicaAnalytics"), connectionString);
+        services.AddKeyedSingleton<ReadReplicaDataSource>("UserReads", (_, _) => new ReadReplicaDataSource(
+            userReadConnection, replicationOptions.ReadLockTimeoutMilliseconds));
+        services.AddKeyedSingleton<ReadReplicaDataSource>("AnalyticsReads", (_, _) => new ReadReplicaDataSource(
+            analyticsReadConnection, replicationOptions.ReadLockTimeoutMilliseconds));
+        services.Configure<ReplicationHealthOptions>(configuration.GetSection("Replication:Health"));
+        services.AddHealthChecks().AddCheck<ReplicationHealthCheck>("postgresql", tags: ["ready"]);
         services.AddSingleton<APCS.Infrastructure.BackgroundServices.WorkflowActivitySignal>();
         services.AddSingleton<APCS.Infrastructure.BackgroundServices.MarketScheduleSignal>();
         services.AddSingleton<APCS.Infrastructure.BackgroundServices.StyleArtPresetTranslationSignal>();
@@ -289,9 +312,24 @@ public static class DependencyInjection
             .AddInterceptors(
                 provider.GetRequiredService<APCS.Infrastructure.Persistence.AfterCommitInterceptor>(),
                 provider.GetRequiredService<APCS.Infrastructure.Persistence.MediaJobQueuedInterceptor>()));
+        services.AddScoped<ReadOnlyAppDbContext>(provider => new ReadOnlyAppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>()
+                .UseNpgsql(provider.GetRequiredKeyedService<ReadReplicaDataSource>("UserReads").DataSource, npgsql => npgsql
+                    .UseVector()
+                    .EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null))
+                .AddInterceptors(new ReadRoutingMetrics("user", provider.GetRequiredService<ILogger<ReadRoutingMetrics>>()))
+                .Options));
+        services.AddScoped<AnalyticsDbContext>(provider => new AnalyticsDbContext(
+            new DbContextOptionsBuilder<AppDbContext>()
+                .UseNpgsql(provider.GetRequiredKeyedService<ReadReplicaDataSource>("AnalyticsReads").DataSource, npgsql => npgsql
+                    .UseVector()
+                    .EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null))
+                .AddInterceptors(new ReadRoutingMetrics("analytics", provider.GetRequiredService<ILogger<ReadRoutingMetrics>>()))
+                .Options));
 
         services.AddScoped<IOnboardingProgressRepository>(provider => new OnboardingProgressRepository(
             connectionString,
+            provider.GetRequiredKeyedService<ReadReplicaDataSource>("UserReads").DataSource,
             provider.GetRequiredService<ILogger<OnboardingProgressRepository>>()));
         services.AddRepositories();
         services.AddApplicationServices(configuration);
@@ -348,6 +386,8 @@ public static class DependencyInjection
     {
         services.AddScoped<IUnitOfWork>(provider => provider.GetRequiredService<AppDbContext>());
         services.AddScoped(typeof(IRepository<>), typeof(Repository<>));
+        services.AddScoped(typeof(IReadRepository<>), typeof(ReadRepository<>));
+        services.AddScoped(typeof(IAnalyticsRepository<>), typeof(AnalyticsRepository<>));
         services.AddScoped<IAuthTokenRepository, AuthTokenRepository>();
         services.AddScoped<IAccountRepository, AccountRepository>();
         services.AddScoped<ISubscriptionRepository, SubscriptionRepository>();
@@ -435,6 +475,7 @@ public static class DependencyInjection
             client.BaseAddress = new Uri(options.Endpoint);
             client.Timeout = TimeSpan.FromSeconds(60);
         });
+        services.AddSingleton<IRagTokenizer, RagTokenizer>();
         services.AddHttpClient<GeminiTextGenerationProvider>((provider, client) =>
         {
             var options = provider.GetRequiredService<IOptions<GeminiTextGenerationOptions>>().Value;
@@ -500,4 +541,15 @@ public static class DependencyInjection
 
     private static string FirstConfigured(params string?[] values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? string.Empty;
+
+    private static string PrepareReadConnection(string? configuredConnection, string primaryConnection)
+    {
+        var connection = new NpgsqlConnectionStringBuilder(
+            string.IsNullOrWhiteSpace(configuredConnection) ? primaryConnection : configuredConnection)
+        {
+            LoadBalanceHosts = true,
+            HostRecheckSeconds = 5
+        };
+        return connection.ConnectionString;
+    }
 }

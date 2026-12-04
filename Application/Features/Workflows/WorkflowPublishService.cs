@@ -38,6 +38,7 @@ public sealed class WorkflowPublishService(
     WorkflowRuntime runtime,
     IPrintifyService printify,
     IEtsyPublishingService etsy,
+    IInstagramPublishingService instagram,
     TimeProvider time,
     ILogger<WorkflowPublishService> logger,
     IListingPace? pace = null,
@@ -65,7 +66,7 @@ public sealed class WorkflowPublishService(
             .Where(node => node.Status == "running"
                 && (node.NodeType == WorkflowCapabilityRegistry.PrintifyStep
                     ? node.WorkflowRun.Status != "cancelled" && node.WorkflowRun.Status != "completed"
-                    : node.NodeType == "publish-etsy" && node.WorkflowRun.Status == "running"))
+                    : (node.NodeType == "publish-etsy" || node.NodeType == "publish-instagram") && node.WorkflowRun.Status == "running"))
             .Select(node => node.Id)
             .ToListAsync(cancellationToken);
 
@@ -102,7 +103,9 @@ public sealed class WorkflowPublishService(
             else
             outcome = snapshot.NodeType == "publish-printify"
                 ? await PrintifyAsync(snapshot.WorkflowRunId, snapshot.ProductId, snapshot.InputSnapshot, Source(snapshot.DefinitionSnapshot), snapshot.ProductType, current, cancellationToken)
-                : await EtsyAsync(snapshot.ProductId, snapshot.InputSnapshot, cancellationToken);
+                : snapshot.NodeType == "publish-etsy"
+                    ? await EtsyAsync(snapshot.ProductId, snapshot.InputSnapshot, cancellationToken)
+                    : await InstagramAsync(snapshot.ProductId, snapshot.InputSnapshot, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -345,6 +348,36 @@ public sealed class WorkflowPublishService(
         var listing = result.Value;
         return Outcome.Done(new PublishNodeState("done", EtsyListingId: listing.ListingId, EtsyUrl: listing.EditUrl,
             MediaAttached: listing.ImagesUploaded + (listing.VideoUploaded ? 1 : 0) + listing.FilesUploaded, Warnings: listing.Warnings));
+    }
+
+    private async Task<Outcome> InstagramAsync(Guid productId, string input, CancellationToken cancellationToken)
+    {
+        var config = WorkflowJson.Read<InstagramPublishConfig>(input);
+        if (config.Problem() is { } problem)
+            return Outcome.Fail(problem);
+        var draft = await etsy.GetDraftAsync(productId, cancellationToken);
+        if (draft.IsFailure) return Outcome.Fail(draft.Error.Message);
+        var image = draft.Value.Mockups.FirstOrDefault()?.PreviewUrl;
+        if (string.IsNullOrWhiteSpace(image)) return Outcome.Fail("Push to Instagram needs at least one approved mock-up image.");
+        var caption = string.IsNullOrWhiteSpace(config.Caption)
+            ? InstagramCaption(draft.Value.Description, draft.Value.Tags)
+            : config.Caption.Trim();
+        var published = await instagram.PublishImageAsync(image, caption, cancellationToken);
+        return published.IsFailure
+            ? Outcome.Fail(published.Error.Message)
+            : Outcome.Done(new PublishNodeState("done", EtsyListingId: published.Value.MediaId, EtsyUrl: published.Value.Permalink, MediaAttached: 1));
+    }
+
+    /// <summary>Uses Listing Content by default; the node caption is an intentional override.</summary>
+    internal static string InstagramCaption(string description, IReadOnlyList<string> tags)
+    {
+        var hashtags = tags
+            .Select(tag => new string(tag.Trim().Where(character => char.IsLetterOrDigit(character) || character == '_').ToArray()))
+            .Where(tag => tag.Length > 0)
+            .Select(tag => $"#{tag}")
+            .ToArray();
+        var caption = string.Join("\n\n", new[] { description.Trim(), string.Join(' ', hashtags) }.Where(x => x.Length > 0));
+        return caption.Length <= 2200 ? caption : caption[..2200].TrimEnd();
     }
 
     private static bool IsWaitingForRender(string json)

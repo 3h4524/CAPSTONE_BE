@@ -214,6 +214,52 @@ Restore with `deploy/scripts/restore-db.sh <prod|dev> <file.dump>` and
 
 ## Working against the shared dev database
 
+Optional read routing uses `ConnectionStrings__ReadReplicaUser` and
+`ConnectionStrings__ReadReplicaAnalytics`; omitted values use `DefaultConnection`.
+Business repositories stay on `AppDbContext`, including auth, writes and their response
+reloads. Explicit `IReadRepository<T>` and `IAnalyticsRepository<T>` queries opt into
+replica reads. Read contexts use singleton Npgsql multi-host pools
+with `PreferStandby`, host load balancing, and a five-second host-state cache.
+Standby preference is applied with `WithTargetSession` after `BuildMultiHost`,
+not as a connection-string setting passed to EF's implicit data-source builder.
+Include the primary in a read host list to allow fallback when standbys are unavailable.
+This does not promote a standby or retry every kind of SQL error on another server.
+Read-pool sessions set `default_transaction_read_only=on`, including primary fallback;
+this blocks bulk/raw writes which bypass EF `SaveChanges`. Market Insights uses the
+analytics pool. Replica connection limits apply per host and per pool, so include
+the writer, user-read and analytics pools of every API instance in capacity planning.
+
+Private VM addresses require VPC connectivity. For a developer laptop with gcloud
+authenticated and IAP access to the replica VMs' port 5432, run:
+
+```powershell
+./scripts/Start-ReplicaDev.ps1
+```
+
+The launcher opens local IAP tunnels on 15443 and 15444, overrides the two read
+connections only for that API process, and includes the configured primary as a
+fallback. It leaves `.env` unchanged and stops tunnels it owns when the launcher
+exits. Existing listeners on those ports are reused; database connectivity still
+needs verification. Each developer uses their own dev login from `.env`.
+Launching the API also starts its normal background workers on the shared dev database.
+`/health` is a host liveness check and does not verify PostgreSQL or read routing.
+`/health/ready` checks the writer and a selected connection from each read pool.
+It reports degraded when configured replicas fall back to primary or replay lag exceeds
+`Replication:Health:MaximumReplayGapBytes` (default 16 MiB). Its probe budget is
+`Replication:Health:TimeoutSeconds` (default 5). Missing optional replica settings
+are a healthy primary-only configuration. Configure monitoring to poll readiness;
+the check samples selected pool targets rather than enumerating every VM.
+
+The `APCS.Replication` meter exposes `database_read_commands_total`,
+`database_read_command_failures_total`, `database_read_command_duration_ms`,
+`database_read_probes_total` and `database_replica_replay_gap_bytes`. Command metrics
+are tagged with pool and selected host; readiness probes record standby/primary-fallback
+outcomes and a replay-byte gap against the writer's sampled WAL LSN. Replay-byte lag
+avoids treating an idle primary as lag simply because its last commit was long ago.
+Readiness also logs these observations without credentials. Attach a .NET metrics
+collector/exporter to consume the meter; these instruments do not themselves add a
+public metrics endpoint.
+
 - Every developer's API runs the same background services against the same rows. Claims are
   atomic, so two machines never process one job at once, but a job left unfinished by one machine
   for five minutes is resumed by another.

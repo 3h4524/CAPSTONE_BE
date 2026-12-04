@@ -11,22 +11,25 @@ namespace APCS.Infrastructure.Persistence.Repositories;
 public class Repository<TEntity>(AppDbContext dbContext) : IRepository<TEntity>
     where TEntity : class
 {
+    // Existing callers use these reads to make write decisions and mutate tracked entities.
+    // Replica reads must be explicitly requested through IReadRepository instead.
+    private readonly DbContext readContext = dbContext;
     /// <inheritdoc />
     public async Task<TEntity?> GetByIdAsync(object id, CancellationToken cancellationToken = default) =>
-        await dbContext.Set<TEntity>().FindAsync([id], cancellationToken);
+        await readContext.Set<TEntity>().FindAsync([id], cancellationToken);
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<TEntity>> GetAllAsync(CancellationToken cancellationToken = default) =>
-        await dbContext.Set<TEntity>().ToListAsync(cancellationToken);
+        await readContext.Set<TEntity>().AsNoTracking().ToListAsync(cancellationToken);
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<TEntity>> FindAsync(
         Expression<Func<TEntity, bool>> predicate,
         CancellationToken cancellationToken = default) =>
-        await dbContext.Set<TEntity>().Where(predicate).ToListAsync(cancellationToken);
+        await readContext.Set<TEntity>().AsTracking().Where(predicate).ToListAsync(cancellationToken);
 
     /// <inheritdoc />
-    public IQueryable<TEntity> Query() => dbContext.Set<TEntity>().AsNoTracking();
+    public IQueryable<TEntity> Query() => readContext.Set<TEntity>().AsNoTracking();
 
     /// <inheritdoc />
     public async Task AddAsync(TEntity entity, bool saveChange = false, CancellationToken cancellationToken = default)

@@ -15,7 +15,7 @@ public sealed class OpportunityService(
     IRepository<MarketOpportunityEvidence> evidence,
     IRepository<SellerOpportunity> sellerOpportunities,
     IRepository<MarketQueryObservation> queryObservations,
-    IMarketListingQueries listingQueries,
+    IMarketListingReadQueries listingQueries,
     IUnitOfWork unitOfWork,
     IMarketRadarAccess? access = null) : IOpportunityService
 {

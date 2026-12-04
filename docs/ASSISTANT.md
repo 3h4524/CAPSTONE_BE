@@ -20,6 +20,15 @@ The assistant, named Podi in the Podivo app, answers help questions from the RAG
 
 The request body carries `conversationId`, `message` and a `context` (route, open workflow, selected nodes and a bounded snapshot of the open canvas). Failures that happen before the stream starts return `ProblemDetails`; later failures arrive as an `error` event.
 
+RAG ingestion, corpus administration and assistant state transitions use the primary.
+Eligible uncached RAG searches use the user read pool. Vector and lexical candidates,
+their transaction and `SET LOCAL hnsw.*` settings share one connection; the complete
+search transaction is retried through the provider execution strategy. Searches stay
+on primary after scoped writes or inside an existing primary transaction. FAQ/policy
+searches also stay on primary so a newly invalidated cache generation cannot cache an
+old replica corpus; owner-scoped video experience retrieval uses primary for current
+approval/revocation state. This preserves the cache contract in ADR 0001.
+
 ### SSE events
 
 `conversation`, `delta`, `tool_started`, `tool_finished`, `citations`, `client_action`, `pending_action`, `choices`, `status`, then exactly one of `done` or `error`. `conversation` is always first and carries `conversationId`, `userMessageId` and `assistantMessageId`. `status` (`{ "state": "retrying", "retryInSeconds": 8 }`) is sent while the assistant waits before retrying a rate limited or busy model. Every event is `id: <Redis stream entry id>`, `event: <type>` and one `data:` line of camelCase JSON; the id is what a client sends back as `Last-Event-ID`.
