@@ -15,6 +15,8 @@ namespace APCS.Infrastructure.IntegrationTests;
 [TestClass]
 public sealed class ReplicaRoutingTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private static string ConnectionString()
     {
         var value = Environment.GetEnvironmentVariable("APCS_TEST_CONNECTION_STRING");
@@ -24,10 +26,10 @@ public sealed class ReplicaRoutingTests
         return value!;
     }
 
-    private static async Task<NpgsqlConnection> SessionAsync(Guid id, string name)
+    private static async Task<NpgsqlConnection> SessionAsync(Guid id, string name, CancellationToken cancellationToken)
     {
         var connection = new NpgsqlConnection(ConnectionString());
-        await connection.OpenAsync();
+        await connection.OpenAsync(cancellationToken);
         try
         {
             await using var schema = new NpgsqlCommand("""
@@ -41,7 +43,7 @@ public sealed class ReplicaRoutingTests
                 """, connection);
             schema.Parameters.AddWithValue("id", id);
             schema.Parameters.AddWithValue("name", name);
-            await schema.ExecuteNonQueryAsync();
+            await schema.ExecuteNonQueryAsync(cancellationToken);
             return connection;
         }
         catch { await connection.DisposeAsync(); throw; }
@@ -53,73 +55,77 @@ public sealed class ReplicaRoutingTests
     [TestMethod]
     public async Task AccountMutationAndWorkflowStyleLoad_SaveOnPrimary_EvenWithStaleReplica()
     {
+        var cancellationToken = TestContext.CancellationToken;
         var id = Guid.NewGuid();
-        await using var primarySession = await SessionAsync(id, "Primary current");
-        await using var replicaSession = await SessionAsync(id, "Replica stale");
+        await using var primarySession = await SessionAsync(id, "Primary current", cancellationToken);
+        await using var replicaSession = await SessionAsync(id, "Replica stale", cancellationToken);
         await using var primary = new AppDbContext(Options(primarySession));
         await using var replica = new ReadOnlyAppDbContext(Options(replicaSession));
         var reads = new ReadRepository<User>(primary, replica);
-        Assert.AreEqual("Replica stale", (await reads.Query().SingleAsync()).FullName);
+        Assert.AreEqual("Replica stale", (await reads.Query().SingleAsync(cancellationToken)).FullName);
         var accounts = new AccountRepository(primary);
         var service = new AccountService(accounts, new PasswordHasher<User>(), TimeProvider.System);
-        Assert.IsTrue(await service.ConfirmEmailAsync(id, DateTimeOffset.UtcNow));
-        Assert.IsTrue(await service.UpdatePasswordAsync(id, "Synthetic-Password-123!"));
-        await primary.SaveChangesAsync();
+        Assert.IsTrue(await service.ConfirmEmailAsync(id, DateTimeOffset.UtcNow, cancellationToken));
+        Assert.IsTrue(await service.UpdatePasswordAsync(id, "Synthetic-Password-123!", cancellationToken));
+        await primary.SaveChangesAsync(cancellationToken);
         primary.ChangeTracker.Clear();
-        var saved = await accounts.GetByIdAsync(id);
+        var saved = await accounts.GetByIdAsync(id, cancellationToken);
         Assert.IsTrue(saved!.EmailVerified);
         Assert.AreEqual("active", saved.AccountStatus);
         Assert.AreNotEqual("original-hash", saved.PasswordHash);
         Assert.AreEqual("Primary current", saved.FullName);
-        Assert.AreEqual("Primary current", (await reads.Query().SingleAsync()).FullName, "Reads after a write must stay on primary.");
+        Assert.AreEqual("Primary current", (await reads.Query().SingleAsync(cancellationToken)).FullName, "Reads after a write must stay on primary.");
         saved.FullName = "Workflow mutation";
-        await primary.SaveChangesAsync();
+        await primary.SaveChangesAsync(cancellationToken);
         primary.ChangeTracker.Clear();
-        Assert.AreEqual("Workflow mutation", (await accounts.GetByIdAsync(id))!.FullName);
-        Assert.AreEqual("Replica stale", (await replica.Users.AsNoTracking().SingleAsync()).FullName);
+        Assert.AreEqual("Workflow mutation", (await accounts.GetByIdAsync(id, cancellationToken))!.FullName);
+        Assert.AreEqual("Replica stale", (await replica.Users.AsNoTracking().SingleAsync(cancellationToken)).FullName);
     }
 
     [TestMethod]
     public async Task Transaction_ReadRepository_UsesPrimaryAndRollsBackTogether()
     {
+        var cancellationToken = TestContext.CancellationToken;
         var id = Guid.NewGuid();
-        await using var primarySession = await SessionAsync(id, "Primary");
-        await using var replicaSession = await SessionAsync(id, "Replica");
+        await using var primarySession = await SessionAsync(id, "Primary", cancellationToken);
+        await using var replicaSession = await SessionAsync(id, "Replica", cancellationToken);
         await using var primary = new AppDbContext(Options(primarySession));
         await using var replica = new ReadOnlyAppDbContext(Options(replicaSession));
         var reads = new ReadRepository<User>(primary, replica);
-        await using (var transaction = await primary.Database.BeginTransactionAsync())
+        await using (var transaction = await primary.Database.BeginTransactionAsync(cancellationToken))
         {
-            Assert.AreEqual("Primary", (await reads.Query().SingleAsync()).FullName);
-            var user = await new Repository<User>(primary).GetByIdAsync(id);
+            Assert.AreEqual("Primary", (await reads.Query().SingleAsync(cancellationToken)).FullName);
+            var user = await new Repository<User>(primary).GetByIdAsync(id, cancellationToken);
             user!.FullName = "Uncommitted";
-            await primary.SaveChangesAsync();
-            Assert.AreEqual("Uncommitted", (await reads.Query().SingleAsync()).FullName);
-            await transaction.RollbackAsync();
+            await primary.SaveChangesAsync(cancellationToken);
+            Assert.AreEqual("Uncommitted", (await reads.Query().SingleAsync(cancellationToken)).FullName);
+            await transaction.RollbackAsync(cancellationToken);
         }
         primary.ChangeTracker.Clear();
-        Assert.AreEqual("Primary", (await reads.Query().SingleAsync()).FullName);
+        Assert.AreEqual("Primary", (await reads.Query().SingleAsync(cancellationToken)).FullName);
     }
 
     [TestMethod]
     public async Task FindAsync_ReturnsPrimaryTrackedEntities_WithoutDuplicateTracking()
     {
+        var cancellationToken = TestContext.CancellationToken;
         var id = Guid.NewGuid();
-        await using var session = await SessionAsync(id, "Original");
+        await using var session = await SessionAsync(id, "Original", cancellationToken);
         await using var primary = new AppDbContext(Options(session));
         var repository = new Repository<User>(primary);
-        var tracked = await repository.GetByIdAsync(id);
-        var found = (await repository.FindAsync(user => user.Id == id)).Single();
+        var tracked = await repository.GetByIdAsync(id, cancellationToken);
+        var found = (await repository.FindAsync(user => user.Id == id, cancellationToken)).Single();
         Assert.AreSame(tracked, found);
         found.FullName = "Updated";
-        await repository.UpdateAsync(found, true);
+        await repository.UpdateAsync(found, true, cancellationToken);
         primary.ChangeTracker.Clear();
-        Assert.AreEqual("Updated", (await repository.GetByIdAsync(id))!.FullName);
+        Assert.AreEqual("Updated", (await repository.GetByIdAsync(id, cancellationToken))!.FullName);
     }
 
     [TestMethod]
     public async Task PrimaryFallback_ReadPool_RejectsBulkWrites()
     {
+        var cancellationToken = TestContext.CancellationToken;
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:DefaultConnection"] = ConnectionString(),
@@ -135,7 +141,7 @@ public sealed class ReplicaRoutingTests
         try
         {
             // WHERE false guarantees no public rows change even if the protection regresses.
-            await reads.Users.Where(user => false).ExecuteUpdateAsync(s => s.SetProperty(user => user.FullName, "never-written"));
+            await reads.Users.Where(user => false).ExecuteUpdateAsync(s => s.SetProperty(user => user.FullName, "never-written"), cancellationToken);
             Assert.Fail("A read pool must reject UPDATE even when routed to primary.");
         }
         catch (PostgresException error) { Assert.AreEqual("25006", error.SqlState); }

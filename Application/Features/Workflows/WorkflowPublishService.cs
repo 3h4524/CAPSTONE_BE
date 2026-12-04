@@ -430,7 +430,7 @@ public sealed class WorkflowPublishService(
             return Outcome.Fail(problem);
         var draft = await etsy.GetDraftAsync(productId, cancellationToken);
         if (draft.IsFailure) return Outcome.Fail(draft.Error.Message);
-        var image = draft.Value.Mockups.FirstOrDefault()?.PreviewUrl;
+        var image = draft.Value.Mockups.Count > 0 ? draft.Value.Mockups[0].PreviewUrl : null;
         if (string.IsNullOrWhiteSpace(image)) return Outcome.Fail("Push to Instagram needs at least one approved mock-up image.");
         var caption = string.IsNullOrWhiteSpace(config.Caption)
             ? InstagramCaption(draft.Value.Description, draft.Value.Tags)

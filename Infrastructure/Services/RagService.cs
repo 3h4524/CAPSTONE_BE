@@ -975,8 +975,9 @@ public sealed class RagService(
             ? await searchDb.Database.BeginTransactionAsync(cancellationToken)
             : null;
         var efSearch = Math.Clamp(candidateCount, MinimumEfSearch, MaximumEfSearch);
-        var setEfSearch = "SET LOCAL hnsw.ef_search = " + efSearch.ToString(CultureInfo.InvariantCulture);
-        await searchDb.Database.ExecuteSqlRawAsync(setEfSearch, cancellationToken);
+        await searchDb.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT set_config('hnsw.ef_search', {efSearch.ToString(CultureInfo.InvariantCulture)}, true)",
+            cancellationToken);
         if (settings.UseIterativeIndexScan)
             await searchDb.Database.ExecuteSqlRawAsync("SET LOCAL hnsw.iterative_scan = relaxed_order", cancellationToken);
         return transaction;

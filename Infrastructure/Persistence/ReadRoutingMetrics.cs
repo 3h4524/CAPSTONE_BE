@@ -15,7 +15,7 @@ internal sealed class ReadRoutingMetrics(string pool, ILogger<ReadRoutingMetrics
     internal static readonly Counter<long> Probes = Meter.CreateCounter<long>("database_read_probes_total");
     internal static readonly Histogram<double> ReplayGap = Meter.CreateHistogram<double>("database_replica_replay_gap_bytes", "By");
 
-    private string Endpoint(DbCommand command)
+    private static string Endpoint(DbCommand command)
     {
         if (command.Connection is not NpgsqlConnection connection)
             return "unknown";
