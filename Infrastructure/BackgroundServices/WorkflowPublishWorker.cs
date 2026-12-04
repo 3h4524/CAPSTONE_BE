@@ -21,6 +21,7 @@ public sealed class WorkflowPublishWorker(
     ILogger<WorkflowPublishWorker> logger,
     WorkflowActivitySignal? activity = null) : BackgroundService
 {
+    private const int MaxConcurrentPublishes = 3;
     private static readonly TimeSpan RecoverEvery = TimeSpan.FromMinutes(5);
 
     /// <summary>
@@ -37,6 +38,12 @@ public sealed class WorkflowPublishWorker(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _ = RecoverAsync(stoppingToken);
+        var consumers = Enumerable.Range(0, MaxConcurrentPublishes).Select(_ => ConsumeAsync(stoppingToken));
+        await Task.WhenAll(consumers);
+    }
+
+    private async Task ConsumeAsync(CancellationToken stoppingToken)
+    {
         while (!stoppingToken.IsCancellationRequested)
         {
             Guid nodeRunId;

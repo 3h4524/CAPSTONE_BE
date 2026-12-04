@@ -46,4 +46,27 @@ public sealed class RagLexicalQueryTests
     {
         RagService.BuildAnyTermTsQuery(["the", "&", "a"]).Should().BeNull();
     }
+
+    [TestMethod]
+    public void SplitTextIntoChunks_UsesTokenLimitInsteadOfCharacterLimit()
+    {
+        var content = string.Join(' ', Enumerable.Range(1, 500).Select(index => $"word{index}"));
+        var tokenizer = new RagTokenizer();
+
+        var chunks = RagService.SplitTextIntoChunks(content, tokenizer).ToArray();
+
+        chunks.Should().HaveCountGreaterThan(1);
+        chunks.Select(chunk => RagService.CountTokens(chunk, tokenizer)).Should().AllSatisfy(count => count.Should().BeLessThanOrEqualTo(400));
+        chunks[0].Should().Contain("word1");
+        chunks[1].Should().Contain("word");
+    }
+
+    [TestMethod]
+    public void CountTokens_CountsWordsNumbersAndPunctuationConsistently()
+    {
+        var tokenizer = new RagTokenizer();
+
+        RagService.CountTokens("Hello, RAG 2.0!", tokenizer)
+            .Should().Be(tokenizer.CountTokens("Hello, RAG 2.0!"));
+    }
 }

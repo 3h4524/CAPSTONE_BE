@@ -110,6 +110,9 @@ public sealed class WorkflowGraphValidator(WorkflowCapabilityRegistry registry, 
             if (definition.Nodes.SingleOrDefault(x => x.Type == "publish-etsy") is { } etsyNode
                 && WorkflowJson.Config<EtsyPublishConfig>(etsyNode).Problem() is { } etsyProblem)
                 return Error.Validation(etsyProblem);
+            if (definition.Nodes.SingleOrDefault(x => x.Type == "publish-instagram") is { } instagramNode
+                && WorkflowJson.Config<InstagramPublishConfig>(instagramNode).Problem() is { } instagramProblem)
+                return Error.Validation(instagramProblem);
         }
         catch (JsonException) { return Error.Validation("Invalid node configuration."); }
         return null;

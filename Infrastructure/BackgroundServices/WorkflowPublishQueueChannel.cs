@@ -10,7 +10,7 @@ namespace APCS.Infrastructure.BackgroundServices;
 /// </summary>
 public sealed class WorkflowPublishQueueChannel(WorkflowActivitySignal? activity = null) : IWorkflowPublishQueue
 {
-    private readonly Channel<Guid> channel = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<Guid> channel = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions { SingleReader = false });
 
     // A step already waiting (or waiting out a delay) is not added twice.
     private readonly ConcurrentDictionary<Guid, byte> waiting = new();

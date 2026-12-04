@@ -10,7 +10,7 @@ public interface IRepository<TEntity>
     where TEntity : class
 {
     /// <summary>
-    /// Finds an entity by its primary key.
+    /// Finds a tracked entity by its primary key on the primary database.
     /// </summary>
     /// <param name="id">The primary key value.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
@@ -23,7 +23,7 @@ public interface IRepository<TEntity>
     Task<IReadOnlyList<TEntity>> GetAllAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Finds every entity matching the given predicate.
+    /// Finds tracked entities on the primary database, suitable for a subsequent update.
     /// </summary>
     /// <param name="predicate">The filter to apply.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
@@ -32,7 +32,7 @@ public interface IRepository<TEntity>
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Starts an untracked query over the entity set.
+    /// Starts an untracked query on the primary database. Use IReadRepository only when stale reads are acceptable.
     /// </summary>
     IQueryable<TEntity> Query();
 

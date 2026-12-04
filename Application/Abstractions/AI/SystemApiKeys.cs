@@ -8,15 +8,18 @@ public static class SystemApiKeyProviders
 
     /// <summary>MiniMax, for AI video shots.</summary>
     public const string MiniMax = "minimax";
+    /// <summary>Instagram Graph API system-user tokens.</summary>
+    public const string Instagram = "instagram";
 
     /// <summary>Every provider, in the order an Admin sees them.</summary>
-    public static readonly IReadOnlyList<string> All = [Ideogram, MiniMax];
+    public static readonly IReadOnlyList<string> All = [Ideogram, MiniMax, Instagram];
 
     /// <summary>The name an Admin reads.</summary>
     public static string DisplayName(string provider) => provider switch
     {
         Ideogram => "Ideogram",
         MiniMax => "MiniMax",
+        Instagram => "Instagram",
         _ => provider,
     };
 }

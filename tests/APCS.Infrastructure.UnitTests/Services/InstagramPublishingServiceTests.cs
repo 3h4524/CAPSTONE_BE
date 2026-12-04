@@ -1,0 +1,136 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Json;
+using APCS.Application.Abstractions.AI;
+using APCS.Infrastructure.Options;
+using APCS.Infrastructure.Services;
+using FluentAssertions;
+using Microsoft.Extensions.Options;
+using Moq;
+using APCS.Infrastructure.UnitTests.TestSupport;
+
+namespace APCS.Infrastructure.UnitTests.Services;
+
+[TestClass]
+public sealed class InstagramPublishingServiceTests
+{
+    public TestContext TestContext { get; set; } = null!;
+
+    private const string AccountId = "ig-account-123";
+    private const string Token = "system-user-token";
+    private const string ImageUrl = "https://cdn.example.test/product.png";
+
+    [TestMethod]
+    public async Task PublishImageAsync_WhenMetaAcceptsImage_CreatesContainerThenPublishesWithTokenAndCaption()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        var requests = new ConcurrentQueue<HttpRequestMessage>();
+        using var handler = new Handler(requests, request => request.RequestUri!.AbsolutePath.EndsWith("/media", StringComparison.Ordinal)
+            ? JsonResponse("{\"id\":\"container-1\"}")
+            : JsonResponse("{\"id\":\"media-1\",\"permalink\":\"https://instagram.com/p/media-1\"}"));
+        var service = Create(handler);
+
+        var result = await service.PublishImageAsync(ImageUrl, "A caption #tag", cancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.MediaId.Should().Be("media-1");
+        result.Value.Permalink.Should().Be("https://instagram.com/p/media-1");
+        requests.Should().HaveCount(2);
+        var create = await requests.ElementAt(0).Content!.ReadAsStringAsync(cancellationToken);
+        create.Should().Contain("image_url=https%3A%2F%2Fcdn.example.test%2Fproduct.png");
+        create.Should().Contain("caption=A+caption+%23tag");
+        create.Should().Contain("access_token=system-user-token");
+        requests.ElementAt(1).RequestUri!.AbsolutePath.Should().EndWith("/ig-account-123/media_publish");
+        (await requests.ElementAt(1).Content!.ReadAsStringAsync(cancellationToken)).Should().Contain("creation_id=container-1");
+    }
+
+    [TestMethod]
+    public async Task PublishImageAsync_WhenCaptionIsNull_SendsAnEmptyCaption()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        var requests = new ConcurrentQueue<HttpRequestMessage>();
+        using var handler = new Handler(requests, request => request.RequestUri!.AbsolutePath.EndsWith("/media", StringComparison.Ordinal)
+            ? JsonResponse("{\"id\":\"container-1\"}")
+            : JsonResponse("{\"id\":\"media-1\"}"));
+        var service = Create(handler);
+
+        var result = await service.PublishImageAsync(ImageUrl, null, cancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        var body = await requests.ElementAt(0).Content!.ReadAsStringAsync(cancellationToken);
+        body.Should().Contain("caption=");
+    }
+
+    [TestMethod]
+    public async Task PublishImageAsync_WhenContainerCreationFails_DoesNotPublish()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        var requests = new ConcurrentQueue<HttpRequestMessage>();
+        using var handler = new Handler(requests, _ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = JsonContent.Create(new { error = new { message = "invalid image" } })
+        });
+        var service = Create(handler);
+
+        var result = await service.PublishImageAsync(ImageUrl, "caption", cancellationToken);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error.Code.Should().Be("instagram.container_failed");
+        requests.Should().HaveCount(1);
+    }
+
+    [TestMethod]
+    public async Task PublishImageAsync_WhenNoInstagramKeyIsAvailable_ReturnsConflictWithoutCallingMeta()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        using var handler = new Handler([], _ => throw new InvalidOperationException("Meta must not be called"));
+        var pool = SystemApiKeyTestPools.Create([]);
+        var service = Create(handler, pool);
+
+        var result = await service.PublishImageAsync(ImageUrl, "caption", cancellationToken);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error.Code.Should().Be("instagram.key_unavailable");
+    }
+
+    [TestMethod]
+    public async Task PublishImageAsync_WhenImageUrlIsNotAbsolute_RejectsBeforeAcquiringKey()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        var pool = new Mock<ISystemApiKeyPool>(MockBehavior.Strict);
+        using var handler = new Handler([], _ => throw new InvalidOperationException("Meta must not be called"));
+        var service = Create(handler, pool.Object);
+
+        var result = await service.PublishImageAsync("not-a-public-url", "caption", cancellationToken);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error.Code.Should().Be("validation.failed");
+        pool.Verify(x => x.AcquireAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static InstagramPublishingService Create(HttpMessageHandler handler, ISystemApiKeyPool? pool = null)
+    {
+        var client = new HttpClient(handler) { BaseAddress = new Uri("https://graph.facebook.com/v27.0/") };
+        var clients = new Mock<IHttpClientFactory>();
+        clients.Setup(x => x.CreateClient("InstagramGraph")).Returns(client);
+        pool ??= SystemApiKeyTestPools.Create([
+            SystemApiKeyTestPools.Provider(SystemApiKeyProviders.Instagram, [Token], concurrency: 3)]);
+        return new InstagramPublishingService(clients.Object,
+            Microsoft.Extensions.Options.Options.Create(new InstagramOptions { AccountId = AccountId }), pool);
+    }
+
+    private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+    };
+
+    private sealed class Handler(ConcurrentQueue<HttpRequestMessage> requests, Func<HttpRequestMessage, HttpResponseMessage> response)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            requests.Enqueue(request);
+            return Task.FromResult(response(request));
+        }
+    }
+}

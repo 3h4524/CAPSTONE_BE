@@ -21,7 +21,9 @@ public sealed class BlocklistMatcher
 {
     public const string BlockSeverity = "block";
 
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(250);
+    // The administrator-managed list can contain many alternatives; allow the combined expression enough time to
+    // inspect a deliberately obfuscated word without treating a normal request as an unmatched timeout.
+    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(2);
     private const RegexOptions Options = RegexOptions.CultureInvariant | RegexOptions.Compiled;
 
     private readonly ModerationTermEntry[] terms;

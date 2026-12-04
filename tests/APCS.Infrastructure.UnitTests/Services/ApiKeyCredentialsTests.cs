@@ -25,6 +25,7 @@ public sealed class ApiKeyCredentialsTests
     [DataRow("minimax", "https://api.minimax.io/v1/models")]
     [DataRow("replicate", "https://api.replicate.com/v1/account")]
     [DataRow("printify", "https://api.printify.com/v1/shops.json")]
+    [DataRow("instagram", "https://graph.facebook.com/v27.0/me?fields=id")]
     public async Task Validation_UsesFixedEndpointAndBearerWithoutRequestBody(string provider, string endpoint)
     {
         using var handler = new Handler(request =>

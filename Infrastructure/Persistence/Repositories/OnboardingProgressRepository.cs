@@ -7,7 +7,10 @@ using NpgsqlTypes;
 namespace APCS.Infrastructure.Persistence.Repositories;
 
 /// <summary>Reads and writes <c>user_onboarding_progress</c> and the checklist signals with plain SQL: the progress table is added by a Flyway migration, not scaffolded.</summary>
-public sealed class OnboardingProgressRepository(string connectionString, ILogger logger) : IOnboardingProgressRepository
+public sealed class OnboardingProgressRepository(
+    string primaryConnectionString,
+    NpgsqlDataSource readDataSource,
+    ILogger<OnboardingProgressRepository> logger) : IOnboardingProgressRepository
 {
     private const string UndefinedTable = "42P01";
 
@@ -17,8 +20,7 @@ public sealed class OnboardingProgressRepository(string connectionString, ILogge
     {
         try
         {
-            await using var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync(cancellationToken);
+            await using var connection = await OpenReadAsync(cancellationToken);
             await using var command = new NpgsqlCommand(
                 """
                 SELECT guide_progress::text, checklist_dismissed
@@ -37,6 +39,8 @@ public sealed class OnboardingProgressRepository(string connectionString, ILogge
                 reader.GetString(0),
                 JsonOptions) ?? new Dictionary<string, GuideProgress>(StringComparer.Ordinal);
 
+            LogReadEndpoint(connection, nameof(GetAsync));
+
             return new OnboardingProgressState(guideProgress, reader.GetBoolean(1));
         }
         catch (PostgresException exception) when (exception.SqlState == UndefinedTable)
@@ -50,7 +54,7 @@ public sealed class OnboardingProgressRepository(string connectionString, ILogge
     {
         try
         {
-            await using var connection = new NpgsqlConnection(connectionString);
+            await using var connection = new NpgsqlConnection(primaryConnectionString);
             await connection.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand(
                 """
@@ -80,8 +84,7 @@ public sealed class OnboardingProgressRepository(string connectionString, ILogge
 
     public async Task<OnboardingSignals> GetSignalsAsync(Guid userId, CancellationToken cancellationToken)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await OpenReadAsync(cancellationToken);
         await using var command = new NpgsqlCommand(
             """
             SELECT
@@ -103,10 +106,23 @@ public sealed class OnboardingProgressRepository(string connectionString, ILogge
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
 
+        LogReadEndpoint(connection, nameof(GetSignalsAsync));
+
         return new OnboardingSignals(
             reader.GetBoolean(0),
             reader.GetBoolean(1),
             reader.GetBoolean(2),
             reader.GetBoolean(3));
     }
+
+    private async Task<NpgsqlConnection> OpenReadAsync(CancellationToken cancellationToken)
+    {
+        var connection = await readDataSource.OpenConnectionAsync(cancellationToken);
+        return connection;
+    }
+
+    private void LogReadEndpoint(NpgsqlConnection connection, string operation) =>
+        logger.LogInformation(
+            "Database read completed Pool=UserReads Endpoint={Endpoint} Operation={Operation}",
+            $"{connection.Host}:{connection.Port}", operation);
 }

@@ -179,7 +179,14 @@ app.MapHub<SupportHub>("/hubs/support").DisableRateLimiting();
 app.MapHub<NotificationHub>("/hubs/notification").DisableRateLimiting();
 app.MapHub<WorkflowHub>("/hubs/workflow").DisableRateLimiting();
 app.MapControllers();
-app.MapHealthChecks("/health").DisableRateLimiting();
+app.MapHealthChecks("/health", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    Predicate = _ => false
+}).DisableRateLimiting();
+app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("ready")
+}).DisableRateLimiting();
 
 app.Run();
 

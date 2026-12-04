@@ -22,6 +22,7 @@ public sealed class ApiKeyCredentials(IDataProtectionProvider protection, IHttpC
             // and works without credits.
             "ideogram" => "https://api.ideogram.ai/v2/image/generate/ideogram-4-transparent?dry_run=true",
             "printify" => "https://api.printify.com/v1/shops.json",
+            "instagram" => "https://graph.facebook.com/v27.0/me?fields=id",
             _ => null
         };
         if (url is null) return false;
