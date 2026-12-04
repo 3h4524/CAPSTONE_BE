@@ -15,6 +15,8 @@ namespace APCS.Application.UnitTests.Features.Entitlements;
 [TestClass]
 public sealed class PlanEntitlementServiceTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private static readonly Guid UserId = SubscriptionTestData.UserId;
 
     private readonly Mock<IUsageAllowanceService> allowances = new();
@@ -166,8 +168,12 @@ public sealed class PlanEntitlementServiceTests
     public async Task GetAsync_DuringATrial_AGrantDoesNotBringBackWhatTrialsLeaveOut()
     {
         var trial = Trial(CreatePlan());
+        var catalog = new TestFeatureCatalog(FeatureCatalogEntry.Defaults
+            .Select(entry => entry.Code == PlanFeatures.AiVideo ? entry with { TrialAvailable = false } : entry)
+            .ToList());
 
-        var entitlements = await CreateService(trial, grants: Kept(trial, PlanFeatures.AiVideo)).GetAsync(UserId);
+        var entitlements = await CreateService(trial, catalog: catalog, grants: Kept(trial, PlanFeatures.AiVideo))
+            .GetAsync(UserId, TestContext.CancellationToken);
 
         entitlements.IsEnabled(PlanFeatures.AiVideo).Should().BeFalse();
     }
@@ -190,7 +196,7 @@ public sealed class PlanEntitlementServiceTests
     }
 
     [TestMethod]
-    public async Task GetAsync_DuringATrial_LeavesOutTheAiVideoToolsAndRunsThreeProducts()
+    public async Task GetAsync_DuringATrial_IncludesProFeaturesAndRunsThreeProducts()
     {
         var plan = CreatePlan(
             new PlanFeature { FeatureCode = PlanFeatures.AiVideo, IsEnabled = true },
@@ -202,8 +208,8 @@ public sealed class PlanEntitlementServiceTests
         var entitlements = await service.GetAsync(UserId);
 
         entitlements.IsTrial.Should().BeTrue();
-        entitlements.IsEnabled(PlanFeatures.AiVideo).Should().BeFalse();
-        entitlements.IsEnabled(PlanFeatures.StudioKeyframe).Should().BeFalse();
+        entitlements.IsEnabled(PlanFeatures.AiVideo).Should().BeTrue("the trial includes the selected Pro plan's AI video feature");
+        entitlements.IsEnabled(PlanFeatures.StudioKeyframe).Should().BeTrue("the trial includes the selected Pro plan's studio keyframe feature");
         entitlements.IsEnabled(PlanFeatures.AllVideoFormats).Should().BeTrue("the trial keeps landscape standard videos");
         entitlements.MaxBatchSize.Should().Be(3);
         entitlements.MaxConcurrentJobs.Should().Be(1);
@@ -312,12 +318,13 @@ public sealed class PlanEntitlementServiceTests
     }
 
     [TestMethod]
-    public async Task RequireDailyCapacityAsync_OnFreeOrDuringATrial_LeavesItToTheAllowances()
+    public async Task RequireDailyCapacityAsync_OnFreeBypassesIt_ButTrialUsesThePlanSafetyCap()
     {
         var plan = CreatePlan(new PlanFeature { FeatureCode = PlanFeatures.DailyMockupCap, IsEnabled = true, LimitValue = 4 });
 
-        (await CreateService(Trial(plan), mockupsRenderedToday: 10).RequireDailyCapacityAsync(UserId, PlanFeatures.DailyMockupCap))
-            .IsSuccess.Should().BeTrue();
+        var trialAtCap = await CreateService(Trial(plan), mockupsRenderedToday: 10)
+            .RequireDailyCapacityAsync(UserId, PlanFeatures.DailyMockupCap, cancellationToken: TestContext.CancellationToken);
+        trialAtCap.Error.Code.Should().Be("Plan.DailyCapReached");
         (await CreateService(null, mockupsRenderedToday: 10).RequireDailyCapacityAsync(UserId, PlanFeatures.DailyMockupCap))
             .IsSuccess.Should().BeTrue();
     }

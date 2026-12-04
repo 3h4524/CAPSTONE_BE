@@ -14,6 +14,12 @@ internal static class SubscriptionErrors
     public static Error PlanNotFound() =>
         Error.NotFound(ErrorCodes.SubscriptionPlanNotFound, "The selected plan could not be found.");
 
+    public static Error PlanNotOnSale() =>
+        new(
+            ErrorCodes.SubscriptionPlanNotOnSale,
+            "This plan is no longer on sale. Choose an available plan instead.",
+            ErrorType.Validation);
+
     public static Error AnnualNotAvailable() =>
         // Validation (400), not NotFound/Conflict: the plan exists, the request is just asking
         // for a billing cycle this plan does not offer.

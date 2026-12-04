@@ -24,7 +24,7 @@ public sealed class MockupTemplatePrintifyLinkRepository(AppDbContext db, ILogge
         {
             var connection = await OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand("""
-                SELECT mockup_template_id, blueprint_id, blueprint_title, blueprint_image_url, print_provider_id, print_provider_title, default_sizes
+                SELECT mockup_template_id, blueprint_id, blueprint_title, blueprint_image_url, print_provider_id, print_provider_title, default_sizes, embroidered
                 FROM public.mockup_template_printify_links WHERE mockup_template_id = ANY(@ids)
                 """, connection, CurrentTransaction());
             command.Parameters.AddWithValue("ids", templateIds.ToArray());
@@ -36,7 +36,8 @@ public sealed class MockupTemplatePrintifyLinkRepository(AppDbContext db, ILogge
                     reader.IsDBNull(3) ? null : reader.GetString(3),
                     reader.IsDBNull(4) ? null : reader.GetInt64(4),
                     reader.IsDBNull(5) ? null : reader.GetString(5),
-                    reader.GetFieldValue<string[]>(6));
+                    reader.GetFieldValue<string[]>(6),
+                    reader.GetBoolean(7));
                 links[link.TemplateId] = link;
             }
         }

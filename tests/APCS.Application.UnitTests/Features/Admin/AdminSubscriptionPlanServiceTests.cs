@@ -85,7 +85,7 @@ public sealed class AdminSubscriptionPlanServiceTests
     {
         var plansRepo = new Mock<IPlanRepository>();
         plansRepo.Setup(r => r.IsNameOrTierTakenAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         var unitOfWork = new Mock<IUnitOfWork>();
         var service = CreateService(plansRepo, unitOfWork: unitOfWork);
@@ -113,7 +113,7 @@ public sealed class AdminSubscriptionPlanServiceTests
     {
         var plansRepo = new Mock<IPlanRepository>();
         plansRepo.Setup(r => r.IsNameOrTierTakenAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
         var service = CreateService(plansRepo);
 
@@ -177,7 +177,7 @@ public sealed class AdminSubscriptionPlanServiceTests
         plansRepo.Setup(r => r.GetByIdForAdminAsync(planId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(existingPlan);
         plansRepo.Setup(r => r.IsNameOrTierTakenAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         var service = CreateService(plansRepo);
 

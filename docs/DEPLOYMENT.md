@@ -272,7 +272,7 @@ Schema changes follow [`migrations/README.md`](../migrations/README.md).
 ## Backups
 
 The `backup` container runs `deploy/backup/backup.sh` every day at 02:00 (Asia/Ho_Chi_Minh): a
-`pg_dump -Fc` of both databases, the Data Protection key ring, and a Redis snapshot, verified with
+`pg_dump -Fc` of the production database, the Data Protection key ring, and a Redis snapshot, verified with
 `pg_restore --list`, uploaded to the bucket (with the VM's service account) and to Google Drive when
 a token is configured, and reported to Discord. It keeps 7 daily and 4 weekly sets; pre-deploy sets
 are kept for 30 days. Every Sunday at 03:00, `deploy/scripts/restore-test.sh` restores the latest

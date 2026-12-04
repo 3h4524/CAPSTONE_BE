@@ -280,6 +280,7 @@ public static class AiVideoPromptCompiler
     {
         "T-shirt" or "hoodie" => "the upper part of the {0} on the person: the neckline, one shoulder and part of the printed design",
         "tote bag" => "the {0} on the person's shoulder: the strap, the top edge and part of the printed design",
+        "cap" => "the {0} on the person's head: the brim, the front panel and its design, with the eyes just below",
         _ => "the {0} in the person's hands, with part of its printed design"
     };
 
@@ -1161,6 +1162,7 @@ public static class AiVideoPromptCompiler
             "mug" => "Treat the mug body and handle as a rigid shape; keep the artwork in a consistent position relative to the mug.",
             "poster" => "Keep the printed poster surface flat and readable; do not make it behave like fabric or bend unnaturally.",
             "tote bag" => "Keep the bag body, straps and artwork moving together naturally, with the print attached to the fabric.",
+            "cap" => "Keep the cap firmly on the head, its crown and brim rigid, with the artwork fixed on the front panel as the head moves.",
             "phone case" => "Keep the case shape and visible camera or button cutouts consistent; keep artwork fixed relative to the case.",
             _ => "Keep the visible product construction coherent while allowing natural material motion."
         };
@@ -1191,6 +1193,7 @@ public static class AiVideoPromptCompiler
         "poster" => "poster",
         "tote_bag" or "tote bag" => "tote bag",
         "phone_case" or "phone case" => "phone case",
+        "cap" => "cap",
         _ => "product"
     };
 
@@ -1199,6 +1202,7 @@ public static class AiVideoPromptCompiler
     {
         "T-shirt" or "hoodie" => "wearing",
         "tote bag" => "carrying",
+        "cap" => "wearing",
         _ => "holding"
     };
 
@@ -1206,6 +1210,7 @@ public static class AiVideoPromptCompiler
     {
         "T-shirt" or "hoodie" => "The garment moves naturally with the body, forming small folds where the fabric bends.",
         "tote bag" => "The bag and any visible straps move naturally while maintaining their established relationship to the model.",
+        "cap" => "The cap stays on the head and moves with it, keeping its shape and the angle of its brim.",
         "mug" or "poster" or "phone case" => "The product keeps its rigid shape and its established position relative to the person or surroundings.",
         _ => "The product moves naturally with the scene while preserving its shape and established position."
     };
@@ -1214,6 +1219,7 @@ public static class AiVideoPromptCompiler
     {
         "T-shirt" or "hoodie" => "Gentle breathing causes small movement in the visible torso and existing fabric folds.",
         "tote bag" => "The model breathes gently; any small bag or strap movement follows its existing contact with the model.",
+        "cap" => "The model breathes gently; the cap stays still on the head with its front panel to the camera.",
         "mug" or "poster" or "phone case" => "The model breathes gently while the product keeps its rigid shape and established placement.",
         _ => "The model breathes gently while the product retains its existing shape and placement."
     };
@@ -1512,6 +1518,7 @@ public static class AiVideoPromptCompiler
     {
         "mug" => "gently lift or place the mug",
         "tote bag" => "walk slowly or adjust the tote strap",
+        "cap" => "turn the head slightly or touch the brim of the cap",
         "phone case" => "naturally tilt or hold the phone",
         "poster" => "stand beside or subtly gesture toward the poster",
         "t-shirt" or "hoodie" => "make a slight body turn or subtle sleeve adjustment",

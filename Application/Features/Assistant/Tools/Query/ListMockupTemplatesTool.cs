@@ -16,7 +16,7 @@ public sealed class ListMockupTemplatesTool(IMockupTemplateService templates) : 
         "List mockup templates (id, name, product type) for the Apply mock-up step. Use the returned ids in mockupTemplateIds.";
 
     protected override string ParametersSchemaJson => """
-        {"type":"object","properties":{"productType":{"type":"string","description":"Optional product type filter such as tshirt, hoodie, mug, poster, tote_bag, phone_case."}}}
+        {"type":"object","properties":{"productType":{"type":"string","description":"Optional product type filter such as tshirt, hoodie, mug, poster, tote_bag, phone_case, cap."}}}
         """;
 
     public override bool IsAvailable(AssistantToolContext context) => context.Caller.IsSeller;

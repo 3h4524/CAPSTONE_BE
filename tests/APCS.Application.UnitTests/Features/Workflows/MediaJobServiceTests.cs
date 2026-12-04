@@ -1,5 +1,6 @@
 using System.Text.Json;
 using APCS.Application.Abstractions.Persistence;
+using APCS.Application.UnitTests.TestSupport;
 using APCS.Application.Features.Workflows;
 using APCS.Domain.Entities;
 using FluentAssertions;
@@ -85,7 +86,7 @@ public sealed class MediaJobServiceTests
         fixture.Storage.Setup(x => x.SignRead(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), false)).Returns("https://example.invalid/private");
         var service = new MediaJobService(fixture.Jobs.Object, fixture.Nodes.Object, fixture.Assets.Object, fixture.Videos.Object,
             fixture.Scenes.Object, fixture.Exports.Object, fixture.Items.Object, fixture.State.Object, fixture.Unit.Object,
-            fixture.Storage.Object, fixture.Runtime, fixture.Time, designImages: designs.Object);
+            fixture.Storage.Object, fixture.Runtime, fixture.Time, TestEntitlements.AllowAll(), designImages: designs.Object);
 
         var result = await service.ClaimAsync(default);
 
@@ -277,7 +278,7 @@ public sealed class MediaJobServiceTests
         var notifier = new Mock<IWorkflowRunNotifier>();
         var service = new MediaJobService(fixture.Jobs.Object, fixture.Nodes.Object, fixture.Assets.Object, fixture.Videos.Object, fixture.Scenes.Object,
             fixture.Exports.Object, fixture.Items.Object, fixture.State.Object, fixture.Unit.Object, fixture.Storage.Object, fixture.Runtime, fixture.Time,
-            runNotifier: notifier.Object);
+            TestEntitlements.AllowAll(), runNotifier: notifier.Object);
         var run = fixture.AddRun(fixture.AddProduct());
         var job = fixture.AddJob(run); job.Stage = "Rendering";
         var node = fixture.NodeRows.Single(x => x.Id == job.WorkflowNodeRunId); node.Stage = "Rendering"; node.Progress = 40;
@@ -664,4 +665,26 @@ public sealed class MediaJobServiceTests
 
     private static JobCompletion Completion(APCS.Domain.Entities.MediaJob job) => new(job.LeaseToken!.Value,
         WorkflowTestData.OutputKey(job, "video"), "1", WorkflowTestData.OutputKey(job, "thumbnail"), "1", WorkflowTestData.Qa());
+
+    [TestMethod]
+    public async Task FailAsync_ReleasesSystemAiReservation_OnlyWhenAttemptsAreExhausted()
+    {
+        var fixture = new WorkflowTestData();
+        var run = fixture.AddRun(fixture.AddProduct());
+        var job = fixture.AddJob(run);
+        job.Attempt = 1;
+        job.MaximumAttempts = 2;
+
+        (await fixture.MediaService.FailAsync(job.Id, new(job.LeaseToken!.Value, "ffmpeg transient error"), default)).IsSuccess.Should().BeTrue();
+        fixture.State.Verify(x => x.ReleaseSystemAiAsync(job.Id, It.IsAny<CancellationToken>()), Times.Never);
+
+        job.Status = "leased";
+        job.LeaseToken = Guid.NewGuid();
+        job.LeaseExpiresAt = WorkflowTestData.Now.AddMinutes(2).UtcDateTime;
+        job.Attempt = 2;
+
+        (await fixture.MediaService.FailAsync(job.Id, new(job.LeaseToken!.Value, "ffmpeg permanent error"), default)).IsSuccess.Should().BeTrue();
+        job.Status.Should().Be("failed");
+        fixture.State.Verify(x => x.ReleaseSystemAiAsync(job.Id, It.IsAny<CancellationToken>()), Times.Once);
+    }
 }

@@ -74,7 +74,7 @@ public sealed class PlanToolsServiceTests
     [TestMethod]
     public async Task DuplicateAsync_RefusesATakenNameOrABadTier()
     {
-        planRepository.Setup(candidate => candidate.IsNameOrTierTakenAsync("Pro", "pro-2", null, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        planRepository.Setup(candidate => candidate.IsNameOrTierTakenAsync("Pro", "pro-2", null, false, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var service = CreateService();
 
         (await service.DuplicateAsync(pro.Id, new DuplicatePlanRequestDto("Pro", "pro-2"))).Error.Code.Should().Be(ErrorCodes.SubscriptionPlanNameOrTierTaken);

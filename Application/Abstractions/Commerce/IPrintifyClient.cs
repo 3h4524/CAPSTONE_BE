@@ -15,7 +15,18 @@ public sealed record PrintifyProvider(long Id, string Title, string? Country, st
 public sealed record PrintifyCatalogVariant(long Id, string Title, string? Color, string? Size, IReadOnlyList<PrintifyPlaceholder> Placeholders);
 
 /// <summary>A print area of a variant (<c>front</c>, <c>back</c>…) and its size in pixels.</summary>
-public sealed record PrintifyPlaceholder(string Position, int Width, int Height);
+/// <param name="DecorationMethod">
+/// How the provider puts a design there, as Printify says: <c>dtf</c>, <c>dtg</c>, <c>embroidery</c>… A cap can have both a
+/// printed and an embroidered front, and the names do not tell which (<c>front</c> is embroidered on one provider and
+/// printed on another).
+/// </param>
+public sealed record PrintifyPlaceholder(string Position, int Width, int Height, string? DecorationMethod = null)
+{
+    /// <summary>Whether the design is stitched there: by its decoration method, else by a name saying so.</summary>
+    public bool IsEmbroidery => DecorationMethod is { Length: > 0 } method
+        ? method.Equals("embroidery", StringComparison.OrdinalIgnoreCase)
+        : Position.Contains("embroidery", StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>A provider's shipping rate for some variants to some countries, in cents.</summary>
 public sealed record PrintifyShippingRate(IReadOnlyList<long> VariantIds, IReadOnlyList<string> Countries, long FirstItemCents, long AdditionalItemCents, string Currency);

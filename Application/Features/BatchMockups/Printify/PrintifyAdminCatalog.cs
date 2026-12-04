@@ -100,7 +100,7 @@ public sealed class PrintifyAdminCatalog(
     }
 
     internal Task<IReadOnlyList<PrintifyCatalogVariant>> VariantsAsync(string token, long blueprintId, long providerId, CancellationToken cancellationToken) =>
-        CachedAsync($"printify:catalog:{blueprintId}:{providerId}:variants:v1",
+        CachedAsync($"printify:catalog:{blueprintId}:{providerId}:variants:v2",
             () => printify.GetVariantsAsync(token, blueprintId, providerId, cancellationToken), cancellationToken);
 
     /// <summary>

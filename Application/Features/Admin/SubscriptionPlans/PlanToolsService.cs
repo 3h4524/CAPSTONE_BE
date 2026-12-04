@@ -69,7 +69,7 @@ public sealed partial class PlanToolsService(
 
         var source = await plans.Query().AsNoTracking().FirstOrDefaultAsync(plan => plan.Id == planId, cancellationToken);
         if (source is null) return Result.Failure<DuplicatedPlanDto>(AdminSubscriptionPlanErrors.PlanNotFound());
-        if (await planRepository.IsNameOrTierTakenAsync(name, tier, excludePlanId: null, cancellationToken))
+        if (await planRepository.IsNameOrTierTakenAsync(name, tier, null, isActive: false, cancellationToken))
             return Result.Failure<DuplicatedPlanDto>(AdminSubscriptionPlanErrors.NameOrTierTaken());
 
         var utcNow = timeProvider.GetUtcNow().UtcDateTime;

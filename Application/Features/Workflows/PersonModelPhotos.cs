@@ -49,12 +49,12 @@ public static class PersonModelPhotos
     /// <summary>
     /// The system's model photo for a product type: from the shared library, of the same group (a t-shirt and a hoodie
     /// share apparel models, <see cref="MockupRules.ModelFits"/>), one of the product's own type first, one person before
-    /// a group, then by name so the same one is chosen every time. A carried product leaves the person's clothes as they
-    /// are, so without a photo of its own type it takes any other.
+    /// a group, then by name so the same one is chosen every time. A carried product (a bag) or a cap leaves the person's
+    /// clothes as they are, so without a photo of its own type it takes any other.
     /// </summary>
     public static MockupTemplate? DefaultModel(IEnumerable<MockupTemplate> models, string productType) => models
         .Where(model => model.UserId == null && model.IsActive == true && model.Kind == MockupRules.ModelKind
-            && (MockupRules.ModelFits(model.ProductType, productType) || ProductTraits.PersonUseOf(productType) == PersonUse.Carried))
+            && (MockupRules.ModelFits(model.ProductType, productType) || ProductTraits.KeepsClothes(productType)))
         .OrderBy(model => OfType(model, productType) ? 0 : 1)
         .ThenBy(model => model.People == ModelPeople.Group ? 1 : 0)
         .ThenBy(model => model.Name, StringComparer.OrdinalIgnoreCase)

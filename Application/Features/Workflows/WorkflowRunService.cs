@@ -26,7 +26,7 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
     WorkflowCapabilityRegistry capabilities, IAiShotQuoteService quotes, TimeProvider time,
     IPlanEntitlementService entitlements, WorkflowPublishConnections publishConnections, ISceneVideoNotifier? sceneNotifier = null,
     IRunTargetConfigResolver? targetResolver = null, IWorkflowRunNotifier? runNotifier = null,
-    IContentModerationService? moderation = null, ListingStreamPublisher? listingStreams = null) : IWorkflowRunService
+    IContentModerationService? moderation = null, ListingStreamPublisher? listingStreams = null, IRepository<WorkflowNodeAttempt>? attempts = null) : IWorkflowRunService
 {
     public async Task<Result<RunResponse>> StartAsync(Guid workflowId, StartRunRequest request, CancellationToken ct)
     {
@@ -85,7 +85,7 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
         var now = time.GetUtcNow().UtcDateTime;
         var run = new WorkflowRun { Id = Guid.NewGuid(), WorkflowId = workflowId, UserId = product.UserId, ProductId = product.Id,
             WorkflowRevision = workflow.Revision, DefinitionSnapshot = workflow.Definition, Status = "running", Revision = 1,
-            IdempotencyKey = request.IdempotencyKey, RequestHash = requestHash, CreatedAt = now, UpdatedAt = now };
+            IdempotencyKey = request.IdempotencyKey, RequestHash = requestHash, FirstStartedAt = now, CreatedAt = now, UpdatedAt = now };
         await runs.AddAsync(run, cancellationToken: ct);
         foreach (var node in definition.Nodes)
             await nodes.AddAsync(new() { Id = Guid.NewGuid(), WorkflowRunId = run.Id, NodeId = node.Id, NodeType = node.Type,
@@ -195,8 +195,10 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
         else if (request.Action == "cancel")
         {
             if (run.Status is "completed" or "cancelled") return Result.Failure<RunResponse>(Error.Conflict("RunFinished", "Run is already finished."));
-            run.Status = "cancelled"; run.CompletedAt = time.GetUtcNow().UtcDateTime;
-            foreach (var n in checkpoints.Where(x => x.Status != "succeeded")) n.Status = "cancelled";
+            var cancelledAt = time.GetUtcNow().UtcDateTime;
+            run.Status = "cancelled"; run.CompletedAt = cancelledAt;
+            foreach (var n in checkpoints.Where(x => x.Status != "succeeded"))
+            { n.Status = "cancelled"; n.UpdatedAt = cancelledAt; }
             foreach (var job in await jobs.FindAsync(x => x.WorkflowRunId == id && (x.Status == "queued" || x.Status == "leased" || x.Status == AiClipPhase.JobStatus || x.Status == DeferredRender.JobStatus), ct)) { job.Status = "cancelled"; job.LeaseToken = null; }
             await WorkflowRunStops.EndUnfinishedVideosAsync(videos, run.Id, ct, checkpoints.Any(x => x.NodeType == "generate-video" && x.Status == "succeeded"));
         }
@@ -342,6 +344,7 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
                 generate.Status = "pending"; if (request.Action is "rerender" or "regenerate_ai_shot" || configChanged) generate.Attempt++; generate.OutputSnapshot = "{}"; generate.ErrorMessage = null;
                 if (request.Action == "regenerate_ai_shot")
                 {
+                    await MediaWorkflowAttempt.QueueRegenerationAsync(attempts, generate.Id, time.GetUtcNow().UtcDateTime, ct);
                     var previousJob = (await jobs.FindAsync(x => x.WorkflowNodeRunId == generate.Id && x.Kind == "render", ct)).SingleOrDefault();
                     if (previousJob is not null && request.SceneOrder.HasValue)
                     {

@@ -81,11 +81,23 @@ public sealed class PlanRepository(AppDbContext dbContext)
         string name,
         string tier,
         Guid? excludePlanId,
-        CancellationToken cancellationToken = default) =>
-        dbContext.SubscriptionPlans
+        bool isActive,
+        CancellationToken cancellationToken = default)
+    {
+        var namePattern = EscapeLikePattern(name);
+        var tierPattern = EscapeLikePattern(tier);
+
+        return dbContext.SubscriptionPlans
             .AsNoTracking()
             .Where(plan => excludePlanId == null || plan.Id != excludePlanId)
             .AnyAsync(
-                plan => plan.Name.ToLower() == name.ToLower() || plan.Tier.ToLower() == tier.ToLower(),
+                plan => EF.Functions.ILike(plan.Tier, tierPattern, "\\")
+                    || (isActive && plan.IsActive == true && EF.Functions.ILike(plan.Name, namePattern, "\\")),
                 cancellationToken);
+    }
+
+    private static string EscapeLikePattern(string value) =>
+        value.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 }

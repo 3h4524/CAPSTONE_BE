@@ -14,6 +14,8 @@ namespace APCS.Application.Features.Subscriptions.Dtos.Response;
 /// stores it.
 /// </param>
 /// <param name="CanRenew">True when the Seller can pay the next cycle now (Renew now).</param>
+/// <param name="PlanIsOnSale">True when the current plan is still available for new purchases.</param>
+/// <param name="CanCancelScheduledDowngrade">True when cancelling the scheduled change would return to a plan still on sale.</param>
 /// <param name="LastGraceDay">While past due: the last day the plan still works unpaid.</param>
 /// <param name="RenewalPlanName">The plan the next cycle is for: a scheduled change, or the current plan.</param>
 /// <param name="RenewalPrice">What paying the next cycle costs.</param>
@@ -38,4 +40,6 @@ public sealed record CurrentSubscriptionDto(
     string? RenewalPlanName = null,
     decimal? RenewalPrice = null,
     decimal PriceVnd = 0m,
-    decimal? RenewalPriceVnd = null);
+    decimal? RenewalPriceVnd = null,
+    bool PlanIsOnSale = true,
+    bool CanCancelScheduledDowngrade = false);

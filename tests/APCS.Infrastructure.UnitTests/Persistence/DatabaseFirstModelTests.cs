@@ -21,27 +21,27 @@ public sealed class DatabaseFirstModelTests
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        mappedTables.Should().HaveCount(88);
+        mappedTables.Should().HaveCount(93);
         mappedTables.Should().BeEquivalentTo(new[]
         {
             "ai_character_models", "ai_prompts", "api_keys", "api_usage_records", "assistant_conversations",
             "assistant_messages", "assistant_pending_actions", "audit_logs", "auth_tokens", "batches",
             "batch_jobs", "batch_job_logs", "batch_job_products", "design_images", "design_templates",
             "etsy_integrations", "etsy_upload_logs", "export_packages", "export_package_items", "invoices",
-            "features", "image_eval_runs",
+            "features", "flyway_schema_history", "image_eval_runs",
             "listing_contents", "listing_descriptions", "listing_generation_history", "listing_tags",
             "listing_tag_items", "listing_titles", "market_listing_snapshots", "market_opportunities",
-            "market_opportunity_evidence", "media_jobs", "mockup_images", "mockup_templates",
+            "market_opportunity_evidence", "media_job_outbox", "media_jobs", "mockup_images", "mockup_templates",
             "mockup_template_printify_links", "moderation_allowlist", "moderation_checks", "moderation_settings", "moderation_terms", "music_tracks", "notification_alerts", "notification_deliveries", "payment_methods", "permissions",
             "plan_features", "printify_color_map", "printify_integrations", "printify_upload_logs", "products", "product_mockup_templates",
             "promo_videos", "promo_video_scenes", "roles", "role_permissions", "seo_scores", "share_hashtags",
             "social_media_shares", "style_art_presets", "subscriptions", "subscription_plans", "support_tickets",
-            "system_api_keys", "system_api_key_providers", "system_api_key_ring",
-            "ticket_attachments", "ticket_replies", "usage_statistics", "users", "user_profiles", "user_roles",
+            "system_ai_clip_reservations", "system_api_keys", "system_api_key_providers", "system_api_key_ring",
+            "ticket_attachments", "ticket_replies", "usage_statistics", "users", "user_onboarding_progress", "user_profiles", "user_roles",
             "video_templates", "workflows", "workflow_node_runs", "workflow_runs", "workflow_run_groups",
             "seller_opportunities", "seller_research_profiles", "opportunity_analysis_runs", "test_report_runs",
             "plan_ai_reviews", "plan_settings", "subscription_feature_grants", "translation_entries", "usage_allowances",
-            "rag_documents", "rag_chunks", "rag_embeddings", "market_query_observations"
+            "rag_documents", "rag_chunks", "rag_embeddings", "market_query_observations", "workflow_node_attempts"
         });
     }
 

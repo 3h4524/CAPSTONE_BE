@@ -84,6 +84,12 @@ public static class AllowanceSettings
         new(ScopeTrial, UsageAllowances.Mockups, "Mockups", options => options.Trial.Mockups, (options, value) => options.Trial.Mockups = value),
         new(ScopeTrial, UsageAllowances.Videos, "Standard videos", options => options.Trial.Videos, (options, value) => options.Trial.Videos = value),
         new(ScopeTrial, UsageAllowances.Listings, "Listings", options => options.Trial.Listings, (options, value) => options.Trial.Listings = value),
+        new(ScopeTrial, UsageAllowances.LifestyleMockups, "AI lifestyle mock-ups", options => options.Trial.LifestyleMockups, (options, value) => options.Trial.LifestyleMockups = value),
+        new(ScopeTrial, UsageAllowances.AiClips, "AI video clips", options => options.Trial.AiClips, (options, value) => options.Trial.AiClips = value),
+        new(ScopeTrial, UsageAllowances.StudioKeyframes, "AI studio keyframes", options => options.Trial.StudioKeyframes, (options, value) => options.Trial.StudioKeyframes = value),
+        new(ScopeTrial, UsageAllowances.SeoEvaluations, "SEO evaluations", options => options.Trial.SeoEvaluations, (options, value) => options.Trial.SeoEvaluations = value),
+        new(ScopeTrial, UsageAllowances.OpportunityAnalyses, "Market Radar AI analyses", options => options.Trial.OpportunityAnalyses, (options, value) => options.Trial.OpportunityAnalyses = value),
+        new(ScopeTrial, UsageAllowances.OpportunityAnalysesPerDay, "Market Radar analyses per day", options => options.Trial.OpportunityAnalysesPerDay, (options, value) => options.Trial.OpportunityAnalysesPerDay = value),
     ];
 
     /// <summary>A copy of <paramref name="source"/>, so the configured defaults are never changed.</summary>

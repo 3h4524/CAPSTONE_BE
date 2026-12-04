@@ -10,6 +10,12 @@ public static class UsageAllowances
     public const string Mockups = "mockups";
     public const string Videos = "videos";
     public const string Listings = "listings";
+    public const string LifestyleMockups = "lifestyle_mockups";
+    public const string AiClips = "ai_clips";
+    public const string StudioKeyframes = "studio_keyframes";
+    public const string SeoEvaluations = "seo_evaluations";
+    public const string OpportunityAnalyses = "opportunity_analyses";
+    public const string OpportunityAnalysesPerDay = "opportunity_analyses_per_day";
 
     public const string ScopeFree = "free";
     public const string ScopeTrial = "trial";
@@ -26,6 +32,12 @@ public static class UsageAllowances
         Mockups => "mockups",
         Videos => "videos",
         Listings => "listings",
+        LifestyleMockups => "AI lifestyle mock-ups",
+        AiClips => "AI video clips",
+        StudioKeyframes => "AI studio keyframes",
+        SeoEvaluations => "SEO evaluations",
+        OpportunityAnalyses => "Market Radar AI analyses",
+        OpportunityAnalysesPerDay => "Market Radar AI analyses per day",
         _ => code,
     };
 }
