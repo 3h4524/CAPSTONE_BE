@@ -10,7 +10,7 @@ namespace APCS.Api.Controllers;
 [ApiController]
 [Authorize(Roles = AuthConstants.UserRole)]
 public sealed class WorkflowRunGroupsController(IWorkflowRunGroupService groups, IRunCostEstimateService estimates,
-    IRunGroupExportService exports) : ControllerBase
+    IRunGroupExportService exports, IRunGroupFollowUpService followUps) : ControllerBase
 {
     /// <summary>How many videos of the run have a package ready to download together.</summary>
     [HttpGet("api/run-groups/{id:guid}/export")]
@@ -87,4 +87,17 @@ public sealed class WorkflowRunGroupsController(IWorkflowRunGroupService groups,
     [HttpPost("api/run-groups/{id:guid}/resume")]
     public async Task<IActionResult> Resume(Guid id, RunGroupRevisionRequest request, CancellationToken ct) =>
         (await groups.ResumeAsync(id, request, ct)).ToActionResult(this);
+
+    /// <summary>The steps added to the saved workflow since this finished run was made, and the designs that would run them.</summary>
+    [HttpGet("api/run-groups/{id:guid}/follow-up")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> FollowUp(Guid id, CancellationToken ct) => (await followUps.PreviewAsync(id, ct)).ToActionResult(this);
+
+    /// <summary>Runs only the steps added since, in a new run that keeps everything this finished run did.</summary>
+    [HttpPost("api/run-groups/{id:guid}/follow-up")]
+    public async Task<IActionResult> StartFollowUp(Guid id, StartRunGroupFollowUpRequest request, CancellationToken ct)
+    {
+        var result = await followUps.StartAsync(id, request, ct);
+        return result.IsSuccess ? Accepted($"/api/run-groups/{result.Value.Id}", result.Value) : result.ToActionResult(this);
+    }
 }

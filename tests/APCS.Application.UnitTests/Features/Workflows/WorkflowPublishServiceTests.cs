@@ -99,6 +99,28 @@ public sealed class WorkflowPublishServiceTests
         queue.Verify(x => x.Enqueue(Step("publish-etsy").Id, null), Times.Once);
     }
 
+    // Another server may advance the run and leave its publish step here, so the worker keeps looking while one is to come.
+    [TestMethod]
+    public async Task AnyAheadAsync_ARecentRunWithAPublishStepToStart_IsTrueUntilTheRunStopsOrGoesQuiet()
+    {
+        var service = Create(("publish-instagram", new { caption = "Hello" }));
+        run.Status = "running";
+        run.UpdatedAt = WorkflowTestData.Now.UtcDateTime;
+
+        (await service.AnyAheadAsync(TimeSpan.FromHours(2), default)).Should().BeTrue();
+
+        run.UpdatedAt = WorkflowTestData.Now.UtcDateTime.AddHours(-3);
+        (await service.AnyAheadAsync(TimeSpan.FromHours(2), default)).Should().BeFalse("a run untouched for hours must not keep the database awake");
+
+        run.UpdatedAt = WorkflowTestData.Now.UtcDateTime;
+        run.Status = "cancelled";
+        (await service.AnyAheadAsync(TimeSpan.FromHours(2), default)).Should().BeFalse();
+
+        run.Status = "running";
+        Step("publish-instagram").Status = "running";
+        (await service.AnyAheadAsync(TimeSpan.FromHours(2), default)).Should().BeFalse("a running step is found by UnfinishedAsync");
+    }
+
     // Servers sharing the database each look for unfinished steps; one that cannot read the seller's key leaves the step alone.
     [TestMethod]
     public async Task ProcessAsync_TheSellersKeyCannotBeReadHere_LeavesTheStepToTheServerThatStartedIt()
@@ -556,6 +578,24 @@ public sealed class WorkflowPublishServiceTests
         instagram.Verify(x => x.PublishAsync(run.UserId, It.Is<IReadOnlyList<InstagramMedia>>(media => media.Count == 3 && media[2].IsVideo),
             "Hello", It.IsAny<CancellationToken>()), Times.Once);
         Step("publish-instagram").Status.Should().Be("succeeded");
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_Instagram_DoesNotWaitForTheShopsListingPace()
+    {
+        var service = Create(("publish-instagram", new { caption = "Hello", includeVideo = false }));
+        pace.Setup(x => x.CheckAsync(run.UserId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ListingPaceDecision(false, WorkflowTestData.Now.UtcDateTime.AddMinutes(40), "pace"));
+        etsy.Setup(x => x.GetDraftAsync(run.ProductId, It.IsAny<CancellationToken>())).ReturnsAsync(Result.Success(InstagramDraft(2, null)));
+        instagram.Setup(x => x.PublishAsync(run.UserId, It.IsAny<IReadOnlyList<InstagramMedia>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Success(new InstagramPublishResponse("ig-1", "https://instagram.com/p/ig-1")));
+        await runtime.AdvanceAsync(run, default);
+
+        await service.ProcessAsync(Step("publish-instagram").Id, default);
+
+        Step("publish-instagram").Status.Should().Be("succeeded");
+        pace.Verify(x => x.CheckAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        secrets.Verify(x => x.UnreadableAsync(run.UserId, false, false, It.IsAny<CancellationToken>(), true), Times.Once);
     }
 
     [TestMethod]

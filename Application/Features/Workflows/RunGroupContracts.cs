@@ -66,13 +66,16 @@ public sealed record RunGroupProgress(int Total, int Queued, int Running, int Wa
 /// Where the design's model photo is while the run waits at Mockup Approval, for a design whose scenes show a person
 /// (<see cref="ModelPhotoStates"/>). Null when the design needs none, and once the videos have started.
 /// </param>
+/// <param name="Etsy">Where the design's Publish to Etsy step is; null before the design has a run, or without that step.</param>
+/// <param name="Instagram">Where the design's Push to Instagram step is; null before the design has a run, or without that step.</param>
 public sealed record RunGroupTargetResponse(string Key, Guid ProductId, string ProductName, string ProductType, string ArtworkGroupKey,
     string DesignLabel, string? PreviewUrl, int MockupCount, int ApprovedCount, int PendingCount, bool Selected, bool HasOverride,
     IReadOnlyList<RunGroupScenePreview> Scenes, IReadOnlyList<string> Warnings, string? ResolveError,
     Guid? RunId, string? RunStatus, string? CurrentStep, string? Stage, int Progress, string? RunError,
     GenerateVideoConfig? Config = null, bool HasOwnConfig = false, string? VideoStatus = null, RunGroupStepResponse? Printify = null,
     RunGroupStepResponse? GenerateVideo = null, RunGroupStepResponse? ReviewVideo = null, RunGroupStepResponse? ExportZip = null,
-    string? ModelPhoto = null, RunGroupStepResponse? Listing = null);
+    string? ModelPhoto = null, RunGroupStepResponse? Listing = null, RunGroupStepResponse? Etsy = null,
+    RunGroupStepResponse? Instagram = null);
 
 /// <summary>The states of <see cref="RunGroupTargetResponse.ModelPhoto"/>.</summary>
 public static class ModelPhotoStates
@@ -91,6 +94,22 @@ public static class ModelPhotoStates
 public sealed record RunGroupStepResponse(string Status, string? Stage, int Progress, string? Error, IReadOnlyList<string>? Warnings = null);
 
 public sealed record RunGroupScenePreview(int SceneIndex, Guid? MockupId, string? PreviewUrl, string? Warning, bool Overridden);
+
+/// <summary>
+/// Runs the steps added to the saved workflow since a finished run group was made, for the designs that group finished:
+/// a new group whose runs keep everything the earlier ones did and run only the new steps.
+/// </summary>
+/// <param name="ExpectedWorkflowRevision">The saved workflow the seller looked at; a later save is refused as stale.</param>
+public sealed record StartRunGroupFollowUpRequest(long ExpectedWorkflowRevision, string IdempotencyKey);
+
+/// <summary>What a follow-up of a finished run group would run (<see cref="StartRunGroupFollowUpRequest"/>).</summary>
+/// <param name="NewSteps">The step types the earlier runs do not have, in run order; empty when nothing is new.</param>
+/// <param name="NewStepLabels">The names those steps have on the canvas, in the same order.</param>
+/// <param name="Runs">The designs that would run them.</param>
+/// <param name="LeftOut">The designs that would not, each with why (its run failed or was stopped).</param>
+/// <param name="WorkflowRevision">The saved workflow this was read from, to send back when starting.</param>
+public sealed record RunGroupFollowUpResponse(IReadOnlyList<string> NewSteps, IReadOnlyList<string> NewStepLabels, int Runs,
+    IReadOnlyList<string> LeftOut, long WorkflowRevision);
 
 /// <param name="BatchJobId">The design job whose designs the group made videos of, so reopening that job finds its videos again.</param>
 public sealed record RunGroupSummaryResponse(Guid Id, string Status, DateTimeOffset CreatedAt, int TargetCount, int CompletedCount, Guid? BatchJobId = null);
