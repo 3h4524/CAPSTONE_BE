@@ -51,6 +51,7 @@ public sealed class WorkflowPublishWorkerTests
             // Advanced and left by a server that cannot read the seller's Instagram connection: nothing was queued here.
             publishing.Unfinished.Enqueue(step);
             await Publishing.WaitUntilAsync(() => publishing.Working.ContainsKey(step));
+            publishing.Working.Should().ContainKey(step, "the sweep picks up a step another server left running");
         }
         finally
         {
