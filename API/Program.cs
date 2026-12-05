@@ -121,16 +121,14 @@ builder.Services
     .AddScheme<AuthenticationSchemeOptions, TestReportProxyAuthenticationHandler>(
         TestReportProxyAuthenticationHandler.SchemeName, _ => { });
 
-builder.Services.AddAuthorization(options =>
-{
-    options.AddPolicy(TestReportProxyAuthenticationHandler.AccessPolicy, policy => policy
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy(TestReportProxyAuthenticationHandler.AccessPolicy, policy => policy
         .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme, TestReportProxyAuthenticationHandler.SchemeName)
         .RequireAuthenticatedUser()
         .RequireAssertion(context => context.User.IsInRole("Admin")
             || context.User.IsInRole("Super Admin")
             || context.User.Identities.Any(identity => identity.IsAuthenticated
                 && identity.AuthenticationType == TestReportProxyAuthenticationHandler.SchemeName)));
-});
 builder.Services.AddSignalR();
 builder.Services.AddScoped<APCS.Application.Features.Workflows.ISceneVideoNotifier, APCS.Api.Hubs.SceneVideoNotifier>();
 builder.Services.AddScoped<APCS.Application.Features.Workflows.IWorkflowRunNotifier, APCS.Api.Hubs.WorkflowRunNotifier>();
