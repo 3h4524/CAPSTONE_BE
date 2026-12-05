@@ -90,8 +90,8 @@ Retention__WorkflowRunDays=365
 # The API makes the AI scenes of a render job before the media worker gets it (docs/VIDEO_WORKFLOWS.md, "AI scenes made by the API").
 # Keep MaxInFlight within what the MiniMax account allows at once; the media worker then only renders.
 AiVideo__ClipPhase__Enabled=true
-AiVideo__ClipPhase__MaxInFlight=3
-AiVideo__ClipPhase__MaxInFlightPerUser=2
+AiVideo__ClipPhase__MaxInFlight=24
+AiVideo__ClipPhase__MaxInFlightPerUser=8
 
 # MiniMax calls back at https://${APP_DOMAIN}/api/webhooks/minimax/... when an AI scene finishes, so its clip is fetched at once.
 # The URL of each scene is signed (HMAC over "ai-scene:<job>:<scene>", so it never doubles as a token) with the JWT signing key,
