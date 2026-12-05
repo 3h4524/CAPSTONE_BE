@@ -31,6 +31,15 @@ public interface IListingContentService
         Guid productId,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Saves the seller's own title, description and tags as the listing's next version, kept by later runs of a workflow
+    /// instead of a new listing; a product without a listing gets one.
+    /// </summary>
+    Task<Result<ListingContentResponseDto>> UpdateAsync(
+        Guid productId,
+        UpdateListingContentRequestDto request,
+        CancellationToken cancellationToken = default);
+
     Task<Result<ListingSeoScoreResponseDto>> EvaluateSeoAsync(
         Guid productId,
         CancellationToken cancellationToken = default);

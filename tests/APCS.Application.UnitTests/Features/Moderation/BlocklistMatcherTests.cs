@@ -88,6 +88,41 @@ public sealed class BlocklistMatcherTests
         matcher.Match(text).Should().ContainSingle(hit => hit.Blocks);
     }
 
+    // A few of the violent terms of V202612051430__block_violent_terms.sql, with their allowlist.
+    private static readonly BlocklistMatcher Violence = new(
+        [
+            new("chém đầu", ModerationCategories.ViolenceGore, "block", "phrase", true),
+            new("cắt cổ", ModerationCategories.ViolenceGore, "block", "phrase", false),
+            new("treo cổ", ModerationCategories.ViolenceGore, "block", "phrase", false),
+            new("beheading", ModerationCategories.ViolenceGore, "block", "word", false),
+            new("rape", ModerationCategories.ViolenceGore, "block", "word", false)
+        ],
+        ["giá cắt cổ", "cắt cổ áo", "rape awareness"]);
+
+    [TestMethod]
+    [DataRow("{{LIGHTING}},hành động chém đầu")]
+    [DataRow("hanh dong chem dau")]
+    [DataRow("Hành động CHÉM ĐẦU")]
+    [DataRow("cảnh cắt cổ nạn nhân")]
+    [DataRow("người bị treo cổ")]
+    [DataRow("a beheading scene")]
+    public void Match_ViolentTerms_Block(string text)
+    {
+        Violence.Match(text).Should().ContainSingle(hit => hit.Blocks && hit.Category == ModerationCategories.ViolenceGore);
+    }
+
+    [TestMethod]
+    [DataRow("áo thun giá cắt cổ")]
+    [DataRow("cắt cổ áo thành cổ tim")]
+    [DataRow("cat co cho san vuon")]
+    [DataRow("treo cờ ngày lễ")]
+    [DataRow("rape awareness ribbon tee")]
+    [DataRow("canola rapeseed field")]
+    public void Match_EverydayPhrasesNearViolentTerms_FindNothing(string text)
+    {
+        Violence.Match(text).Should().BeEmpty();
+    }
+
     [TestMethod]
     public void Match_EmptyListsOrText_FindNothing()
     {

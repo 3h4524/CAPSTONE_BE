@@ -508,6 +508,56 @@ public sealed class WorkflowPublishServiceTests
         run.Status.Should().Be("completed");
     }
 
+    private EtsyDraftResponseDto InstagramDraft(int mockups, string? videoUrl) => new(
+        run?.ProductId ?? Guid.Empty, "Cat tee", ShopConnectionStatuses.Connected, "APCSCo", "USD", "Cat Tee", "A tee.", ["cat"], [],
+        Enumerable.Range(1, mockups).Select(i => new EtsyDraftMockupDto(Guid.NewGuid(), $"https://cdn.test/m{i}.png", 1080, 1080)).ToArray(),
+        videoUrl is null ? null : new EtsyDraftVideoDto(Guid.NewGuid(), 15, null, videoUrl),
+        new EtsyListingSettingsDto(null, 999, null, null, "physical", "i_did", "made_to_order", null, null, []), [], [], [], [], []);
+
+    [TestMethod]
+    public void InstagramMediaOf_PutsEveryMockupThenTheVideoLast()
+    {
+        var (media, warnings) = WorkflowPublishService.InstagramMediaOf(InstagramDraft(3, "https://cdn.test/v.mp4"), includeVideo: true);
+
+        media.Select(item => item.Url).Should().Equal("https://cdn.test/m1.png", "https://cdn.test/m2.png", "https://cdn.test/m3.png", "https://cdn.test/v.mp4");
+        media.Select(item => item.IsVideo).Should().Equal(false, false, false, true);
+        warnings.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public void InstagramMediaOf_WithoutTheVideo_SendsOnlyTheMockups()
+    {
+        var (media, _) = WorkflowPublishService.InstagramMediaOf(InstagramDraft(2, "https://cdn.test/v.mp4"), includeVideo: false);
+
+        media.Should().HaveCount(2).And.OnlyContain(item => !item.IsVideo);
+    }
+
+    [TestMethod]
+    public void InstagramMediaOf_MoreThanAPostHolds_KeepsTenItemsAndSaysSo()
+    {
+        var (media, warnings) = WorkflowPublishService.InstagramMediaOf(InstagramDraft(12, "https://cdn.test/v.mp4"), includeVideo: true);
+
+        media.Should().HaveCount(10);
+        media[^1].IsVideo.Should().BeTrue();
+        warnings.Should().ContainSingle().Which.Should().Contain("3 of the 12");
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_Instagram_PublishesAllMockupsAndTheVideoInOnePost()
+    {
+        var service = Create(("publish-instagram", new { caption = "Hello", includeVideo = true }));
+        etsy.Setup(x => x.GetDraftAsync(run.ProductId, It.IsAny<CancellationToken>())).ReturnsAsync(Result.Success(InstagramDraft(2, "https://cdn.test/v.mp4")));
+        instagram.Setup(x => x.PublishAsync(run.UserId, It.IsAny<IReadOnlyList<InstagramMedia>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Success(new InstagramPublishResponse("ig-1", "https://instagram.com/p/ig-1")));
+        await runtime.AdvanceAsync(run, default);
+
+        await service.ProcessAsync(Step("publish-instagram").Id, default);
+
+        instagram.Verify(x => x.PublishAsync(run.UserId, It.Is<IReadOnlyList<InstagramMedia>>(media => media.Count == 3 && media[2].IsVideo),
+            "Hello", It.IsAny<CancellationToken>()), Times.Once);
+        Step("publish-instagram").Status.Should().Be("succeeded");
+    }
+
     [TestMethod]
     public async Task ProcessAsync_RunCancelledMeanwhile_WritesNothing()
     {

@@ -23,6 +23,10 @@ public sealed class ListingContentController(IListingContentService service) : C
     public async Task<IActionResult> Get(Guid productId, CancellationToken cancellationToken) =>
         (await service.GetAsync(productId, cancellationToken)).ToActionResult(this);
 
+    [HttpPut]
+    public async Task<IActionResult> Update(Guid productId, [FromBody] UpdateListingContentRequestDto request, CancellationToken cancellationToken) =>
+        (await service.UpdateAsync(productId, request, cancellationToken)).ToActionResult(this);
+
     [HttpPost("seo-score")]
     public async Task<IActionResult> EvaluateSeo(Guid productId, CancellationToken cancellationToken) =>
         (await service.EvaluateSeoAsync(productId, cancellationToken)).ToActionResult(this);

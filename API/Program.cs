@@ -1,4 +1,5 @@
 using System.Text;
+using APCS.Api.Auth;
 using APCS.Api.Extensions;
 using APCS.Api.Hubs;
 using APCS.Api.Middleware;
@@ -8,6 +9,7 @@ using APCS.Common.Constants;
 using APCS.Common.Extensions;
 using APCS.Infrastructure;
 using APCS.Infrastructure.Options;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -115,9 +117,18 @@ builder.Services
                 return Task.CompletedTask;
             }
         };
-    });
+    })
+    .AddScheme<AuthenticationSchemeOptions, TestReportProxyAuthenticationHandler>(
+        TestReportProxyAuthenticationHandler.SchemeName, _ => { });
 
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy(TestReportProxyAuthenticationHandler.AccessPolicy, policy => policy
+        .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme, TestReportProxyAuthenticationHandler.SchemeName)
+        .RequireAuthenticatedUser()
+        .RequireAssertion(context => context.User.IsInRole("Admin")
+            || context.User.IsInRole("Super Admin")
+            || context.User.Identities.Any(identity => identity.IsAuthenticated
+                && identity.AuthenticationType == TestReportProxyAuthenticationHandler.SchemeName)));
 builder.Services.AddSignalR();
 builder.Services.AddScoped<APCS.Application.Features.Workflows.ISceneVideoNotifier, APCS.Api.Hubs.SceneVideoNotifier>();
 builder.Services.AddScoped<APCS.Application.Features.Workflows.IWorkflowRunNotifier, APCS.Api.Hubs.WorkflowRunNotifier>();
@@ -177,6 +188,7 @@ app.UseAuthorization();
 
 app.MapHub<SupportHub>("/hubs/support").DisableRateLimiting();
 app.MapHub<NotificationHub>("/hubs/notification").DisableRateLimiting();
+app.MapHub<TestReportHub>("/hubs/test-reports").DisableRateLimiting();
 app.MapHub<WorkflowHub>("/hubs/workflow").DisableRateLimiting();
 app.MapControllers();
 app.MapHealthChecks("/health", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions

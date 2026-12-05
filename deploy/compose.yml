@@ -25,6 +25,7 @@ services:
       APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN}
       OPS_USER: ${OPS_USER:?Set OPS_USER}
       OPS_PASSWORD_HASH: ${OPS_PASSWORD_HASH:?Set OPS_PASSWORD_HASH}
+      E2E_REPORTS_PROXY_KEY: ${E2E_REPORTS_PROXY_KEY:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

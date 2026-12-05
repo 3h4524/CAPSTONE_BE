@@ -23,6 +23,7 @@ mkdir -p "$env_dir"
 chmod 700 "$env_dir"
 
 python3 - "$deploy_dir" "$env_dir" <<'PY'
+import hmac
 import json
 import os
 import pathlib
@@ -43,6 +44,10 @@ values.update(json.loads(os.environ["OPS_AUTH"]))
 values.update(json.loads(os.environ["DEV_SECRETS"]))
 values["DEV_MIGRATOR_PASSWORD"] = os.environ["DEV_MIGRATOR_PASSWORD"].strip()
 values["TEST_REPORTS_INGEST_KEY"] = os.environ["TEST_REPORTS_INGEST_KEY"].strip()
+if values.get("JWT_SIGNING_KEY"):
+    values["E2E_REPORTS_PROXY_KEY"] = hmac.digest(
+        values["JWT_SIGNING_KEY"].encode(), b"apcs/e2e-reports-proxy/v1", "sha256"
+    ).hex()
 
 placeholder = re.compile(r"\$\{([A-Z0-9_]+)\}")
 missing = set()

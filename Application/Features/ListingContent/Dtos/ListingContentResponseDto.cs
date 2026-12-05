@@ -10,4 +10,5 @@ public sealed record ListingContentResponseDto(
     IReadOnlyList<ListingContentTagDto> Tags,
     int VersionNumber,
     string Model,
-    DateTime? CreatedAt);
+    DateTime? CreatedAt,
+    bool IsUserEdited = false);

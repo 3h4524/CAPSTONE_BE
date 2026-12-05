@@ -18,6 +18,10 @@ public sealed class InstagramOptions
     public string RequiredPermissions { get; set; } = "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement,business_management";
     public string OAuthReturnPagePath { get; set; } = "/instagram/callback";
     public int RequestTimeoutSeconds { get; set; } = 120;
+    /// <summary>How often a container Meta is still processing is checked.</summary>
+    public double StatusPollSeconds { get; set; } = 5;
+    /// <summary>How long a container may stay in processing before the post is given up.</summary>
+    public int MaxProcessingSeconds { get; set; } = 600;
 
     public bool IsOAuthConfigured => !string.IsNullOrWhiteSpace(AppId)
         && !string.IsNullOrWhiteSpace(AppSecret)
