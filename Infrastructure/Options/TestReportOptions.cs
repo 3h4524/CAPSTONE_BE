@@ -10,6 +10,8 @@ public sealed class TestReportOptions
     /// </summary>
     public const string SectionName = "TestReports";
 
+    public string ProxyApiKey { get; set; } = string.Empty;
+
     /// <summary>
     /// Gets or sets the folder the test command runs in. Empty means the repository root.
     /// </summary>

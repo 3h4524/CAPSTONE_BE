@@ -91,7 +91,7 @@ port 22 is not open to the internet.
 | `deploy/env/*.env.tpl` | one template per service; plain values are written in, secrets are `${NAME}` |
 | Secret `apcs-prod-secrets` | JSON of generated values nobody edits by hand: database, Redis, JWT and media-worker secrets |
 | Secret `apcs-prod-external` | JSON of the external keys people upload as a whole file: Google client ID, SMTP, Cloudinary, PayOS, Gemini, assistant keys (`;`-separated, rotated on rate limits), MiniMax, Etsy, translation, Google Drive token, Discord webhook |
-| Secret `apcs-ops-auth` | basic-auth user, password, and the base64 bcrypt hash Caddy checks for `logs.` and `status.` |
+| Secret `apcs-ops-auth` | basic-auth user, password, and the base64 bcrypt hash Caddy checks for `logs.`, `status.`, and `e2e.` |
 | Secret `apcs-dev-secrets` | `DEV_POSTGRES_PASSWORD`, `DEV_BACKUP_PASSWORD` |
 | Secret `apcs-dev-migrator-password` | the dev database `apcs_migrator` password |
 | Secret `sonar-token` | SonarQube Cloud token the deploy workflow reads through `apcs-deployer` (one token analyzes both repositories) |
@@ -133,13 +133,15 @@ cookies are `Secure`). To move to a real domain:
 
 ### E2E reports
 
-`https://e2e.<domain>/` opens the test reports. Sign in there with an administrator account
-and the email OTP to create a session for that host. Caddy routes the frontend pages, report
-API, sign-in endpoints, and live report events on the same origin. The E2E workflow continues
-to ingest into the existing API endpoint on the main domain and uses the same report history.
+`https://e2e.<domain>/` opens the test reports after Caddy's HTTP Basic Auth prompt. Use the
+operations credentials from `apcs-ops-auth`. Caddy sends a separate internal key to the report
+API and the report events hub after successful authentication. The API grants that key access
+to list, view, and delete reports and subscribe to report updates. The deployment script
+derives the key from `JWT_SIGNING_KEY` with a dedicated HMAC label and installs it in Caddy and
+the API. The E2E workflow submits results to the existing ingestion endpoint on the main domain.
 
-Release the frontend with the standalone report routes and the backend infrastructure with
-the `e2e` Caddy site. For this change, the backend deployment can use the `infra` target.
+Release the backend with the `all` target to update the API and Caddy. Release the frontend
+with the standalone report routes in the same rollout.
 
 ## Releasing
 

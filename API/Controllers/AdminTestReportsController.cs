@@ -2,6 +2,7 @@ using System;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using APCS.Api.Auth;
 using APCS.Application.Features.TestReports;
 using APCS.Application.Features.TestReports.Dtos;
 using APCS.Common.Models;
@@ -18,7 +19,6 @@ namespace APCS.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/admin/test-reports")]
-[Authorize(Roles = "Admin,Super Admin")]
 public sealed class AdminTestReportsController(
     ITestReportService testReportService,
     IOptions<TestReportOptions>? options = null) : ControllerBase
@@ -28,6 +28,7 @@ public sealed class AdminTestReportsController(
     /// Gets a paginated and filtered list of test runs, newest first.
     /// </summary>
     [HttpGet]
+    [Authorize(Policy = TestReportProxyAuthenticationHandler.AccessPolicy)]
     [ProducesResponseType(typeof(PagedResult<TestReportRunDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetRuns(
         [FromQuery] TestReportFilterDto filter,
@@ -41,6 +42,7 @@ public sealed class AdminTestReportsController(
     /// Gets one test run with the tests it covered.
     /// </summary>
     [HttpGet("{runId}")]
+    [Authorize(Policy = TestReportProxyAuthenticationHandler.AccessPolicy)]
     [ProducesResponseType(typeof(TestReportDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetRun(string runId, CancellationToken cancellationToken)
@@ -60,6 +62,7 @@ public sealed class AdminTestReportsController(
     /// Starts a test run and returns it right away, while it is still going.
     /// </summary>
     [HttpPost("runs")]
+    [Authorize(Roles = "Admin,Super Admin")]
     [ProducesResponseType(typeof(TestReportRunDto), StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> StartRun(
@@ -108,6 +111,7 @@ public sealed class AdminTestReportsController(
     /// Removes a test run and its report.
     /// </summary>
     [HttpDelete("{runId}")]
+    [Authorize(Policy = TestReportProxyAuthenticationHandler.AccessPolicy)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeleteRun(string runId, CancellationToken cancellationToken)
