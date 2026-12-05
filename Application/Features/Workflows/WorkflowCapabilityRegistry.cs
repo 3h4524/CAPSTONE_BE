@@ -30,7 +30,7 @@ public sealed class WorkflowCapabilityRegistry
             .Concat(new[] { new NodeCapability("generate-listing", true, "Generates listing content with Gemini."),
                 new NodeCapability("publish-printify", true, "Creates the product on Printify, which publishes it to Etsy and fulfils its orders."),
                 new NodeCapability("publish-etsy", true, "Creates an Etsy draft listing (a digital download, or a physical item without a print partner)."),
-                new NodeCapability("publish-instagram", true, "Pushes approved media to Instagram when the Instagram system-user token is configured.") }).ToArray(),
+                new NodeCapability("publish-instagram", true, "Pushes approved media to an Instagram account connected by the seller.") }).ToArray(),
         [new("standard", true, "available", "Showcase from approved mockups. No AI model cost.", true),
          new("ai_shot", true, "available", "Build a video from individually configured AI scenes.", false,
              new CostRange("USD", VideoDurationPolicy.MinimumAiSceneSeconds * AiVideoModel.LitePricePerSecondUsd, VideoDurationPolicy.MaximumVideoSeconds * AiVideoModel.PricePerSecondUsd,

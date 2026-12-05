@@ -114,7 +114,8 @@ public sealed class WorkflowPublishService(
         // Another server sharing the database found the step, but the seller's keys were saved with a key ring it does
         // not have: the step is left to the server that started it. Failed only once none has taken it for a long time.
         var unreadable = secrets is null ? null : await secrets.UnreadableAsync(snapshot.UserId,
-            snapshot.NodeType == WorkflowCapabilityRegistry.PrintifyStep, AddsEtsyListing(snapshot.NodeType, snapshot.InputSnapshot), cancellationToken);
+            snapshot.NodeType == WorkflowCapabilityRegistry.PrintifyStep, AddsEtsyListing(snapshot.NodeType, snapshot.InputSnapshot),
+            cancellationToken, snapshot.NodeType == "publish-instagram");
         if (unreadable is not null && time.GetUtcNow().UtcDateTime - snapshot.UpdatedAt < UnreadableKeysGrace)
         {
             logger.LogInformation("Publish step {NodeRunId} is left to another server: the seller's {Secret} cannot be read here.", nodeRunId, unreadable);
@@ -150,7 +151,7 @@ public sealed class WorkflowPublishService(
                         ? await PrintifyAsync(snapshot.WorkflowRunId, snapshot.ProductId, snapshot.InputSnapshot, Source(snapshot.DefinitionSnapshot), snapshot.ProductType, current, cancellationToken)
                         : snapshot.NodeType == "publish-etsy"
                             ? await EtsyAsync(snapshot.ProductId, snapshot.InputSnapshot, cancellationToken)
-                            : await InstagramAsync(snapshot.ProductId, snapshot.InputSnapshot, cancellationToken);
+                            : await InstagramAsync(snapshot.UserId, snapshot.ProductId, snapshot.InputSnapshot, cancellationToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -237,8 +238,18 @@ public sealed class WorkflowPublishService(
     }
 
     internal static string UnreadableMessage(string nodeType, string secret) =>
-        $"{(nodeType == WorkflowCapabilityRegistry.PrintifyStep ? "Push to Printify" : "Publish to Etsy")}: your {secret} was saved on another server and cannot be read here. "
-        + (secret == SellerSecrets.EtsyShop ? "Connect your Etsy shop again on the Shop page" : "Enter the key again on the API Keys page") + ", then retry this step.";
+        $"{nodeType switch
+        {
+            WorkflowCapabilityRegistry.PrintifyStep => "Push to Printify",
+            "publish-instagram" => "Push to Instagram",
+            _ => "Publish to Etsy"
+        }}: your {secret} was saved on another server and cannot be read here. "
+        + (secret switch
+        {
+            SellerSecrets.EtsyShop => "Connect your Etsy shop again on the Shop page",
+            SellerSecrets.InstagramConnection => "Connect your Instagram account again on the Instagram integrations page",
+            _ => "Enter the key again on the API Keys page"
+        }) + ", then retry this step.";
 
     /// <summary>Whether the step adds a listing to the seller's Etsy shop: Publish to Etsy, or Push to Printify publishing to Etsy.</summary>
     internal static bool AddsEtsyListing(string nodeType, string input)
@@ -423,7 +434,7 @@ public sealed class WorkflowPublishService(
             MediaAttached: listing.ImagesUploaded + (listing.VideoUploaded ? 1 : 0) + listing.FilesUploaded, Warnings: listing.Warnings));
     }
 
-    private async Task<Outcome> InstagramAsync(Guid productId, string input, CancellationToken cancellationToken)
+    private async Task<Outcome> InstagramAsync(Guid userId, Guid productId, string input, CancellationToken cancellationToken)
     {
         var config = WorkflowJson.Read<InstagramPublishConfig>(input);
         if (config.Problem() is { } problem)
@@ -435,7 +446,7 @@ public sealed class WorkflowPublishService(
         var caption = string.IsNullOrWhiteSpace(config.Caption)
             ? InstagramCaption(draft.Value.Description, draft.Value.Tags)
             : config.Caption.Trim();
-        var published = await instagram.PublishImageAsync(image, caption, cancellationToken);
+        var published = await instagram.PublishImageAsync(userId, image, caption, cancellationToken);
         return published.IsFailure
             ? Outcome.Fail(published.Error.Message)
             : Outcome.Done(new PublishNodeState("done", EtsyListingId: published.Value.MediaId, EtsyUrl: published.Value.Permalink, MediaAttached: 1));

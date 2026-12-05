@@ -21,13 +21,14 @@ public sealed class DatabaseFirstModelTests
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        mappedTables.Should().HaveCount(93);
+        mappedTables.Should().HaveCount(95);
         mappedTables.Should().BeEquivalentTo(new[]
         {
             "ai_character_models", "ai_prompts", "api_keys", "api_usage_records", "assistant_conversations",
             "assistant_messages", "assistant_pending_actions", "audit_logs", "auth_tokens", "batches",
             "batch_jobs", "batch_job_logs", "batch_job_products", "design_images", "design_templates",
-            "etsy_integrations", "etsy_upload_logs", "export_packages", "export_package_items", "invoices",
+            "etsy_integrations", "etsy_upload_logs", "export_packages", "export_package_items", "instagram_integrations",
+            "instagram_integration_users", "invoices",
             "features", "flyway_schema_history", "image_eval_runs",
             "listing_contents", "listing_descriptions", "listing_generation_history", "listing_tags",
             "listing_tag_items", "listing_titles", "market_listing_snapshots", "market_opportunities",

@@ -61,7 +61,7 @@ public sealed class WorkflowPublishServiceTests
             [new ShopDesignDto(designId, "https://cdn.test/d.png", 4500, 5400, "png", 3, true)],
             [new EtsyDraftMockupDto(mockupId, "https://cdn.test/m.png", 1080, 1080)],
             new PrintifyProductSettingsDto(null, null, null, null, [], [], 24.99m), [], true)));
-        secrets.Setup(x => x.UnreadableAsync(run.UserId, It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync((string?)null);
+        secrets.Setup(x => x.UnreadableAsync(run.UserId, It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<bool>())).ReturnsAsync((string?)null);
         printify.Setup(x => x.GetCatalogAsync(6, 99, It.IsAny<CancellationToken>())).ReturnsAsync(Result.Success(new PrintifyCatalogDto(6, 99,
             [new(101, "White / S", "White", "S"), new(102, "White / M", "White", "M"), new(103, "Black / S", "Black", "S")],
             ["White", "Black"], ["S", "M"], ["front"], 4.75m, 2.40m)));
@@ -104,7 +104,7 @@ public sealed class WorkflowPublishServiceTests
     public async Task ProcessAsync_TheSellersKeyCannotBeReadHere_LeavesTheStepToTheServerThatStartedIt()
     {
         var service = Create(("publish-printify", PrintifySettings));
-        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(SellerSecrets.PrintifyKey);
+        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<bool>())).ReturnsAsync(SellerSecrets.PrintifyKey);
         await runtime.AdvanceAsync(run, default);
         fixture.Time.Advance(TimeSpan.FromMinutes(10));
 
@@ -121,7 +121,7 @@ public sealed class WorkflowPublishServiceTests
     public async Task ProcessAsync_NoServerCouldReadTheSellersKeyForLong_FailsTheStepSayingWhatToDo()
     {
         var service = Create(("publish-printify", PrintifySettings));
-        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(SellerSecrets.PrintifyKey);
+        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<bool>())).ReturnsAsync(SellerSecrets.PrintifyKey);
         await runtime.AdvanceAsync(run, default);
         fixture.Time.Advance(WorkflowPublishService.UnreadableKeysGrace + TimeSpan.FromMinutes(1));
 

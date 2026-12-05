@@ -17,6 +17,7 @@ public sealed class SellerSecretsTests
     private readonly Mock<IApiKeyRepository> keys = new();
     private readonly Mock<IApiKeyCredentials> credentials = new();
     private readonly Mock<IRepository<EtsyIntegration>> integrations = new();
+    private readonly Mock<IRepository<InstagramIntegration>> instagramIntegrations = new();
     private readonly Mock<IEtsyShopClient> etsy = new();
 
     private SellerSecrets Create(ApiKey[] saved, EtsyIntegration[]? shops = null)
@@ -24,7 +25,7 @@ public sealed class SellerSecretsTests
         keys.Setup(x => x.ListOwnedAsync(userId, It.IsAny<CancellationToken>())).ReturnsAsync(saved);
         integrations.Setup(x => x.FindAsync(It.IsAny<Expression<Func<EtsyIntegration, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(shops ?? []);
-        return new SellerSecrets(keys.Object, credentials.Object, integrations.Object, etsy.Object);
+        return new SellerSecrets(keys.Object, credentials.Object, integrations.Object, instagramIntegrations.Object, etsy.Object);
     }
 
     private ApiKey Key(string provider, string value, int ageDays) => new()

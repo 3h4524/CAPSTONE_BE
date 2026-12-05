@@ -125,7 +125,7 @@ public static class WorkflowNodeCatalog
         [
             new("caption", "textarea", "Caption", MaxLength: 2200, Optional: true),
             new("includeVideo", "switch", "Use the approved video", Optional: true)
-        ], "The system-user token and Instagram account are configured by an Admin.")
+        ], "The Instagram account is connected by a seller and may be shared with other users.")
     ];
 
     public static readonly Lazy<string> CompactJson = new(() => JsonSerializer.Serialize(

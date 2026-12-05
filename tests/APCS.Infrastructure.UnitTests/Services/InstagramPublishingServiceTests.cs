@@ -1,13 +1,11 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
-using APCS.Application.Abstractions.AI;
-using APCS.Infrastructure.Options;
+using APCS.Application.Features.Shops;
+using APCS.Common.Models;
 using APCS.Infrastructure.Services;
 using FluentAssertions;
-using Microsoft.Extensions.Options;
 using Moq;
-using APCS.Infrastructure.UnitTests.TestSupport;
 
 namespace APCS.Infrastructure.UnitTests.Services;
 
@@ -17,8 +15,9 @@ public sealed class InstagramPublishingServiceTests
     public TestContext TestContext { get; set; } = null!;
 
     private const string AccountId = "ig-account-123";
-    private const string Token = "system-user-token";
+    private const string Token = "seller-instagram-token";
     private const string ImageUrl = "https://cdn.example.test/product.png";
+    private static readonly Guid UserId = Guid.NewGuid();
 
     [TestMethod]
     public async Task PublishImageAsync_WhenMetaAcceptsImage_CreatesContainerThenPublishesWithTokenAndCaption()
@@ -30,7 +29,7 @@ public sealed class InstagramPublishingServiceTests
             : JsonResponse("{\"id\":\"media-1\",\"permalink\":\"https://instagram.com/p/media-1\"}"));
         var service = Create(handler);
 
-        var result = await service.PublishImageAsync(ImageUrl, "A caption #tag", cancellationToken);
+        var result = await service.PublishImageAsync(UserId, ImageUrl, "A caption #tag", cancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         result.Value.MediaId.Should().Be("media-1");
@@ -39,7 +38,7 @@ public sealed class InstagramPublishingServiceTests
         var create = await requests.ElementAt(0).Content!.ReadAsStringAsync(cancellationToken);
         create.Should().Contain("image_url=https%3A%2F%2Fcdn.example.test%2Fproduct.png");
         create.Should().Contain("caption=A+caption+%23tag");
-        create.Should().Contain("access_token=system-user-token");
+        create.Should().Contain("access_token=seller-instagram-token");
         requests.ElementAt(1).RequestUri!.AbsolutePath.Should().EndWith("/ig-account-123/media_publish");
         (await requests.ElementAt(1).Content!.ReadAsStringAsync(cancellationToken)).Should().Contain("creation_id=container-1");
     }
@@ -54,7 +53,7 @@ public sealed class InstagramPublishingServiceTests
             : JsonResponse("{\"id\":\"media-1\"}"));
         var service = Create(handler);
 
-        var result = await service.PublishImageAsync(ImageUrl, null, cancellationToken);
+        var result = await service.PublishImageAsync(UserId, ImageUrl, null, cancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         var body = await requests.ElementAt(0).Content!.ReadAsStringAsync(cancellationToken);
@@ -72,7 +71,7 @@ public sealed class InstagramPublishingServiceTests
         });
         var service = Create(handler);
 
-        var result = await service.PublishImageAsync(ImageUrl, "caption", cancellationToken);
+        var result = await service.PublishImageAsync(UserId, ImageUrl, "caption", cancellationToken);
 
         result.IsSuccess.Should().BeFalse();
         result.Error.Code.Should().Be("instagram.container_failed");
@@ -80,43 +79,74 @@ public sealed class InstagramPublishingServiceTests
     }
 
     [TestMethod]
-    public async Task PublishImageAsync_WhenNoInstagramKeyIsAvailable_ReturnsConflictWithoutCallingMeta()
+    public async Task PublishImageAsync_WhenMetaReturnsCode190_MarksConnectionAndRequiresReconnect()
     {
         var cancellationToken = TestContext.CancellationToken;
-        using var handler = new Handler([], _ => throw new InvalidOperationException("Meta must not be called"));
-        var pool = SystemApiKeyTestPools.Create([]);
-        var service = Create(handler, pool);
+        var requests = new ConcurrentQueue<HttpRequestMessage>();
+        using var handler = new Handler(requests, _ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = JsonContent.Create(new { error = new { message = "OAuth access token has expired", code = 190, error_subcode = 463 } })
+        });
+        var integrations = new Mock<IInstagramIntegrationService>();
+        integrations.Setup(x => x.GetPublishingCredentialsAsync(UserId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Success(new InstagramPublishingCredentials(AccountId, Token)));
+        integrations.Setup(x => x.MarkNeedsReconnectAsync(UserId, AccountId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Success());
+        var service = Create(handler, integrations.Object);
 
-        var result = await service.PublishImageAsync(ImageUrl, "caption", cancellationToken);
+        var result = await service.PublishImageAsync(UserId, ImageUrl, "caption", cancellationToken);
 
         result.IsSuccess.Should().BeFalse();
-        result.Error.Code.Should().Be("instagram.key_unavailable");
+        result.Error.Code.Should().Be("instagram.needs_reconnect");
+        result.Error.Message.Should().NotContain("expired");
+        integrations.Verify(x => x.MarkNeedsReconnectAsync(UserId, AccountId, It.IsAny<CancellationToken>()), Times.Once);
+        requests.Should().HaveCount(1);
     }
 
     [TestMethod]
-    public async Task PublishImageAsync_WhenImageUrlIsNotAbsolute_RejectsBeforeAcquiringKey()
+    public async Task PublishImageAsync_WhenNoInstagramConnectionIsAvailable_ReturnsConflictWithoutCallingMeta()
     {
         var cancellationToken = TestContext.CancellationToken;
-        var pool = new Mock<ISystemApiKeyPool>(MockBehavior.Strict);
+        var integrations = new Mock<IInstagramIntegrationService>();
+        integrations.Setup(x => x.GetPublishingCredentialsAsync(UserId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Failure<InstagramPublishingCredentials>(Error.Conflict("instagram.not_configured", "not connected")));
         using var handler = new Handler([], _ => throw new InvalidOperationException("Meta must not be called"));
-        var service = Create(handler, pool.Object);
+        var service = Create(handler, integrations.Object);
 
-        var result = await service.PublishImageAsync("not-a-public-url", "caption", cancellationToken);
+        var result = await service.PublishImageAsync(UserId, ImageUrl, "caption", cancellationToken);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error.Code.Should().Be("instagram.not_configured");
+    }
+
+    [TestMethod]
+    public async Task PublishImageAsync_WhenImageUrlIsNotAbsolute_RejectsBeforeLoadingConnection()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        var integrations = new Mock<IInstagramIntegrationService>(MockBehavior.Strict);
+        using var handler = new Handler([], _ => throw new InvalidOperationException("Meta must not be called"));
+        var service = Create(handler, integrations.Object);
+
+        var result = await service.PublishImageAsync(UserId, "not-a-public-url", "caption", cancellationToken);
 
         result.IsSuccess.Should().BeFalse();
         result.Error.Code.Should().Be("validation.failed");
-        pool.Verify(x => x.AcquireAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        integrations.Verify(x => x.GetPublishingCredentialsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    private static InstagramPublishingService Create(HttpMessageHandler handler, ISystemApiKeyPool? pool = null)
+    private static InstagramPublishingService Create(HttpMessageHandler handler, IInstagramIntegrationService? integrations = null)
     {
         var client = new HttpClient(handler) { BaseAddress = new Uri("https://graph.facebook.com/v27.0/") };
         var clients = new Mock<IHttpClientFactory>();
         clients.Setup(x => x.CreateClient("InstagramGraph")).Returns(client);
-        pool ??= SystemApiKeyTestPools.Create([
-            SystemApiKeyTestPools.Provider(SystemApiKeyProviders.Instagram, [Token], concurrency: 3)]);
-        return new InstagramPublishingService(clients.Object,
-            Microsoft.Extensions.Options.Options.Create(new InstagramOptions { AccountId = AccountId }), pool);
+        if (integrations is null)
+        {
+            var defaultIntegrations = new Mock<IInstagramIntegrationService>();
+            defaultIntegrations.Setup(x => x.GetPublishingCredentialsAsync(UserId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Result.Success(new InstagramPublishingCredentials(AccountId, Token)));
+            integrations = defaultIntegrations.Object;
+        }
+        return new InstagramPublishingService(clients.Object, integrations);
     }
 
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)

@@ -6,5 +6,9 @@ public sealed record InstagramPublishResponse(string MediaId, string? Permalink)
 
 public interface IInstagramPublishingService
 {
-    Task<Result<InstagramPublishResponse>> PublishImageAsync(string imageUrl, string? caption, CancellationToken cancellationToken = default);
+    Task<Result<InstagramPublishResponse>> PublishImageAsync(
+        Guid userId,
+        string imageUrl,
+        string? caption,
+        CancellationToken cancellationToken = default);
 }

@@ -66,6 +66,13 @@ PlanAiReview__FallbackModel=gemini-3.5-flash-lite
 Etsy__ApiKey=${ETSY_API_KEY}
 Etsy__SharedSecret=${ETSY_SHARED_SECRET}
 Etsy__OAuthRedirectUri=https://${APP_DOMAIN}/api/etsy/oauth/callback
+Instagram__AppId=${INSTAGRAM_APP_ID}
+Instagram__AppSecret=${INSTAGRAM_APP_SECRET}
+Instagram__ConfigId=${INSTAGRAM_CONFIG_ID}
+Instagram__RedirectUri=https://${APP_DOMAIN}/api/integrations/instagram/oauth/callback
+Instagram__GraphVersion=v27.0
+Instagram__RequiredPermissions=instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement,business_management
+Instagram__OAuthReturnPagePath=/instagram/callback
 Translation__ApiKey=${TRANSLATION_API_KEY}
 Printify__CatalogToken=${PRINTIFY_CATALOG_TOKEN}
 
