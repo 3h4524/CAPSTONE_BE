@@ -160,16 +160,46 @@ public sealed class RunGroupExportService(ICurrentUser user, IRepository<Workflo
         if (group is null || group.UserId != user.UserId)
             return Result.Failure<(IReadOnlyList<ExportPackage>, int)>(Error.NotFound("RunGroupNotFound", "Run not found."));
         var children = (await runs.FindAsync(x => x.RunGroupId == groupId, ct)).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray();
-        var ids = children.Select(x => (Guid?)x.Id).ToArray();
-        if (ids.Length == 0) return Result.Success<(IReadOnlyList<ExportPackage>, int)>(([], 0));
+        if (children.Length == 0) return Result.Success<(IReadOnlyList<ExportPackage>, int)>(([], 0));
+        var lineages = await LineagesAsync(children, group.UserId, ct);
+        var ids = lineages.Values.SelectMany(x => x).Select(x => (Guid?)x).Distinct().ToArray();
         var now = time.GetUtcNow().UtcDateTime;
         var ready = (await exports.FindAsync(x => ids.Contains(x.WorkflowRunId) && x.UserId == group.UserId && x.Status == "ready"
                 && x.StorageProvider == "local" && x.StorageKey != null && x.ExpiresAt > now, ct))
             .GroupBy(x => x.WorkflowRunId!.Value)
             .ToDictionary(x => x.Key, x => x.OrderByDescending(package => package.CreatedAt).First());
-        var packages = children.Select(run => ready.GetValueOrDefault(run.Id)).OfType<ExportPackage>().ToArray();
+        // A follow-up run keeps the Export ZIP of the run it continues: the package is that run's.
+        var packages = children.Select(run => lineages[run.Id].Select(ready.GetValueOrDefault).OfType<ExportPackage>().FirstOrDefault())
+            .OfType<ExportPackage>().ToArray();
         return Result.Success<(IReadOnlyList<ExportPackage>, int)>((packages, children.Length));
     }
+
+    /// <summary>
+    /// Each run with the runs it continues (<see cref="WorkflowRun.ParentRunId"/>, set by RunGroupFollowUpService), its
+    /// own first, then each earlier one.
+    /// </summary>
+    private async Task<Dictionary<Guid, List<Guid>>> LineagesAsync(IReadOnlyList<WorkflowRun> children, Guid userId, CancellationToken ct)
+    {
+        var lineages = children.ToDictionary(x => x.Id, x => new List<Guid> { x.Id });
+        var next = children.Where(x => x.ParentRunId is not null).Select(x => (Run: x.Id, Parent: x.ParentRunId!.Value)).ToList();
+        // A follow-up of a follow-up is rare; a bound keeps a broken chain from looping.
+        for (var depth = 0; next.Count > 0 && depth < MaximumFollowUps; depth++)
+        {
+            var parentIds = next.Select(x => x.Parent).Distinct().ToArray();
+            var parents = (await runs.FindAsync(x => parentIds.Contains(x.Id) && x.UserId == userId, ct)).ToDictionary(x => x.Id);
+            var further = new List<(Guid Run, Guid Parent)>();
+            foreach (var (run, parent) in next)
+            {
+                if (!parents.TryGetValue(parent, out var row)) continue;
+                lineages[run].Add(parent);
+                if (row.ParentRunId is Guid up) further.Add((run, up));
+            }
+            next = further;
+        }
+        return lineages;
+    }
+
+    private const int MaximumFollowUps = 20;
 
     private static Result<Stream> Fail(Stream output, Error error)
     {

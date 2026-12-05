@@ -24,13 +24,58 @@ public sealed class WorkflowPublishWorkerTests
 
     public TestContext TestContext { get; set; } = null!;
 
-    private WorkflowPublishWorker Create()
+    private WorkflowPublishWorker Create(WorkflowActivitySignal? activity = null)
     {
         var services = new ServiceCollection();
         services.AddScoped<ActingUserContext>();
         services.AddSingleton(publishing);
         services.AddScoped<IWorkflowPublishService, FakePublishService>();
-        return new WorkflowPublishWorker(queue, services.BuildServiceProvider(), NullLogger<WorkflowPublishWorker>.Instance);
+        return new WorkflowPublishWorker(queue, services.BuildServiceProvider(), NullLogger<WorkflowPublishWorker>.Instance, activity)
+        {
+            FirstSweepAfter = TimeSpan.FromMilliseconds(20),
+            SweepEvery = TimeSpan.FromMilliseconds(100),
+        };
+    }
+
+    [TestMethod]
+    public async Task AStepAnotherServerLeftRunning_IsFoundAtTheNextSweep_WhileARunStillHasOneToStart()
+    {
+        using var worker = Create(new WorkflowActivitySignal());
+        var step = Guid.NewGuid();
+        publishing.Ahead = true;
+        await worker.StartAsync(TestContext.CancellationToken);
+        try
+        {
+            await Publishing.WaitUntilAsync(() => publishing.Sweeps >= 2);
+
+            // Advanced and left by a server that cannot read the seller's Instagram connection: nothing was queued here.
+            publishing.Unfinished.Enqueue(step);
+            await Publishing.WaitUntilAsync(() => publishing.Working.ContainsKey(step));
+            publishing.Working.Should().ContainKey(step, "the sweep picks up a step another server left running");
+        }
+        finally
+        {
+            publishing.Unfinished.Clear();
+            publishing.Finish(step);
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [TestMethod]
+    public async Task NothingUnfinishedOrAhead_StopsLookingUntilAStepIsQueued()
+    {
+        using var worker = Create(new WorkflowActivitySignal());
+        await worker.StartAsync(TestContext.CancellationToken);
+        try
+        {
+            await Publishing.WaitUntilAsync(() => publishing.Sweeps == 1);
+            await Task.Delay(400, TestContext.CancellationToken);
+            publishing.Sweeps.Should().Be(1, "an idle database is left alone");
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
     }
 
     [TestMethod]
@@ -96,6 +141,11 @@ public sealed class WorkflowPublishWorkerTests
         public ConcurrentDictionary<Guid, byte> Working { get; } = new();
         public ConcurrentQueue<Guid> Passes { get; } = new();
         public int MostAtOnce { get; private set; }
+        public ConcurrentQueue<Guid> Unfinished { get; } = new();
+        public bool Ahead { get; set; }
+        private int sweeps;
+        public int Sweeps => Volatile.Read(ref sweeps);
+        public void Swept() => Interlocked.Increment(ref sweeps);
 
         public async Task WorkAsync(Guid step)
         {
@@ -132,6 +182,12 @@ public sealed class WorkflowPublishWorkerTests
             return null;
         }
 
-        public Task<IReadOnlyList<Guid>> UnfinishedAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<Guid>>([]);
+        public Task<IReadOnlyList<Guid>> UnfinishedAsync(CancellationToken cancellationToken)
+        {
+            publishing.Swept();
+            return Task.FromResult<IReadOnlyList<Guid>>(publishing.Unfinished.ToList());
+        }
+
+        public Task<bool> AnyAheadAsync(TimeSpan window, CancellationToken cancellationToken) => Task.FromResult(publishing.Ahead);
     }
 }

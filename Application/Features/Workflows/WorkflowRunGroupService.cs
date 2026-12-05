@@ -1449,7 +1449,9 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
                     PublishNodeState.WarningsIn(printifyStep.OutputSnapshot)),
                 StepOf(childSteps, "generate-video"), StepOf(childSteps, "review-video"), StepOf(childSteps, "export-zip"), modelPhoto,
                 // Listing Content is written beside the video once the design's run starts: the canvas shows it from here.
-                StepOf(childSteps, "generate-listing")));
+                StepOf(childSteps, "generate-listing"),
+                // The publish steps after the video (or after Mockup Approval without one), each shown on its node.
+                StepOf(childSteps, "publish-etsy"), StepOf(childSteps, "publish-instagram")));
         }
         var progress = new RunGroupProgress(children.Count, children.Count(x => x.Status == "queued"), children.Count(x => x.Status == "running"),
             children.Count(x => x.Status == "waiting_for_review"), children.Count(x => x.Status == "completed"),

@@ -11,8 +11,9 @@ namespace APCS.Infrastructure.BackgroundServices;
 /// Processes the publish steps of workflow runs, up to <see cref="MaxParallel"/> at once and never one step twice at
 /// once, each in a fresh scope that acts as the run's owner, so the Printify and Etsy use cases see the seller they
 /// serve. Steps of one seller run side by side too; <see cref="APCS.Application.Features.Shops.ListingPaceReservations"/>
-/// keeps them within the shop's listing pace together. Steps left running by a restart are found again
-/// at start, then every few minutes while any is unfinished; with none, the recovery waits for
+/// keeps them within the shop's listing pace together. Steps left running by a restart, or by another server sharing
+/// the database that cannot read the seller's keys, are found again at start, then every <see cref="SweepEvery"/> while
+/// any is unfinished or a recent run still has one to start; with neither, the recovery waits for
 /// <see cref="WorkflowActivitySignal.Publish"/> instead of querying an idle database.
 /// </summary>
 public sealed class WorkflowPublishWorker(
@@ -22,7 +23,15 @@ public sealed class WorkflowPublishWorker(
     WorkflowActivitySignal? activity = null) : BackgroundService
 {
     private const int MaxConcurrentPublishes = 3;
-    private static readonly TimeSpan RecoverEvery = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// How often unfinished steps are looked for while publishing is in flight. A step another server started but
+    /// left here waits at most this long; the queue never takes a step twice, so looking again costs one query.
+    /// </summary>
+    internal TimeSpan SweepEvery { get; init; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>How long after start the first look waits, so the API is up first.</summary>
+    internal TimeSpan FirstSweepAfter { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// How many steps are worked on at once. Each mostly waits on Printify (uploading the design, making the product),
@@ -109,7 +118,7 @@ public sealed class WorkflowPublishWorker(
     {
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+            await Task.Delay(FirstSweepAfter, stoppingToken);
             while (!stoppingToken.IsCancellationRequested)
             {
                 var seen = activity?.Publish.Version ?? 0;
@@ -117,19 +126,20 @@ public sealed class WorkflowPublishWorker(
                 try
                 {
                     using var scope = services.CreateScope();
-                    var steps = await scope.ServiceProvider.GetRequiredService<IWorkflowPublishService>().UnfinishedAsync(stoppingToken);
+                    var publish = scope.ServiceProvider.GetRequiredService<IWorkflowPublishService>();
+                    var steps = await publish.UnfinishedAsync(stoppingToken);
                     foreach (var nodeRunId in steps)
                         queue.Enqueue(nodeRunId);
-                    unfinished = steps.Count > 0;
+                    unfinished = steps.Count > 0 || await publish.AnyAheadAsync(WorkflowActivitySignal.InFlightWindow, stoppingToken);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     logger.LogWarning(exception, "Looking for unfinished publish steps failed.");
                 }
-                // Nothing to recover: a newly queued step wakes this; it is looked at once it has had time to fail.
+                // Nothing to recover or to come: a newly queued step wakes this; it is looked at once it has had time to fail.
                 if (activity is not null && !unfinished)
                     await activity.Publish.WaitAsync(seen, WorkflowActivitySignal.IdleSafetyCheck, stoppingToken);
-                await Task.Delay(RecoverEvery, stoppingToken);
+                await Task.Delay(SweepEvery, stoppingToken);
             }
         }
         catch (OperationCanceledException)
