@@ -70,6 +70,7 @@ Translation__ApiKey=${TRANSLATION_API_KEY}
 Printify__CatalogToken=${PRINTIFY_CATALOG_TOKEN}
 
 TestReports__IngestApiKey=${TEST_REPORTS_INGEST_KEY}
+TestReports__ProxyApiKey=${E2E_REPORTS_PROXY_KEY}
 
 # Retention only removes technical data: published media outbox rows and old finished test reports;
 # old market payloads are compacted. Metrics are emitted as APCS.Retention instruments and logs.

@@ -198,12 +198,12 @@ jobs:
           if not ingest_url or not ingest_key:
               markdown.extend([
                   "",
-                  "> ℹ️ **Notice:** Remote ingestion to Admin Dashboard was skipped because the ingest target or Secret Manager key `test-reports-ingest-key` is not configured or unavailable."
+                  "> ℹ️ **Notice:** Remote test report ingestion was skipped because the ingest target or Secret Manager key `test-reports-ingest-key` is not configured or unavailable."
               ])
           else:
               markdown.extend([
                   "",
-                  f"> 📡 **Admin Dashboard Sync:** Ingesting report to `{ingest_url}`..."
+                  f"> 📡 Ingesting the test report via `{ingest_url}`..."
               ])
 
           if summary_file:
@@ -256,5 +256,5 @@ jobs:
       - name: Assert Test Succeeded
         if: steps.test_run.outcome != 'success'
         run: |
-          echo "E2E tests failed. Report was ingested to admin dashboard."
+          echo "E2E tests failed. See the workflow summary for the report and ingestion status."
           exit 1

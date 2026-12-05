@@ -19,6 +19,7 @@
 	@backend path /api/* /hubs/* /health
 	handle @backend {
 		reverse_proxy api:8080 {
+			header_up -X-APCS-E2E-Proxy-Key
 			flush_interval -1
 			transport http {
 				read_timeout 10m
@@ -41,6 +42,7 @@
 				}
 				request>headers>Cookie delete
 				request>headers>Authorization delete
+				request>headers>X-Apcs-E2e-Proxy-Key delete
 			}
 		}
 	}
@@ -48,6 +50,73 @@
 
 www.{$APP_DOMAIN} {
 	redir https://{$APP_DOMAIN}{uri} permanent
+}
+
+e2e.{$APP_DOMAIN} {
+	encode zstd gzip
+
+	basic_auth bcrypt "Podivo E2E" {
+		{$OPS_USER} {$OPS_PASSWORD_HASH}
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		X-Robots-Tag "noindex, nofollow"
+		Referrer-Policy same-origin
+		-Server
+	}
+
+	@reportData {
+		path /api/admin/test-reports /api/admin/test-reports/*
+		method GET DELETE
+	}
+	handle @reportData {
+		header Cache-Control "private, no-store"
+		reverse_proxy api:8080 {
+			header_up -Authorization
+			header_up -Cookie
+			header_up X-APCS-E2E-Proxy-Key {env.E2E_REPORTS_PROXY_KEY}
+		}
+	}
+
+	@reportEvents path /hubs/test-reports /hubs/test-reports/negotiate
+	handle @reportEvents {
+		reverse_proxy api:8080 {
+			header_up -Authorization
+			header_up -Cookie
+			header_up X-APCS-E2E-Proxy-Key {env.E2E_REPORTS_PROXY_KEY}
+			flush_interval -1
+		}
+	}
+
+	@reportFrontend path / /test-reports /test-reports/* /_next/static/* /branding/*
+	handle @reportFrontend {
+		reverse_proxy fe:3000 {
+			header_up -Authorization
+			header_up -Cookie
+			header_up -X-APCS-E2E-Proxy-Key
+		}
+	}
+
+	handle {
+		respond 404
+	}
+
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete access_token
+				}
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>X-Apcs-E2e-Proxy-Key delete
+			}
+		}
+	}
 }
 
 api.{$APP_DOMAIN} {
@@ -64,6 +133,7 @@ api.{$APP_DOMAIN} {
 	@unprefixed path /health /hubs/* /api/*
 	handle @unprefixed {
 		reverse_proxy api:8080 {
+			header_up -X-APCS-E2E-Proxy-Key
 			flush_interval -1
 			transport http {
 				read_timeout 10m
@@ -75,6 +145,7 @@ api.{$APP_DOMAIN} {
 	handle {
 		rewrite * /api{uri}
 		reverse_proxy api:8080 {
+			header_up -X-APCS-E2E-Proxy-Key
 			flush_interval -1
 			transport http {
 				read_timeout 10m
@@ -93,6 +164,7 @@ api.{$APP_DOMAIN} {
 				}
 				request>headers>Cookie delete
 				request>headers>Authorization delete
+				request>headers>X-Apcs-E2e-Proxy-Key delete
 			}
 		}
 	}
