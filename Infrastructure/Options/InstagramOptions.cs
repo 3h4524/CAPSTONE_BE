@@ -20,6 +20,12 @@ public sealed class InstagramOptions
     public int RequestTimeoutSeconds { get; set; } = 120;
     /// <summary>How often a container Meta is still processing is checked.</summary>
     public double StatusPollSeconds { get; set; } = 5;
+    /// <summary>Maximum number of child media containers created at the same time for a carousel.</summary>
+    public int MaxConcurrentContainerCreations { get; set; } = 4;
+    /// <summary>Maximum number of attempts for transient Meta API failures.</summary>
+    public int MaxRetryAttempts { get; set; } = 3;
+    /// <summary>Initial delay between transient Meta API retries. Later retries use exponential backoff.</summary>
+    public double RetryBaseDelaySeconds { get; set; } = 0.5;
     /// <summary>How long a container may stay in processing before the post is given up.</summary>
     public int MaxProcessingSeconds { get; set; } = 600;
 

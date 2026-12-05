@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using APCS.Application.Features.Shops;
@@ -61,41 +62,33 @@ public sealed class InstagramPublishingService(
                 ? new() { ["media_type"] = "REELS", ["video_url"] = single.Url, ["caption"] = caption ?? string.Empty }
                 : new() { ["image_url"] = single.Url, ["caption"] = caption ?? string.Empty },
                 single.IsVideo ? "the video" : "the photo", cancellationToken);
-            if (created.IsFailure)
-                return await FailureAsync(created.Error, graph.LastError, userId, accountId, cancellationToken);
+            if (created.Result.IsFailure)
+                return await FailureAsync(created.Result.Error, created.MetaError, userId, accountId, cancellationToken);
 
-            containerId = created.Value;
+            containerId = created.Result.Value;
             if (single.IsVideo && await graph.WaitUntilFinishedAsync(containerId, cancellationToken) is { } reelNotReady)
                 return await FailureAsync(reelNotReady, graph.LastError, userId, accountId, cancellationToken);
         }
         else
         {
-            var children = new List<string>(media.Count);
-            foreach (var (item, index) in media.Select((item, index) => (item, index)))
-            {
-                var child = await graph.CreateContainerAsync(item.IsVideo
-                    ? new() { ["media_type"] = "VIDEO", ["video_url"] = item.Url, ["is_carousel_item"] = "true" }
-                    : new() { ["image_url"] = item.Url, ["is_carousel_item"] = "true" },
-                    $"item {index + 1} of {media.Count} ({(item.IsVideo ? "video" : "photo")})", cancellationToken);
-                if (child.IsFailure)
-                    return await FailureAsync(child.Error, graph.LastError, userId, accountId, cancellationToken);
-                children.Add(child.Value);
-            }
+            var children = await graph.CreateCarouselChildrenAsync(media, cancellationToken);
+            if (children.Result.IsFailure)
+                return await FailureAsync(children.Result.Error, children.MetaError, userId, accountId, cancellationToken);
 
-            foreach (var (item, id) in media.Zip(children))
+            foreach (var (item, id) in media.Zip(children.Result.Value))
                 if (item.IsVideo && await graph.WaitUntilFinishedAsync(id, cancellationToken) is { } videoNotReady)
                     return await FailureAsync(videoNotReady, graph.LastError, userId, accountId, cancellationToken);
 
             var carousel = await graph.CreateContainerAsync(new()
             {
                 ["media_type"] = "CAROUSEL",
-                ["children"] = string.Join(',', children),
+                ["children"] = string.Join(',', children.Result.Value),
                 ["caption"] = caption ?? string.Empty,
             }, "the carousel", cancellationToken);
-            if (carousel.IsFailure)
-                return await FailureAsync(carousel.Error, graph.LastError, userId, accountId, cancellationToken);
+            if (carousel.Result.IsFailure)
+                return await FailureAsync(carousel.Result.Error, carousel.MetaError, userId, accountId, cancellationToken);
 
-            containerId = carousel.Value;
+            containerId = carousel.Result.Value;
             if (await graph.WaitUntilFinishedAsync(containerId, cancellationToken) is { } carouselNotReady)
                 return await FailureAsync(carouselNotReady, graph.LastError, userId, accountId, cancellationToken);
         }
@@ -149,10 +142,43 @@ public sealed class InstagramPublishingService(
     {
         public GraphResponse? LastError { get; private set; }
 
-        public Task<HttpResponseMessage> PostAsync(string edge, Dictionary<string, string> form, CancellationToken cancellationToken)
+        public async Task<HttpResponseMessage> PostAsync(string edge, Dictionary<string, string> form, CancellationToken cancellationToken)
         {
-            form["access_token"] = token;
-            return client.PostAsync($"{accountId}/{edge}", new FormUrlEncodedContent(form), cancellationToken);
+            return await SendWithRetryAsync(() =>
+            {
+                var request = new Dictionary<string, string>(form) { ["access_token"] = token };
+                return client.PostAsync($"{accountId}/{edge}", new FormUrlEncodedContent(request), cancellationToken);
+            }, cancellationToken);
+        }
+
+        public async Task<(Result<IReadOnlyList<string>> Result, GraphResponse? MetaError)> CreateCarouselChildrenAsync(
+            IReadOnlyList<InstagramMedia> media, CancellationToken cancellationToken)
+        {
+            using var gate = new SemaphoreSlim(Math.Clamp(settings.MaxConcurrentContainerCreations, 1, media.Count));
+            var tasks = media.Select((item, index) => CreateChildAsync(item, index, media.Count, gate, cancellationToken)).ToArray();
+            var results = await Task.WhenAll(tasks);
+            var failure = results.FirstOrDefault(result => result.Result is { IsFailure: true });
+            return failure.Result is not null
+                ? (Result.Failure<IReadOnlyList<string>>(failure.Result.Error), failure.MetaError)
+                : (Result.Success<IReadOnlyList<string>>(results.Select(result => result.Result.Value).ToArray()), null);
+        }
+
+        private async Task<(Result<string> Result, GraphResponse? MetaError)> CreateChildAsync(
+            InstagramMedia item, int index, int total, SemaphoreSlim gate, CancellationToken cancellationToken)
+        {
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                var result = await CreateContainerAsync(item.IsVideo
+                    ? new() { ["media_type"] = "VIDEO", ["video_url"] = item.Url, ["is_carousel_item"] = "true" }
+                    : new() { ["image_url"] = item.Url, ["is_carousel_item"] = "true" },
+                    $"item {index + 1} of {total} ({(item.IsVideo ? "video" : "photo")})", cancellationToken);
+                return (result.Result, result.MetaError);
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         public async Task<GraphResponse?> ReadAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken)
@@ -172,23 +198,25 @@ public sealed class InstagramPublishingService(
             }
         }
 
-        public async Task<Result<string>> CreateContainerAsync(Dictionary<string, string> form, string what, CancellationToken cancellationToken)
+        public async Task<(Result<string> Result, GraphResponse? MetaError)> CreateContainerAsync(
+            Dictionary<string, string> form, string what, CancellationToken cancellationToken)
         {
             using var response = await PostAsync("media", form, cancellationToken);
             var created = await ReadAsync(response, what, cancellationToken);
             return response.IsSuccessStatusCode && !string.IsNullOrWhiteSpace(created?.Id)
-                ? Result.Success(created.Id)
-                : Result.Failure<string>(Error.Failure("instagram.container_failed",
-                    $"Instagram media container could not be created for {what}: {ErrorText(created)}"));
+                ? (Result.Success(created.Id), created)
+                : (Result.Failure<string>(Error.Failure("instagram.container_failed",
+                    $"Instagram media container could not be created for {what}: {ErrorText(created)}")), created);
         }
 
         public async Task<Error?> WaitUntilFinishedAsync(string containerId, CancellationToken cancellationToken)
         {
             var waited = Stopwatch.StartNew();
+            var pollAttempt = 0;
             while (true)
             {
-                using var response = await client.GetAsync(
-                    $"{containerId}?fields=status_code,status&access_token={Uri.EscapeDataString(token)}", cancellationToken);
+                using var response = await SendWithRetryAsync(() => client.GetAsync(
+                    $"{containerId}?fields=status_code,status&access_token={Uri.EscapeDataString(token)}", cancellationToken), cancellationToken);
                 var state = await ReadAsync(response, "the media status", cancellationToken);
                 if (!response.IsSuccessStatusCode)
                     return Error.Failure("instagram.status_failed", "Instagram did not say whether the media is ready: " + ErrorText(state));
@@ -205,9 +233,36 @@ public sealed class InstagramPublishingService(
                     return Error.Failure("instagram.processing_timeout",
                         $"Instagram was still processing the media after {settings.MaxProcessingSeconds / 60} minutes. Retry this step.");
                 if (settings.StatusPollSeconds > 0)
-                    await Task.Delay(TimeSpan.FromSeconds(settings.StatusPollSeconds), cancellationToken);
+                {
+                    var poll = Math.Max(1, settings.StatusPollSeconds) * Math.Pow(2, Math.Min(4, pollAttempt++));
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Min(poll, 30)), cancellationToken);
+                }
             }
         }
+
+        private async Task<HttpResponseMessage> SendWithRetryAsync(
+            Func<Task<HttpResponseMessage>> send, CancellationToken cancellationToken)
+        {
+            var attempts = Math.Clamp(settings.MaxRetryAttempts, 1, 5);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    var response = await send();
+                    if (attempt >= attempts || !IsTransient(response.StatusCode)) return response;
+                    response.Dispose();
+                }
+                catch (HttpRequestException) when (attempt < attempts)
+                {
+                }
+
+                var delay = Math.Max(0, settings.RetryBaseDelaySeconds) * Math.Pow(2, attempt - 1);
+                if (delay > 0) await Task.Delay(TimeSpan.FromSeconds(Math.Min(delay, 30)), cancellationToken);
+            }
+        }
+
+        private static bool IsTransient(HttpStatusCode statusCode) =>
+            statusCode == HttpStatusCode.TooManyRequests || (int)statusCode >= 500;
 
         public async Task<string?> PermalinkAsync(string mediaId, CancellationToken cancellationToken)
         {
