@@ -122,6 +122,7 @@ public static class DependencyInjection
         services.AddScoped<Features.Workflows.IMediaLeaseRecovery, Features.Workflows.MediaLeaseRecovery>();
         services.AddScoped<Features.Workflows.IRunTargetConfigResolver, Features.Workflows.RunTargetConfigResolver>();
         services.AddScoped<Features.Workflows.IWorkflowRunGroupService, Features.Workflows.WorkflowRunGroupService>();
+        services.AddScoped<Features.Workflows.IRunGroupFollowUpService, Features.Workflows.RunGroupFollowUpService>();
         services.AddScoped<Features.Workflows.IRunCostEstimateService, Features.Workflows.RunCostEstimateService>();
         services.AddScoped<Features.Workflows.IRunGroupExportService, Features.Workflows.RunGroupExportService>();
         services.AddScoped<Features.Workflows.IRunGroupPlanner, Features.Workflows.RunGroupPlanner>();

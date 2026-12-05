@@ -170,9 +170,10 @@ public sealed class UsageAllowanceService(
     {
         // A run counts as a full run when it has a video step. The runs of one batch video run (one per design)
         // are one full run together. A run that failed or was stopped is not counted, so it can be retried or resumed:
-        // going on with it counts it again.
+        // going on with it counts it again. A follow-up run (only the steps added since, RunGroupFollowUpService)
+        // copies its earlier run's video step and makes no video, so it is not counted again.
         UsageAllowances.FullRuns => workflowNodes.Query()
-            .Where(node => node.NodeType == VideoNode && node.WorkflowRun.UserId == userId
+            .Where(node => node.NodeType == VideoNode && node.WorkflowRun.UserId == userId && node.WorkflowRun.ParentRunId == null
                 && node.WorkflowRun.Status != FailedRun && node.WorkflowRun.Status != StoppedRun
                 && node.WorkflowRun.CreatedAt >= window.From && node.WorkflowRun.CreatedAt < window.To)
             .Select(node => node.WorkflowRun.RunGroupId ?? node.WorkflowRun.Id)

@@ -122,6 +122,26 @@ public sealed class RunGroupExportServiceTests
     }
 
     [TestMethod]
+    public async Task OpenAsync_FollowUpOfAFollowUp_TakesThePackageItsFirstRunMade()
+    {
+        // The video was exported by the first run; two follow-ups since only published (RunGroupFollowUpService).
+        var exported = AddVideo("Tee-A__a", "first");
+        var followUp = new WorkflowRunGroup { Id = Guid.NewGuid(), UserId = WorkflowTestData.Owner };
+        _groups.Add(followUp);
+        var middle = new WorkflowRun { Id = Guid.NewGuid(), RunGroupId = Guid.NewGuid(), UserId = WorkflowTestData.Owner, ParentRunId = exported.Id };
+        var latest = new WorkflowRun { Id = Guid.NewGuid(), RunGroupId = followUp.Id, UserId = WorkflowTestData.Owner, ParentRunId = middle.Id };
+        _runs.AddRange([middle, latest]);
+
+        var summary = (await Service().SummaryAsync(followUp.Id, default)).Value;
+        var result = await Service().OpenAsync(followUp.Id, default);
+
+        summary.Should().BeEquivalentTo(new { Ready = 1, Videos = 1 });
+        await using var stream = result.Value;
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+        Read(zip, "Tee-A__a/video/final/video.mp4").Should().Be("first");
+    }
+
+    [TestMethod]
     public async Task OpenAsync_AnotherSellersRun_IsNotFound()
     {
         _group.UserId = Guid.NewGuid();
