@@ -127,9 +127,19 @@ only places the public host name appears. Until a domain is bought it is `<ip>.s
 resolves to the VM's IP so Caddy can still obtain a certificate (the app needs HTTPS: the session
 cookies are `Secure`). To move to a real domain:
 
-1. DNS: `A @`, `A www`, `A api`, `A logs`, `A status` and `A monitor` → `<static IP>`.
+1. DNS: `A @`, `A www`, `A api`, `A e2e`, `A logs`, `A status` and `A monitor` → `<static IP>`.
 2. Change `APP_DOMAIN` (backend) and `APP_DOMAIN`, `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_SITE_URL` (frontend), merge into `production`, tag both repositories.
 3. Add `https://<domain>` to the Google OAuth client's authorized JavaScript origins and point the PayOS webhook at `https://<domain>/api/subscriptions/webhooks/payos`.
+
+### E2E reports
+
+`https://e2e.<domain>/` opens the test reports. Sign in there with an administrator account
+and the email OTP to create a session for that host. Caddy routes the frontend pages, report
+API, sign-in endpoints, and live report events on the same origin. The E2E workflow continues
+to ingest into the existing API endpoint on the main domain and uses the same report history.
+
+Release the frontend with the standalone report routes and the backend infrastructure with
+the `e2e` Caddy site. For this change, the backend deployment can use the `infra` target.
 
 ## Releasing
 

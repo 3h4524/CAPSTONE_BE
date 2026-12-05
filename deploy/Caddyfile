@@ -50,6 +50,61 @@ www.{$APP_DOMAIN} {
 	redir https://{$APP_DOMAIN}{uri} permanent
 }
 
+e2e.{$APP_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		X-Robots-Tag "noindex, nofollow"
+		Referrer-Policy same-origin
+		-Server
+	}
+
+	@reportAuth path /api/auth/me /api/auth/login /api/auth/refresh /api/auth/logout /api/auth/admin/verify-2fa /api/auth/admin/resend-otp
+	handle @reportAuth {
+		reverse_proxy api:8080
+	}
+
+	@reportData {
+		path /api/admin/test-reports /api/admin/test-reports/*
+		method GET DELETE
+	}
+	handle @reportData {
+		reverse_proxy api:8080
+	}
+
+	@reportEvents path /hubs/notification /hubs/notification/negotiate
+	handle @reportEvents {
+		reverse_proxy api:8080 {
+			flush_interval -1
+		}
+	}
+
+	@reportFrontend path / /test-reports /test-reports/* /_next/static/* /branding/*
+	handle @reportFrontend {
+		reverse_proxy fe:3000
+	}
+
+	handle {
+		respond 404
+	}
+
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete access_token
+				}
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+			}
+		}
+	}
+}
+
 api.{$APP_DOMAIN} {
 	encode zstd gzip
 
