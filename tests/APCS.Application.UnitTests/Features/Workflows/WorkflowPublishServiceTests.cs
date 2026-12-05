@@ -72,6 +72,8 @@ public sealed class WorkflowPublishServiceTests
         printify.Setup(x => x.SyncAsync(run.ProductId, "p-1", It.IsAny<SyncPrintifyProductRequestDto>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result.Success(Product("publishing")));
 
+        instagram.SetupGet(x => x.IsConfigured).Returns(true);
+
         return new WorkflowPublishService(fixture.Nodes.Object, fixture.Runs.Object, fixture.State.Object, fixture.Unit.Object, runtime,
             printify.Object, etsy.Object, instagram.Object, fixture.Time, NullLogger<WorkflowPublishService>.Instance, pace.Object, matcher.Object,
             reservations: reservations, secrets: secrets.Object);
@@ -131,6 +133,39 @@ public sealed class WorkflowPublishServiceTests
         Step("publish-printify").ErrorMessage.Should().Be("Push to Printify: your Printify API key was saved on another server and cannot be read here. "
             + "Enter the key again on the API Keys page, then retry this step.");
         printify.Verify(x => x.CreateProductAsync(It.IsAny<Guid>(), It.IsAny<CreatePrintifyProductRequestDto>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // A server without the Instagram account must not fail the step while a server that has it publishes the post.
+    [TestMethod]
+    public async Task ProcessAsync_InstagramNotSetUpHere_LeavesTheStepToAServerThatHasIt()
+    {
+        var service = Create(("publish-instagram", new { caption = "Hello", includeVideo = true }));
+        instagram.SetupGet(x => x.IsConfigured).Returns(false);
+        await runtime.AdvanceAsync(run, default);
+        fixture.Time.Advance(TimeSpan.FromMinutes(10));
+
+        var wait = await service.ProcessAsync(Step("publish-instagram").Id, default);
+
+        wait.Should().BeNull();
+        Step("publish-instagram").Status.Should().Be("running");
+        Step("publish-instagram").ErrorMessage.Should().BeNull();
+        run.Status.Should().Be("running");
+        instagram.Verify(x => x.PublishAsync(It.IsAny<IReadOnlyList<InstagramMedia>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_NoServerHadInstagramForLong_FailsTheStepSayingWhatToDo()
+    {
+        var service = Create(("publish-instagram", new { caption = "Hello", includeVideo = true }));
+        instagram.SetupGet(x => x.IsConfigured).Returns(false);
+        await runtime.AdvanceAsync(run, default);
+        fixture.Time.Advance(WorkflowPublishService.InstagramUnconfiguredGrace + TimeSpan.FromMinutes(1));
+
+        await service.ProcessAsync(Step("publish-instagram").Id, default);
+
+        Step("publish-instagram").Status.Should().Be("failed");
+        Step("publish-instagram").ErrorMessage.Should().Be(WorkflowPublishService.InstagramUnconfiguredMessage);
+        instagram.Verify(x => x.PublishAsync(It.IsAny<IReadOnlyList<InstagramMedia>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // Printify failing does not stop the video: only its step fails while the video part is still at work.
@@ -506,6 +541,56 @@ public sealed class WorkflowPublishServiceTests
             It.IsAny<CancellationToken>()), Times.Once);
         Step("publish-etsy").Status.Should().Be("succeeded");
         run.Status.Should().Be("completed");
+    }
+
+    private EtsyDraftResponseDto InstagramDraft(int mockups, string? videoUrl) => new(
+        run?.ProductId ?? Guid.Empty, "Cat tee", ShopConnectionStatuses.Connected, "APCSCo", "USD", "Cat Tee", "A tee.", ["cat"], [],
+        Enumerable.Range(1, mockups).Select(i => new EtsyDraftMockupDto(Guid.NewGuid(), $"https://cdn.test/m{i}.png", 1080, 1080)).ToArray(),
+        videoUrl is null ? null : new EtsyDraftVideoDto(Guid.NewGuid(), 15, null, videoUrl),
+        new EtsyListingSettingsDto(null, 999, null, null, "physical", "i_did", "made_to_order", null, null, []), [], [], [], [], []);
+
+    [TestMethod]
+    public void InstagramMediaOf_PutsEveryMockupThenTheVideoLast()
+    {
+        var (media, warnings) = WorkflowPublishService.InstagramMediaOf(InstagramDraft(3, "https://cdn.test/v.mp4"), includeVideo: true);
+
+        media.Select(item => item.Url).Should().Equal("https://cdn.test/m1.png", "https://cdn.test/m2.png", "https://cdn.test/m3.png", "https://cdn.test/v.mp4");
+        media.Select(item => item.IsVideo).Should().Equal(false, false, false, true);
+        warnings.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public void InstagramMediaOf_WithoutTheVideo_SendsOnlyTheMockups()
+    {
+        var (media, _) = WorkflowPublishService.InstagramMediaOf(InstagramDraft(2, "https://cdn.test/v.mp4"), includeVideo: false);
+
+        media.Should().HaveCount(2).And.OnlyContain(item => !item.IsVideo);
+    }
+
+    [TestMethod]
+    public void InstagramMediaOf_MoreThanAPostHolds_KeepsTenItemsAndSaysSo()
+    {
+        var (media, warnings) = WorkflowPublishService.InstagramMediaOf(InstagramDraft(12, "https://cdn.test/v.mp4"), includeVideo: true);
+
+        media.Should().HaveCount(10);
+        media[^1].IsVideo.Should().BeTrue();
+        warnings.Should().ContainSingle().Which.Should().Contain("3 of the 12");
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_Instagram_PublishesAllMockupsAndTheVideoInOnePost()
+    {
+        var service = Create(("publish-instagram", new { caption = "Hello", includeVideo = true }));
+        etsy.Setup(x => x.GetDraftAsync(run.ProductId, It.IsAny<CancellationToken>())).ReturnsAsync(Result.Success(InstagramDraft(2, "https://cdn.test/v.mp4")));
+        instagram.Setup(x => x.PublishAsync(It.IsAny<IReadOnlyList<InstagramMedia>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Result.Success(new InstagramPublishResponse("ig-1", "https://instagram.com/p/ig-1")));
+        await runtime.AdvanceAsync(run, default);
+
+        await service.ProcessAsync(Step("publish-instagram").Id, default);
+
+        instagram.Verify(x => x.PublishAsync(It.Is<IReadOnlyList<InstagramMedia>>(media => media.Count == 3 && media[2].IsVideo),
+            "Hello", It.IsAny<CancellationToken>()), Times.Once);
+        Step("publish-instagram").Status.Should().Be("succeeded");
     }
 
     [TestMethod]

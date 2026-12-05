@@ -469,8 +469,8 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
             if ((node.Status == "running" && !DeferredRender.IsWaiting(node)) || node.Status is "failed" or "cancelled") return;
             // The listing is what goes on Etsy: one still being written is waited for (FinishListingAsync goes on).
             if (ListingBeingWritten(checkpoints)) return;
-            // Publish to Etsy attaches the video, so it waits for the final video to be rendered, and asks for it if nobody did.
-            if (type == "publish-etsy" && VideoRenderDemand.EtsyNeedsVideo(node) &&
+            // Publish to Etsy and Push to Instagram attach the video, so they wait for the final video to be rendered, and ask for it if nobody did.
+            if (VideoRenderDemand.PublishNeedsVideo(node) &&
                 await ApprovedVideoWithoutFileAsync(checkpoints, ct) is { } unrendered)
             {
                 await WaitForFinalRenderAsync(run, node, unrendered, ct);

@@ -29,7 +29,8 @@ public sealed record EtsyDraftMockupDto(Guid Id, string PreviewUrl, int Width, i
 /// <param name="IsFinal">The design the seller marked as the final one.</param>
 public sealed record ShopDesignDto(Guid Id, string PreviewUrl, int Width, int Height, string FileFormat, decimal FileSizeMb, bool IsFinal);
 
-public sealed record EtsyDraftVideoDto(Guid Id, int DurationSeconds, string? ThumbnailUrl);
+/// <param name="Url">A signed link to the rendered video file, for a service (Instagram) that downloads it itself.</param>
+public sealed record EtsyDraftVideoDto(Guid Id, int DurationSeconds, string? ThumbnailUrl, string? Url = null);
 
 public sealed record EtsyOptionDto(long Id, string Label);
 
