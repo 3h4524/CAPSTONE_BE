@@ -1,8 +1,7 @@
 using System.Diagnostics;
-using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using APCS.Application.Features.Shops;
-using APCS.Application.Abstractions.AI;
 using APCS.Common.Models;
 using APCS.Infrastructure.Options;
 using Microsoft.Extensions.Logging;
@@ -12,26 +11,29 @@ using Microsoft.Extensions.Options;
 namespace APCS.Infrastructure.Services;
 
 /// <summary>
-/// Publishes to the Instagram account set in <see cref="InstagramOptions.AccountId"/> through the Graph API's content
-/// publishing flow: a container per item, a carousel container around them when there are several, then media_publish.
-/// Meta downloads every item itself, so each URL must be publicly reachable.
+/// Publishes media to the Instagram account connected by the workflow owner. Meta downloads every URL itself, so each
+/// URL must be publicly reachable.
 /// </summary>
 public sealed class InstagramPublishingService(
     IHttpClientFactory clients,
+    IInstagramIntegrationService integrations,
     IOptions<InstagramOptions> options,
-    ISystemApiKeyPool systemKeys,
     ILogger<InstagramPublishingService>? logger = null) : IInstagramPublishingService
 {
-    public bool IsConfigured => !string.IsNullOrWhiteSpace(options.Value.AccountId);
+    public Task<Result<InstagramPublishResponse>> PublishImageAsync(
+        Guid userId,
+        string imageUrl,
+        string? caption,
+        CancellationToken cancellationToken = default) =>
+        PublishAsync(userId, [new InstagramMedia(imageUrl)], caption, cancellationToken);
 
-    public Task<Result<InstagramPublishResponse>> PublishImageAsync(string imageUrl, string? caption, CancellationToken cancellationToken = default) =>
-        PublishAsync([new InstagramMedia(imageUrl)], caption, cancellationToken);
-
-    public async Task<Result<InstagramPublishResponse>> PublishAsync(IReadOnlyList<InstagramMedia> media, string? caption, CancellationToken cancellationToken = default)
+    public async Task<Result<InstagramPublishResponse>> PublishAsync(
+        Guid userId,
+        IReadOnlyList<InstagramMedia> media,
+        string? caption,
+        CancellationToken cancellationToken = default)
     {
         var settings = options.Value;
-        if (string.IsNullOrWhiteSpace(settings.AccountId))
-            return Result.Failure<InstagramPublishResponse>(Error.Conflict("instagram.not_configured", "Instagram AccountId is not configured."));
         if (media.Count == 0)
             return Result.Failure<InstagramPublishResponse>(Error.Validation("Instagram needs at least one photo or video to publish."));
         if (media.Count > IInstagramPublishingService.MaxCarouselItems)
@@ -39,24 +41,32 @@ public sealed class InstagramPublishingService(
         if (media.Any(item => !Uri.TryCreate(item.Url, UriKind.Absolute, out _)))
             return Result.Failure<InstagramPublishResponse>(Error.Validation("Instagram requires a publicly reachable image URL."));
 
-        await using var lease = await systemKeys.AcquireAsync(SystemApiKeyProviders.Instagram, cancellationToken);
-        if (lease is null)
-            return Result.Failure<InstagramPublishResponse>(Error.Conflict("instagram.key_unavailable", "No active Instagram system API key is available."));
-        var graph = new Graph(clients.CreateClient("InstagramGraph"), settings, lease.ApiKey, logger ?? NullLogger<InstagramPublishingService>.Instance);
+        var connection = await integrations.GetPublishingCredentialsAsync(userId, cancellationToken);
+        if (connection.IsFailure)
+            return Result.Failure<InstagramPublishResponse>(connection.Error);
+
+        var accountId = connection.Value.InstagramAccountId;
+        var graph = new Graph(
+            clients.CreateClient("InstagramGraph"),
+            settings,
+            accountId,
+            connection.Value.AccessToken,
+            logger ?? NullLogger<InstagramPublishingService>.Instance);
 
         string containerId;
         if (media.Count == 1)
         {
-            // One photo is an image post; one video is published as a Reel, the only video post the API makes.
             var single = media[0];
             var created = await graph.CreateContainerAsync(single.IsVideo
                 ? new() { ["media_type"] = "REELS", ["video_url"] = single.Url, ["caption"] = caption ?? string.Empty }
                 : new() { ["image_url"] = single.Url, ["caption"] = caption ?? string.Empty },
                 single.IsVideo ? "the video" : "the photo", cancellationToken);
-            if (created.IsFailure) return Result.Failure<InstagramPublishResponse>(created.Error);
+            if (created.IsFailure)
+                return await FailureAsync(created.Error, graph.LastError, userId, accountId, cancellationToken);
+
             containerId = created.Value;
             if (single.IsVideo && await graph.WaitUntilFinishedAsync(containerId, cancellationToken) is { } reelNotReady)
-                return Result.Failure<InstagramPublishResponse>(reelNotReady);
+                return await FailureAsync(reelNotReady, graph.LastError, userId, accountId, cancellationToken);
         }
         else
         {
@@ -67,13 +77,14 @@ public sealed class InstagramPublishingService(
                     ? new() { ["media_type"] = "VIDEO", ["video_url"] = item.Url, ["is_carousel_item"] = "true" }
                     : new() { ["image_url"] = item.Url, ["is_carousel_item"] = "true" },
                     $"item {index + 1} of {media.Count} ({(item.IsVideo ? "video" : "photo")})", cancellationToken);
-                if (child.IsFailure) return Result.Failure<InstagramPublishResponse>(child.Error);
+                if (child.IsFailure)
+                    return await FailureAsync(child.Error, graph.LastError, userId, accountId, cancellationToken);
                 children.Add(child.Value);
             }
-            // A video is downloaded and processed by Meta before the carousel can hold it.
+
             foreach (var (item, id) in media.Zip(children))
                 if (item.IsVideo && await graph.WaitUntilFinishedAsync(id, cancellationToken) is { } videoNotReady)
-                    return Result.Failure<InstagramPublishResponse>(videoNotReady);
+                    return await FailureAsync(videoNotReady, graph.LastError, userId, accountId, cancellationToken);
 
             var carousel = await graph.CreateContainerAsync(new()
             {
@@ -81,30 +92,51 @@ public sealed class InstagramPublishingService(
                 ["children"] = string.Join(',', children),
                 ["caption"] = caption ?? string.Empty,
             }, "the carousel", cancellationToken);
-            if (carousel.IsFailure) return Result.Failure<InstagramPublishResponse>(carousel.Error);
+            if (carousel.IsFailure)
+                return await FailureAsync(carousel.Error, graph.LastError, userId, accountId, cancellationToken);
+
             containerId = carousel.Value;
             if (await graph.WaitUntilFinishedAsync(containerId, cancellationToken) is { } carouselNotReady)
-                return Result.Failure<InstagramPublishResponse>(carouselNotReady);
+                return await FailureAsync(carouselNotReady, graph.LastError, userId, accountId, cancellationToken);
         }
 
         using var publish = await graph.PostAsync("media_publish", new() { ["creation_id"] = containerId }, cancellationToken);
         var published = await graph.ReadAsync(publish, "media_publish", cancellationToken);
         if (!publish.IsSuccessStatusCode || string.IsNullOrWhiteSpace(published?.Id))
-            return Result.Failure<InstagramPublishResponse>(Error.Failure("instagram.publish_failed", "Instagram media could not be published: " + ErrorText(published)));
+            return await FailureAsync(
+                Error.Failure("instagram.publish_failed", "Instagram media could not be published: " + ErrorText(published)),
+                graph.LastError,
+                userId,
+                accountId,
+                cancellationToken);
 
-        // media_publish answers with the id only: the link to the post is read afterwards, and missing it fails nothing.
         var permalink = published.Permalink ?? await graph.PermalinkAsync(published.Id, cancellationToken);
         return Result.Success(new InstagramPublishResponse(published.Id, permalink));
     }
 
-    /// <summary>
-    /// What Meta said went wrong. Its <c>message</c> alone is often "An unknown error occurred"; the user message, the
-    /// code and subcode (e.g. 9004 / 2207052: the media could not be fetched from the URL) and the trace id say what and where.
-    /// </summary>
+    private async Task<Result<InstagramPublishResponse>> FailureAsync(
+        Error error,
+        GraphResponse? response,
+        Guid userId,
+        string instagramAccountId,
+        CancellationToken cancellationToken)
+    {
+        if (response?.Error?.Code == 190)
+        {
+            await integrations.MarkNeedsReconnectAsync(userId, instagramAccountId, cancellationToken);
+            return Result.Failure<InstagramPublishResponse>(Error.Conflict(
+                "instagram.needs_reconnect",
+                "Instagram authorization is no longer valid. Please connect Instagram again."));
+        }
+
+        return Result.Failure<InstagramPublishResponse>(error);
+    }
+
     internal static string ErrorText(GraphResponse? response)
     {
         if (response?.Error is not { } error) return "Meta returned an unknown error.";
-        var text = string.Join(" ", new[] { error.UserTitle, error.UserMessage ?? error.Message }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        var text = string.Join(" ", new[] { error.UserTitle, error.UserMessage ?? error.Message }
+            .Where(part => !string.IsNullOrWhiteSpace(part)));
         if (string.IsNullOrWhiteSpace(text)) text = "Meta returned an unknown error.";
         var details = new List<string>();
         if (error.Code is { } code) details.Add($"code {code}");
@@ -113,22 +145,31 @@ public sealed class InstagramPublishingService(
         return details.Count == 0 ? text : $"{text} ({string.Join(", ", details)})";
     }
 
-    private sealed class Graph(HttpClient client, InstagramOptions settings, string token, ILogger logger)
+    private sealed class Graph(HttpClient client, InstagramOptions settings, string accountId, string token, ILogger logger)
     {
+        public GraphResponse? LastError { get; private set; }
+
         public Task<HttpResponseMessage> PostAsync(string edge, Dictionary<string, string> form, CancellationToken cancellationToken)
         {
             form["access_token"] = token;
-            return client.PostAsync($"{settings.AccountId}/{edge}", new FormUrlEncodedContent(form), cancellationToken);
+            return client.PostAsync($"{accountId}/{edge}", new FormUrlEncodedContent(form), cancellationToken);
         }
 
-        /// <summary>Reads Meta's answer; a refused request is logged as Meta wrote it, without the request (it holds the token).</summary>
         public async Task<GraphResponse?> ReadAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken)
         {
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
             if (!response.IsSuccessStatusCode)
                 logger.LogWarning("Instagram Graph refused {What}: HTTP {Status} {Body}", what, (int)response.StatusCode, body);
-            try { return string.IsNullOrWhiteSpace(body) ? null : System.Text.Json.JsonSerializer.Deserialize<GraphResponse>(body); }
-            catch (System.Text.Json.JsonException) { return null; }
+            try
+            {
+                var parsed = string.IsNullOrWhiteSpace(body) ? null : JsonSerializer.Deserialize<GraphResponse>(body);
+                LastError = parsed?.Error is null ? LastError : parsed;
+                return parsed;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
         }
 
         public async Task<Result<string>> CreateContainerAsync(Dictionary<string, string> form, string what, CancellationToken cancellationToken)
@@ -141,7 +182,6 @@ public sealed class InstagramPublishingService(
                     $"Instagram media container could not be created for {what}: {ErrorText(created)}"));
         }
 
-        /// <summary>Waits until Meta has processed the container; null once it can be published, otherwise why it cannot.</summary>
         public async Task<Error?> WaitUntilFinishedAsync(string containerId, CancellationToken cancellationToken)
         {
             var waited = Stopwatch.StartNew();
@@ -189,6 +229,7 @@ public sealed class InstagramPublishingService(
         [property: JsonPropertyName("status_code")] string? StatusCode,
         [property: JsonPropertyName("status")] string? Status,
         [property: JsonPropertyName("error")] GraphError? Error);
+
     internal sealed record GraphError(
         [property: JsonPropertyName("message")] string? Message,
         [property: JsonPropertyName("code")] int? Code = null,

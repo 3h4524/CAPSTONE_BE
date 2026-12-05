@@ -63,6 +63,24 @@ dotnet run --project API
 
 The development profiles use `https://localhost:7148` and `http://localhost:5191`. Swagger is available at `/swagger` in Development, and the health endpoint is `/health`.
 
+## Instagram Business Login
+
+Instagram connection is a per-user OAuth flow. Configure the API environment with the Meta app values below; keep `Instagram__AppSecret` in the environment only and never in source control or browser code:
+
+```text
+Instagram__AppId=2398460124026208
+Instagram__AppSecret=<secret from Meta App settings>
+Instagram__ConfigId=3327641254102078
+Instagram__RedirectUri=https://podivo.io.vn/api/integrations/instagram/oauth/callback
+Instagram__GraphVersion=v27.0
+Instagram__RequiredPermissions=instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement,business_management
+Instagram__OAuthReturnPagePath=/instagram/callback
+```
+
+The redirect URI must be registered in the Meta app's Facebook Login for Business configuration. In the FE, open **API keys → Connect Instagram**. The signed-in user authorizes Meta, and the API stores the encrypted token against that user; no token is entered or returned by the FE. The user must authorize a Professional Instagram account linked to a Facebook Page. If Meta returns multiple eligible accounts, the API exposes a short-lived account-selection step at `/api/integrations/instagram/oauth/pending/{selectionId}` and `/api/integrations/instagram/oauth/select/{selectionId}`.
+
+Manual smoke test: run the migration, start the API and FE, connect from the API keys screen, complete Meta authorization, verify the account appears in the list, then disconnect and connect again. Test an expired/reused callback state and a revoked Meta token; both must require reconnecting and must not reveal a token, authorization code, app secret, or raw Graph error.
+
 ## Verification
 
 Run the fast test suite:

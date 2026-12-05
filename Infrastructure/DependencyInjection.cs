@@ -5,6 +5,7 @@ using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Abstractions.BackgroundJobs;
 using APCS.Application.Abstractions.Caching;
 using APCS.Application.Abstractions.Email;
+using APCS.Application.Abstractions.Instagram;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
 using APCS.Application.Abstractions.VideoQuality;
@@ -218,14 +219,29 @@ public static class DependencyInjection
         services.AddOptions<PrintifyOptions>()
             .Bind(configuration.GetSection(PrintifyOptions.SectionName));
         services.AddOptions<InstagramOptions>()
-            .Bind(configuration.GetSection(InstagramOptions.SectionName));
+            .Bind(configuration.GetSection(InstagramOptions.SectionName))
+            .Validate(options => !string.IsNullOrWhiteSpace(options.AppId), "Instagram:AppId is required.")
+            .Validate(options => !string.IsNullOrWhiteSpace(options.AppSecret), "Instagram:AppSecret is required.")
+            .Validate(options => !string.IsNullOrWhiteSpace(options.ConfigId), "Instagram:ConfigId is required.")
+            .Validate(options => Uri.TryCreate(options.RedirectUri, UriKind.Absolute, out _), "Instagram:RedirectUri must be an absolute URI.")
+            .ValidateOnStart();
+        services.AddOptions<InstagramOAuthSettings>()
+            .Bind(configuration.GetSection(InstagramOAuthSettings.SectionName));
         services.AddHttpClient("InstagramGraph", (provider, client) =>
         {
             var options = provider.GetRequiredService<IOptions<InstagramOptions>>().Value;
-            client.BaseAddress = new Uri(options.GraphBaseUrl.EndsWith('/') ? options.GraphBaseUrl : $"{options.GraphBaseUrl}/");
+            client.BaseAddress = new Uri(options.GraphBaseUrl);
             client.Timeout = TimeSpan.FromSeconds(Math.Clamp(options.RequestTimeoutSeconds, 10, 300));
             client.DefaultRequestHeaders.UserAgent.ParseAdd("APCS-Instagram/1.0");
         });
+        services.AddHttpClient("InstagramOAuth", (provider, client) =>
+        {
+            var options = provider.GetRequiredService<IOptions<InstagramOptions>>().Value;
+            client.Timeout = TimeSpan.FromSeconds(Math.Clamp(options.RequestTimeoutSeconds, 10, 300));
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("APCS-Instagram-OAuth/1.0");
+        }).RemoveAllLoggers();
+        services.AddScoped<IInstagramAccountClient, InstagramAccountClient>();
+        services.AddScoped<IInstagramOAuthClient, InstagramOAuthClient>();
         services.AddScoped<IInstagramPublishingService, InstagramPublishingService>();
         services.AddOptions<MarketResearchOptions>()
             .Bind(configuration.GetSection(MarketResearchOptions.SectionName))

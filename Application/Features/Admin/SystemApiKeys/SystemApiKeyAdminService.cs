@@ -74,7 +74,9 @@ public sealed class SystemApiKeyAdminService(
         List<SystemApiKeyProvider> settings;
         try
         {
-            settings = await providers.Query().ToListAsync(cancellationToken);
+            settings = await providers.Query()
+                .Where(provider => provider.Provider != SystemApiKeyProviders.Instagram)
+                .ToListAsync(cancellationToken);
         }
         catch (DbException error) when (error.SqlState == UndefinedTable)
         {
@@ -82,7 +84,7 @@ public sealed class SystemApiKeyAdminService(
             return Result.Success(new AdminSystemApiKeysDto([], StorageReady: false));
         }
         var rows = await keys.Query()
-            .Where(key => key.DeletedAt == null)
+            .Where(key => key.DeletedAt == null && key.Provider != SystemApiKeyProviders.Instagram)
             .OrderBy(key => key.SortOrder).ThenBy(key => key.CreatedAt)
             .ToListAsync(cancellationToken);
 
@@ -110,6 +112,8 @@ public sealed class SystemApiKeyAdminService(
         if (!validation.IsValid) return Result.Failure<AdminSystemApiKeysDto>(validation.ToValidationError());
 
         var provider = request.Provider;
+        if (string.Equals(provider, SystemApiKeyProviders.Instagram, StringComparison.OrdinalIgnoreCase))
+            return Result.Failure<AdminSystemApiKeysDto>(SellerManagedInstagram());
         if (!await providers.Query().AnyAsync(row => row.Provider == provider, cancellationToken))
             return Result.Failure<AdminSystemApiKeysDto>(SystemApiKeyAdminErrors.ProviderNotFound());
 
@@ -161,6 +165,8 @@ public sealed class SystemApiKeyAdminService(
     public async Task<Result<AdminSystemApiKeysDto>> UpdateKeyAsync(Guid id, UpdateSystemApiKeyRequestDto request,
         CancellationToken cancellationToken = default)
     {
+        if (await IsSellerManagedInstagramAsync(id, cancellationToken))
+            return Result.Failure<AdminSystemApiKeysDto>(SellerManagedInstagram());
         var row = await FindKeyAsync(id, cancellationToken);
         if (row is null) return Result.Failure<AdminSystemApiKeysDto>(SystemApiKeyAdminErrors.KeyNotFound());
 
@@ -184,6 +190,8 @@ public sealed class SystemApiKeyAdminService(
     /// <inheritdoc />
     public async Task<Result<AdminSystemApiKeysDto>> DeleteKeyAsync(Guid id, CancellationToken cancellationToken = default)
     {
+        if (await IsSellerManagedInstagramAsync(id, cancellationToken))
+            return Result.Failure<AdminSystemApiKeysDto>(SellerManagedInstagram());
         var row = await FindKeyAsync(id, cancellationToken);
         if (row is null) return Result.Failure<AdminSystemApiKeysDto>(SystemApiKeyAdminErrors.KeyNotFound());
 
@@ -204,6 +212,8 @@ public sealed class SystemApiKeyAdminService(
     /// <inheritdoc />
     public async Task<Result<AdminSystemApiKeysDto>> CheckKeyAsync(Guid id, CancellationToken cancellationToken = default)
     {
+        if (await IsSellerManagedInstagramAsync(id, cancellationToken))
+            return Result.Failure<AdminSystemApiKeysDto>(SellerManagedInstagram());
         var row = await FindKeyAsync(id, cancellationToken);
         if (row is null) return Result.Failure<AdminSystemApiKeysDto>(SystemApiKeyAdminErrors.KeyNotFound());
         if (TryDecrypt(row.KeyValueEncrypted) is not { } value)
@@ -220,6 +230,8 @@ public sealed class SystemApiKeyAdminService(
     /// <inheritdoc />
     public async Task<Result<AdminSystemApiKeysDto>> ClearRefusedAsync(Guid id, CancellationToken cancellationToken = default)
     {
+        if (await IsSellerManagedInstagramAsync(id, cancellationToken))
+            return Result.Failure<AdminSystemApiKeysDto>(SellerManagedInstagram());
         var row = await FindKeyAsync(id, cancellationToken);
         if (row is null) return Result.Failure<AdminSystemApiKeysDto>(SystemApiKeyAdminErrors.KeyNotFound());
 
@@ -233,6 +245,8 @@ public sealed class SystemApiKeyAdminService(
     public async Task<Result<AdminSystemApiKeysDto>> UpdateProviderAsync(string provider, UpdateSystemApiKeyProviderRequestDto request,
         CancellationToken cancellationToken = default)
     {
+        if (string.Equals(provider, SystemApiKeyProviders.Instagram, StringComparison.OrdinalIgnoreCase))
+            return Result.Failure<AdminSystemApiKeysDto>(SellerManagedInstagram());
         var row = await providers.Query().FirstOrDefaultAsync(settings => settings.Provider == provider, cancellationToken);
         if (row is null) return Result.Failure<AdminSystemApiKeysDto>(SystemApiKeyAdminErrors.ProviderNotFound());
 
@@ -258,6 +272,8 @@ public sealed class SystemApiKeyAdminService(
     public async Task<Result<AdminSystemApiKeysDto>> ReorderAsync(string provider, ReorderSystemApiKeysRequestDto request,
         CancellationToken cancellationToken = default)
     {
+        if (string.Equals(provider, SystemApiKeyProviders.Instagram, StringComparison.OrdinalIgnoreCase))
+            return Result.Failure<AdminSystemApiKeysDto>(SellerManagedInstagram());
         if (!await providers.Query().AnyAsync(row => row.Provider == provider, cancellationToken))
             return Result.Failure<AdminSystemApiKeysDto>(SystemApiKeyAdminErrors.ProviderNotFound());
 
@@ -292,6 +308,14 @@ public sealed class SystemApiKeyAdminService(
 
     private Task<SystemApiKey?> FindKeyAsync(Guid id, CancellationToken cancellationToken) =>
         keys.Query().FirstOrDefaultAsync(key => key.Id == id && key.DeletedAt == null, cancellationToken);
+
+    private Task<bool> IsSellerManagedInstagramAsync(Guid id, CancellationToken cancellationToken) =>
+        keys.Query().AnyAsync(key => key.Id == id && key.Provider == SystemApiKeyProviders.Instagram && key.DeletedAt == null,
+            cancellationToken);
+
+    private static Error SellerManagedInstagram() => Error.Conflict(
+        "instagram.seller_managed",
+        "Instagram connections are managed by sellers from the Instagram integrations page.");
 
     private AdminSystemApiKeyDto ToDto(SystemApiKey key, SystemApiKeyUsageToday? usage) => new(
         key.Id,

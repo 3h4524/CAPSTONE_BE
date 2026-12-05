@@ -50,9 +50,11 @@ public sealed class SystemApiKeyStore(IServiceScopeFactory scopes, ISystemApiKey
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         try
         {
-            var providers = await db.SystemApiKeyProviders.AsNoTracking().ToListAsync(cancellationToken);
+            var providers = await db.SystemApiKeyProviders.AsNoTracking()
+                .Where(provider => provider.Provider != SystemApiKeyProviders.Instagram)
+                .ToListAsync(cancellationToken);
             var keys = await db.SystemApiKeys.AsNoTracking()
-                .Where(key => key.DeletedAt == null)
+                .Where(key => key.DeletedAt == null && key.Provider != SystemApiKeyProviders.Instagram)
                 .OrderBy(key => key.SortOrder).ThenBy(key => key.CreatedAt)
                 .Select(key => new { key.Provider, key.KeyId, key.Label, key.KeyValueEncrypted, key.IsActive })
                 .ToListAsync(cancellationToken);

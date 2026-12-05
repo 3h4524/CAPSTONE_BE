@@ -12,17 +12,16 @@ public interface IInstagramPublishingService
     /// <summary>Most items one Instagram carousel post can hold.</summary>
     const int MaxCarouselItems = 10;
 
-    /// <summary>
-    /// Whether this server knows the Instagram account to publish to. Servers sharing a database each pick up unfinished
-    /// publish steps, so one without it leaves Push to Instagram to a server that has it (WorkflowPublishService).
-    /// </summary>
-    bool IsConfigured { get; }
+    Task<Result<InstagramPublishResponse>> PublishImageAsync(
+        Guid userId,
+        string imageUrl,
+        string? caption,
+        CancellationToken cancellationToken = default);
 
-    Task<Result<InstagramPublishResponse>> PublishImageAsync(string imageUrl, string? caption, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Publishes one post: a single photo, a single video (as a Reel), or a carousel of up to
-    /// <see cref="MaxCarouselItems"/> photos and videos, in the order given.
-    /// </summary>
-    Task<Result<InstagramPublishResponse>> PublishAsync(IReadOnlyList<InstagramMedia> media, string? caption, CancellationToken cancellationToken = default);
+    /// <summary>Publishes a photo, Reel, or carousel for the seller's connected Instagram account.</summary>
+    Task<Result<InstagramPublishResponse>> PublishAsync(
+        Guid userId,
+        IReadOnlyList<InstagramMedia> media,
+        string? caption,
+        CancellationToken cancellationToken = default);
 }

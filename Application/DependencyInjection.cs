@@ -66,6 +66,7 @@ public static class DependencyInjection
         // One ShopService per request, reached both as IShopService and directly by publishing, which reuses its token handling.
         services.AddScoped<Features.Shops.ShopService>();
         services.AddScoped<Features.Shops.IShopService>(provider => provider.GetRequiredService<Features.Shops.ShopService>());
+        services.AddScoped<Features.Shops.IInstagramIntegrationService, Features.Shops.InstagramIntegrationService>();
         services.AddScoped<Features.Shops.IEtsyPublishingService, Features.Shops.EtsyPublishingService>();
         services.AddScoped<Features.Shops.IListingPace, Features.Shops.ListingPace>();
         services.AddSingleton<Features.Shops.ListingPaceReservations>();

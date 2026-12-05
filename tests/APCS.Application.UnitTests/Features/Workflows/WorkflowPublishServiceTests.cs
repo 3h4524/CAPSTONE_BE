@@ -61,7 +61,7 @@ public sealed class WorkflowPublishServiceTests
             [new ShopDesignDto(designId, "https://cdn.test/d.png", 4500, 5400, "png", 3, true)],
             [new EtsyDraftMockupDto(mockupId, "https://cdn.test/m.png", 1080, 1080)],
             new PrintifyProductSettingsDto(null, null, null, null, [], [], 24.99m), [], true)));
-        secrets.Setup(x => x.UnreadableAsync(run.UserId, It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync((string?)null);
+        secrets.Setup(x => x.UnreadableAsync(run.UserId, It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<bool>())).ReturnsAsync((string?)null);
         printify.Setup(x => x.GetCatalogAsync(6, 99, It.IsAny<CancellationToken>())).ReturnsAsync(Result.Success(new PrintifyCatalogDto(6, 99,
             [new(101, "White / S", "White", "S"), new(102, "White / M", "White", "M"), new(103, "Black / S", "Black", "S")],
             ["White", "Black"], ["S", "M"], ["front"], 4.75m, 2.40m)));
@@ -71,8 +71,6 @@ public sealed class WorkflowPublishServiceTests
             .ReturnsAsync(Result.Success(Product("publishing")));
         printify.Setup(x => x.SyncAsync(run.ProductId, "p-1", It.IsAny<SyncPrintifyProductRequestDto>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result.Success(Product("publishing")));
-
-        instagram.SetupGet(x => x.IsConfigured).Returns(true);
 
         return new WorkflowPublishService(fixture.Nodes.Object, fixture.Runs.Object, fixture.State.Object, fixture.Unit.Object, runtime,
             printify.Object, etsy.Object, instagram.Object, fixture.Time, NullLogger<WorkflowPublishService>.Instance, pace.Object, matcher.Object,
@@ -106,7 +104,7 @@ public sealed class WorkflowPublishServiceTests
     public async Task ProcessAsync_TheSellersKeyCannotBeReadHere_LeavesTheStepToTheServerThatStartedIt()
     {
         var service = Create(("publish-printify", PrintifySettings));
-        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(SellerSecrets.PrintifyKey);
+        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<bool>())).ReturnsAsync(SellerSecrets.PrintifyKey);
         await runtime.AdvanceAsync(run, default);
         fixture.Time.Advance(TimeSpan.FromMinutes(10));
 
@@ -123,7 +121,7 @@ public sealed class WorkflowPublishServiceTests
     public async Task ProcessAsync_NoServerCouldReadTheSellersKeyForLong_FailsTheStepSayingWhatToDo()
     {
         var service = Create(("publish-printify", PrintifySettings));
-        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(SellerSecrets.PrintifyKey);
+        secrets.Setup(x => x.UnreadableAsync(run.UserId, true, It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<bool>())).ReturnsAsync(SellerSecrets.PrintifyKey);
         await runtime.AdvanceAsync(run, default);
         fixture.Time.Advance(WorkflowPublishService.UnreadableKeysGrace + TimeSpan.FromMinutes(1));
 
@@ -133,39 +131,6 @@ public sealed class WorkflowPublishServiceTests
         Step("publish-printify").ErrorMessage.Should().Be("Push to Printify: your Printify API key was saved on another server and cannot be read here. "
             + "Enter the key again on the API Keys page, then retry this step.");
         printify.Verify(x => x.CreateProductAsync(It.IsAny<Guid>(), It.IsAny<CreatePrintifyProductRequestDto>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    // A server without the Instagram account must not fail the step while a server that has it publishes the post.
-    [TestMethod]
-    public async Task ProcessAsync_InstagramNotSetUpHere_LeavesTheStepToAServerThatHasIt()
-    {
-        var service = Create(("publish-instagram", new { caption = "Hello", includeVideo = true }));
-        instagram.SetupGet(x => x.IsConfigured).Returns(false);
-        await runtime.AdvanceAsync(run, default);
-        fixture.Time.Advance(TimeSpan.FromMinutes(10));
-
-        var wait = await service.ProcessAsync(Step("publish-instagram").Id, default);
-
-        wait.Should().BeNull();
-        Step("publish-instagram").Status.Should().Be("running");
-        Step("publish-instagram").ErrorMessage.Should().BeNull();
-        run.Status.Should().Be("running");
-        instagram.Verify(x => x.PublishAsync(It.IsAny<IReadOnlyList<InstagramMedia>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [TestMethod]
-    public async Task ProcessAsync_NoServerHadInstagramForLong_FailsTheStepSayingWhatToDo()
-    {
-        var service = Create(("publish-instagram", new { caption = "Hello", includeVideo = true }));
-        instagram.SetupGet(x => x.IsConfigured).Returns(false);
-        await runtime.AdvanceAsync(run, default);
-        fixture.Time.Advance(WorkflowPublishService.InstagramUnconfiguredGrace + TimeSpan.FromMinutes(1));
-
-        await service.ProcessAsync(Step("publish-instagram").Id, default);
-
-        Step("publish-instagram").Status.Should().Be("failed");
-        Step("publish-instagram").ErrorMessage.Should().Be(WorkflowPublishService.InstagramUnconfiguredMessage);
-        instagram.Verify(x => x.PublishAsync(It.IsAny<IReadOnlyList<InstagramMedia>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // Printify failing does not stop the video: only its step fails while the video part is still at work.
@@ -582,13 +547,13 @@ public sealed class WorkflowPublishServiceTests
     {
         var service = Create(("publish-instagram", new { caption = "Hello", includeVideo = true }));
         etsy.Setup(x => x.GetDraftAsync(run.ProductId, It.IsAny<CancellationToken>())).ReturnsAsync(Result.Success(InstagramDraft(2, "https://cdn.test/v.mp4")));
-        instagram.Setup(x => x.PublishAsync(It.IsAny<IReadOnlyList<InstagramMedia>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+        instagram.Setup(x => x.PublishAsync(run.UserId, It.IsAny<IReadOnlyList<InstagramMedia>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Result.Success(new InstagramPublishResponse("ig-1", "https://instagram.com/p/ig-1")));
         await runtime.AdvanceAsync(run, default);
 
         await service.ProcessAsync(Step("publish-instagram").Id, default);
 
-        instagram.Verify(x => x.PublishAsync(It.Is<IReadOnlyList<InstagramMedia>>(media => media.Count == 3 && media[2].IsVideo),
+        instagram.Verify(x => x.PublishAsync(run.UserId, It.Is<IReadOnlyList<InstagramMedia>>(media => media.Count == 3 && media[2].IsVideo),
             "Hello", It.IsAny<CancellationToken>()), Times.Once);
         Step("publish-instagram").Status.Should().Be("succeeded");
     }
