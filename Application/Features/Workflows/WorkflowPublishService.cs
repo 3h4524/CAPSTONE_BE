@@ -24,6 +24,13 @@ public interface IWorkflowPublishService
 
     /// <summary>Publish steps left running, for a restarted process to pick up again.</summary>
     Task<IReadOnlyList<Guid>> UnfinishedAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Whether a run touched within <paramref name="window"/> still has a publish step to start. Another server sharing
+    /// the database may advance that run and leave the step to this one (it cannot read the seller's keys), so the
+    /// worker keeps looking while this is true.
+    /// </summary>
+    Task<bool> AnyAheadAsync(TimeSpan window, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -82,6 +89,15 @@ public sealed class WorkflowPublishService(
                     : (node.NodeType == "publish-etsy" || node.NodeType == "publish-instagram") && node.WorkflowRun.Status == "running"))
             .Select(node => node.Id)
             .ToListAsync(cancellationToken);
+
+    public async Task<bool> AnyAheadAsync(TimeSpan window, CancellationToken cancellationToken)
+    {
+        var since = time.GetUtcNow().UtcDateTime - window;
+        return await nodes.Query().AnyAsync(node => node.Status == "pending"
+            && (node.NodeType == WorkflowCapabilityRegistry.PrintifyStep || node.NodeType == "publish-etsy" || node.NodeType == "publish-instagram")
+            && (node.WorkflowRun.Status == "queued" || node.WorkflowRun.Status == "running")
+            && node.WorkflowRun.UpdatedAt >= since, cancellationToken);
+    }
 
     /// <summary>
     /// Whether a step of a run in this state is still worked on. Push to Printify runs beside the video, so it goes on
@@ -252,9 +268,11 @@ public sealed class WorkflowPublishService(
             _ => "Enter the key again on the API Keys page"
         }) + ", then retry this step.";
 
-    /// <summary>Whether the step adds a listing to the seller's Etsy shop: Publish to Etsy, or Push to Printify publishing to Etsy.</summary>
+    /// <summary>Whether the step adds a listing to the seller's Etsy shop: Publish to Etsy, or Push to Printify publishing to Etsy.
+    /// An Instagram post adds none, so it neither waits for the shop's listing pace nor needs the Etsy connection.</summary>
     internal static bool AddsEtsyListing(string nodeType, string input)
     {
+        if (nodeType == "publish-instagram") return false;
         if (nodeType != WorkflowCapabilityRegistry.PrintifyStep) return true;
         try { return WorkflowJson.Read<PrintifyPublishConfig>(input).PublishToEtsy != false; }
         catch (System.Text.Json.JsonException) { return true; }
