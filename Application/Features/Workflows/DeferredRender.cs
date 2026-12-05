@@ -55,11 +55,23 @@ public static class VideoRenderDemand
     /// <summary>Publish to Etsy attaches the video unless the seller turned that off.</summary>
     public static bool EtsyNeedsVideo(WorkflowNodeRun? etsy) => etsy is not null && Flag(etsy.InputSnapshot, "includeVideo");
 
+    /// <summary>Push to Instagram adds the video to the post unless the seller turned that off.</summary>
+    public static bool InstagramNeedsVideo(WorkflowNodeRun? instagram) => instagram is not null && Flag(instagram.InputSnapshot, "includeVideo");
+
+    /// <summary>Whether this publish step needs the final video file before it can run.</summary>
+    public static bool PublishNeedsVideo(WorkflowNodeRun node) => node.NodeType switch
+    {
+        "publish-etsy" => EtsyNeedsVideo(node),
+        "publish-instagram" => InstagramNeedsVideo(node),
+        _ => false,
+    };
+
     public static bool Requires(IEnumerable<WorkflowNodeRun> nodes)
     {
         var all = nodes as IReadOnlyCollection<WorkflowNodeRun> ?? nodes.ToArray();
         return ExportNeedsFinalVideo(all.SingleOrDefault(x => x.NodeType == "export-zip"))
-            || EtsyNeedsVideo(all.SingleOrDefault(x => x.NodeType == "publish-etsy"));
+            || EtsyNeedsVideo(all.SingleOrDefault(x => x.NodeType == "publish-etsy"))
+            || InstagramNeedsVideo(all.SingleOrDefault(x => x.NodeType == "publish-instagram"));
     }
 
     /// <summary>A switch that was never set is on: both steps always had the video.</summary>

@@ -3,6 +3,7 @@ using APCS.Application.Common;
 using APCS.Application.Features.Shops;
 using APCS.Application.Features.Shops.Common;
 using APCS.Application.Features.Shops.Dtos.Request;
+using APCS.Application.Features.Shops.Dtos.Response;
 using APCS.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -59,6 +60,15 @@ public sealed class WorkflowPublishService(
     /// it. Servers sharing a database each look for unfinished steps; the one that started the step takes it at once.
     /// </summary>
     internal static readonly TimeSpan UnreadableKeysGrace = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// How long a server without the Instagram account leaves Push to Instagram to the others sharing the database before
+    /// failing it: a server that has it is publishing meanwhile, and failing the step first would discard that post.
+    /// </summary>
+    internal static readonly TimeSpan InstagramUnconfiguredGrace = TimeSpan.FromMinutes(30);
+
+    internal const string InstagramUnconfiguredMessage =
+        "Push to Instagram: no server has the Instagram account set up (Instagram__AccountId). Set it, then retry this step.";
 
     /// <summary>After this long without an Etsy listing the step fails, for the seller to look on Printify.</summary>
     internal static readonly TimeSpan GiveUpAfter = TimeSpan.FromMinutes(15);
@@ -120,6 +130,14 @@ public sealed class WorkflowPublishService(
             logger.LogInformation("Publish step {NodeRunId} is left to another server: the seller's {Secret} cannot be read here.", nodeRunId, unreadable);
             return null;
         }
+        // This server does not know the Instagram account: the step is left to a server that does, which may be publishing
+        // it now. Failed only once none has taken it for a long time.
+        var instagramUnconfigured = snapshot.NodeType == "publish-instagram" && !instagram.IsConfigured;
+        if (instagramUnconfigured && time.GetUtcNow().UtcDateTime - snapshot.UpdatedAt < InstagramUnconfiguredGrace)
+        {
+            logger.LogInformation("Publish step {NodeRunId} is left to another server: Instagram is not set up here.", nodeRunId);
+            return null;
+        }
         var current = ReadState(snapshot.OutputSnapshot);
         Outcome outcome;
         // The place this step holds in the shop's pace while its listing is on its way: other steps of the seller run beside it.
@@ -127,6 +145,8 @@ public sealed class WorkflowPublishService(
         // Failed without trying: no server could read the seller's keys all this time.
         if (unreadable is not null)
             outcome = Outcome.Fail(UnreadableMessage(snapshot.NodeType, unreadable));
+        else if (instagramUnconfigured)
+            outcome = Outcome.Fail(InstagramUnconfiguredMessage);
         else
         {
             try
@@ -430,15 +450,34 @@ public sealed class WorkflowPublishService(
             return Outcome.Fail(problem);
         var draft = await etsy.GetDraftAsync(productId, cancellationToken);
         if (draft.IsFailure) return Outcome.Fail(draft.Error.Message);
-        var image = draft.Value.Mockups.Count > 0 ? draft.Value.Mockups[0].PreviewUrl : null;
-        if (string.IsNullOrWhiteSpace(image)) return Outcome.Fail("Push to Instagram needs at least one approved mock-up image.");
+        var (media, warnings) = InstagramMediaOf(draft.Value, config.IncludeVideo != false);
+        if (!media.Any(item => !item.IsVideo)) return Outcome.Fail("Push to Instagram needs at least one approved mock-up image.");
         var caption = string.IsNullOrWhiteSpace(config.Caption)
             ? InstagramCaption(draft.Value.Description, draft.Value.Tags)
             : config.Caption.Trim();
-        var published = await instagram.PublishImageAsync(image, caption, cancellationToken);
+        var published = await instagram.PublishAsync(media, caption, cancellationToken);
         return published.IsFailure
             ? Outcome.Fail(published.Error.Message)
-            : Outcome.Done(new PublishNodeState("done", EtsyListingId: published.Value.MediaId, EtsyUrl: published.Value.Permalink, MediaAttached: 1));
+            : Outcome.Done(new PublishNodeState("done", EtsyListingId: published.Value.MediaId, EtsyUrl: published.Value.Permalink,
+                MediaAttached: media.Count, Warnings: warnings));
+    }
+
+    /// <summary>
+    /// One carousel post: the approved mock-ups in their order, then the approved video when the step includes it. A post
+    /// holds at most ten items, so the video takes the place of the tenth mock-up; the mock-ups left out are reported.
+    /// The video goes last because Instagram crops every item of a carousel to the first one's shape.
+    /// </summary>
+    internal static (IReadOnlyList<InstagramMedia> Media, IReadOnlyList<string> Warnings) InstagramMediaOf(EtsyDraftResponseDto draft, bool includeVideo)
+    {
+        var video = includeVideo && !string.IsNullOrWhiteSpace(draft.Video?.Url) ? new InstagramMedia(draft.Video!.Url!, IsVideo: true) : null;
+        var room = IInstagramPublishingService.MaxCarouselItems - (video is null ? 0 : 1);
+        var images = draft.Mockups.Where(mockup => !string.IsNullOrWhiteSpace(mockup.PreviewUrl)).Select(mockup => new InstagramMedia(mockup.PreviewUrl)).ToList();
+        var warnings = new List<string>();
+        if (images.Count > room)
+            warnings.Add($"An Instagram post holds {IInstagramPublishingService.MaxCarouselItems} photos and videos: {images.Count - room} of the {images.Count} approved mock-ups were left out.");
+        var media = images.Take(room).ToList();
+        if (video is not null) media.Add(video);
+        return (media, warnings);
     }
 
     /// <summary>Uses Listing Content by default; the node caption is an intentional override.</summary>

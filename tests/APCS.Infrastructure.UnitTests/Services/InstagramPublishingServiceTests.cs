@@ -108,6 +108,103 @@ public sealed class InstagramPublishingServiceTests
         pool.Verify(x => x.AcquireAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [TestMethod]
+    public async Task PublishAsync_SeveralItems_MakesACarouselOfThemInOrder()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        var requests = new ConcurrentQueue<HttpRequestMessage>();
+        var next = 0;
+        using var handler = new Handler(requests, request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Get)
+                return path.EndsWith("/media-1", StringComparison.Ordinal)
+                    ? JsonResponse("{\"permalink\":\"https://instagram.com/p/media-1\"}")
+                    : JsonResponse("{\"status_code\":\"FINISHED\"}");
+            if (path.EndsWith("/media_publish", StringComparison.Ordinal)) return JsonResponse("{\"id\":\"media-1\"}");
+            return JsonResponse($"{{\"id\":\"container-{Interlocked.Increment(ref next)}\"}}");
+        });
+        var service = Create(handler);
+
+        var result = await service.PublishAsync([
+            new("https://cdn.example.test/a.png"), new("https://cdn.example.test/b.png"), new("https://cdn.example.test/v.mp4", IsVideo: true)],
+            "caption", cancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Permalink.Should().Be("https://instagram.com/p/media-1");
+        var posts = requests.Where(x => x.Method == HttpMethod.Post).ToArray();
+        var bodies = new List<string>();
+        foreach (var post in posts) bodies.Add(await post.Content!.ReadAsStringAsync(cancellationToken));
+        bodies.Should().HaveCount(5);
+        bodies[0].Should().Contain("image_url=https%3A%2F%2Fcdn.example.test%2Fa.png").And.Contain("is_carousel_item=true");
+        bodies[1].Should().Contain("image_url=https%3A%2F%2Fcdn.example.test%2Fb.png");
+        bodies[2].Should().Contain("media_type=VIDEO").And.Contain("video_url=https%3A%2F%2Fcdn.example.test%2Fv.mp4");
+        bodies[3].Should().Contain("media_type=CAROUSEL").And.Contain("children=container-1%2Ccontainer-2%2Ccontainer-3").And.Contain("caption=caption");
+        bodies[4].Should().Contain("creation_id=container-4");
+        // The video and the carousel are each checked before the post is published.
+        requests.Count(x => x.Method == HttpMethod.Get && x.RequestUri!.Query.Contains("status_code")).Should().Be(2);
+    }
+
+    [TestMethod]
+    public async Task PublishAsync_WhenMetaRefusesAnItem_SaysWhichItemAndMetasCodes()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        var requests = new ConcurrentQueue<HttpRequestMessage>();
+        using var handler = new Handler(requests, request => request.RequestUri!.AbsolutePath.EndsWith("/media", StringComparison.Ordinal)
+            && requests.Count == 2
+            ? new HttpResponseMessage(HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent("""{"error":{"message":"An unknown error occurred","code":1,"error_subcode":2207001,"error_user_msg":"The video could not be downloaded.","fbtrace_id":"AbC"}}""",
+                    System.Text.Encoding.UTF8, "application/json")
+            }
+            : JsonResponse("{\"id\":\"container-1\"}"));
+        var service = Create(handler);
+
+        var result = await service.PublishAsync([new("https://cdn.example.test/a.png"), new("https://cdn.example.test/v.mp4", IsVideo: true)],
+            "caption", cancellationToken);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error.Message.Should().Contain("item 2 of 2 (video)").And.Contain("The video could not be downloaded.")
+            .And.Contain("code 1").And.Contain("subcode 2207001").And.Contain("fbtrace AbC");
+    }
+
+    [TestMethod]
+    public async Task PublishAsync_OneVideo_IsPublishedAsAReel()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        var requests = new ConcurrentQueue<HttpRequestMessage>();
+        using var handler = new Handler(requests, request => request.Method == HttpMethod.Get
+            ? JsonResponse("{\"status_code\":\"FINISHED\",\"permalink\":\"https://instagram.com/reel/media-1\"}")
+            : request.RequestUri!.AbsolutePath.EndsWith("/media", StringComparison.Ordinal)
+                ? JsonResponse("{\"id\":\"container-1\"}")
+                : JsonResponse("{\"id\":\"media-1\"}"));
+        var service = Create(handler);
+
+        var result = await service.PublishAsync([new("https://cdn.example.test/v.mp4", IsVideo: true)], "caption", cancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        var create = await requests.First(x => x.Method == HttpMethod.Post).Content!.ReadAsStringAsync(cancellationToken);
+        create.Should().Contain("media_type=REELS").And.Contain("video_url=");
+    }
+
+    [TestMethod]
+    public async Task PublishAsync_WhenMetaCannotProcessTheVideo_DoesNotPublish()
+    {
+        var cancellationToken = TestContext.CancellationToken;
+        var requests = new ConcurrentQueue<HttpRequestMessage>();
+        using var handler = new Handler(requests, request => request.Method == HttpMethod.Get
+            ? JsonResponse("{\"status_code\":\"ERROR\",\"status\":\"Error: video too long\"}")
+            : JsonResponse("{\"id\":\"container-1\"}"));
+        var service = Create(handler);
+
+        var result = await service.PublishAsync([new("https://cdn.example.test/a.png"), new("https://cdn.example.test/v.mp4", IsVideo: true)],
+            "caption", cancellationToken);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error.Code.Should().Be("instagram.processing_failed");
+        requests.Should().NotContain(x => x.RequestUri!.AbsolutePath.EndsWith("/media_publish", StringComparison.Ordinal));
+    }
+
     private static InstagramPublishingService Create(HttpMessageHandler handler, ISystemApiKeyPool? pool = null)
     {
         var client = new HttpClient(handler) { BaseAddress = new Uri("https://graph.facebook.com/v27.0/") };
@@ -116,7 +213,7 @@ public sealed class InstagramPublishingServiceTests
         pool ??= SystemApiKeyTestPools.Create([
             SystemApiKeyTestPools.Provider(SystemApiKeyProviders.Instagram, [Token], concurrency: 3)]);
         return new InstagramPublishingService(clients.Object,
-            Microsoft.Extensions.Options.Options.Create(new InstagramOptions { AccountId = AccountId }), pool);
+            Microsoft.Extensions.Options.Options.Create(new InstagramOptions { AccountId = AccountId, StatusPollSeconds = 0 }), pool);
     }
 
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)

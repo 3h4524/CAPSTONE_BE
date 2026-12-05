@@ -166,7 +166,7 @@ public sealed class WorkflowStateRepository(AppDbContext db) : IWorkflowStateRep
             {
                 var waiting = (await db.WorkflowNodeRuns.AsNoTracking()
                     .Where(node => node.WorkflowRunId == row.RunId && node.Status == "running"
-                        && (node.NodeType == "export-zip" || node.NodeType == "publish-etsy"))
+                        && (node.NodeType == "export-zip" || node.NodeType == "publish-etsy" || node.NodeType == "publish-instagram"))
                     .Select(node => new { node.Id, node.NodeType, node.OutputSnapshot }).ToListAsync(ct))
                     .FirstOrDefault(node => node.OutputSnapshot.Contains("\"awaitingRender\":true", StringComparison.Ordinal));
                 if (waiting is null) writeStep = false;
