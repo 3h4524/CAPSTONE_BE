@@ -53,10 +53,16 @@ function ConvertFrom-NpgsqlConnectionString([string]$ConnectionString) {
         throw "$ConnectionVariable must contain Host, Database, Username, and Password."
     }
 
+    $dockerNetwork = @()
+    if ($hostName -in "localhost", "127.0.0.1", "::1") {
+        if ($IsLinux) { $dockerNetwork = @("--network", "host") } else { $hostName = "host.docker.internal" }
+    }
+
     return [pscustomobject]@{
-        Url      = "jdbc:postgresql://${hostName}:${port}/$($settings["database"])?sslmode=$sslMode&ApplicationName=Flyway-Migrate-DevDb"
-        User     = $userName
-        Password = $settings["password"]
+        Url           = "jdbc:postgresql://${hostName}:${port}/$($settings["database"])?sslmode=$sslMode&ApplicationName=Flyway-Migrate-DevDb"
+        User          = $userName
+        Password      = $settings["password"]
+        DockerNetwork = $dockerNetwork
     }
 }
 
@@ -71,7 +77,7 @@ $env:FLYWAY_INSTALLED_BY = $connection.User
 $env:FLYWAY_IGNORE_MIGRATION_PATTERNS = "*:missing,*:future"
 
 try {
-    & docker run --rm `
+    & docker run --rm @($connection.DockerNetwork) `
         -e FLYWAY_URL -e FLYWAY_USER -e FLYWAY_PASSWORD `
         -e FLYWAY_INIT_SQL -e FLYWAY_INSTALLED_BY -e FLYWAY_IGNORE_MIGRATION_PATTERNS `
         -v "$(Join-Path $repositoryRoot "migrations"):/flyway/sql:ro" `
