@@ -8,9 +8,15 @@ export class SourceDownloadError extends Error {
   }
 }
 
+/** Export ZIP packages the final video that was approved: when it is not there at that version, the export fails, nothing is rendered again. */
+export class FinalVideoUnavailableError extends Error {
+  constructor(detail: string) { super(`The approved final video is unavailable: ${detail}`); }
+}
+
 // What the API is told when a job stops. Only a failure of an AI scene is reported as one: a Standard video has none.
 export function failureCode(error: unknown, duringAiShot: boolean): string {
   if (error instanceof SourceDownloadError) return "SourceDownloadFailed";
+  if (error instanceof FinalVideoUnavailableError) return "FinalVideoUnavailable";
   if (!duringAiShot) return "MediaProcessingFailed";
   if (!(error instanceof ApiError)) return "AiShotFailed";
   if (error.code === "VeoSubmissionUncertain" || error.code === "AiVideoSubmissionUncertain" || error.code === "SourceChanged") return error.code;

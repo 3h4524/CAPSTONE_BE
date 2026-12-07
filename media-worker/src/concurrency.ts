@@ -20,14 +20,3 @@ export async function mapWithConcurrency<T, R>(items: readonly T[], limit: numbe
   if (errors.length > 0) throw errors[0];
   return results;
 }
-
-/**
- * How many scenes of one export are rendered at the same time. Each scene is its own browser and uses `tabsPerScene` tabs,
- * which is what limits the machine, so by default as many as fit side by side in its cores, at most two (a host with two
- * cores keeps rendering one at a time, as it always did). EXPORT_SCENE_CONCURRENCY (1-4) sets it for a bigger host.
- */
-export function readExportSceneConcurrency(value: string | undefined, cores: number, tabsPerScene: number) {
-  const configured = Number(value);
-  if (value?.trim() && Number.isInteger(configured) && configured >= 1) return Math.min(configured, 4);
-  return Math.max(1, Math.min(2, Math.floor(cores / Math.max(1, tabsPerScene))));
-}

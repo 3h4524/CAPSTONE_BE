@@ -122,6 +122,73 @@ public sealed class MediaJobServiceTests
     }
 
     [TestMethod]
+    public async Task ClaimAsync_ExportQueuedWithSceneSources_SendsOnlyTheFinalVideoAndNoSceneSourceOrClip()
+    {
+        // An export queued before the package stopped carrying scenes still names them: nothing of them is sent.
+        var fixture = await ExportFixtureAsync();
+        var job = fixture.JobRows.Single();
+        var payload = WorkflowJson.Read<ExportJobPayload>(job.Payload);
+        var video = fixture.VideoRows.Single();
+        var mockup = fixture.AssetRows.Single();
+        job.Payload = WorkflowJson.Write(payload with { Sources = new(1, video.Id, "fingerprint", [new(0, mockup.Id, mockup.MetadataRevision,
+            mockup.ContentHash!, mockup.StorageKey, mockup.StorageVersion, "clip", "private/clip", "1")]) });
+        SetupClaim(fixture);
+        fixture.Storage.Setup(x => x.SignRead(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), false)).Returns("https://example.invalid/expiring");
+
+        var result = await fixture.MediaService.ClaimAsync(default);
+
+        result.Value!.Assets.Select(x => x.FileName).Should().BeEquivalentTo($"mockups/{mockup.Id}.png", "video.mp4", "thumbnail.png");
+        fixture.Storage.Verify(x => x.SignRead("private/approved-video", "video", "1", false), Times.Once);
+        fixture.Storage.Verify(x => x.SignRead("private/clip", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [TestMethod]
+    [DataRow("rendered_again")]
+    [DataRow("thumbnail_changed")]
+    [DataRow("no_file")]
+    [DataRow("not_in_payload")]
+    public async Task ClaimAsync_FinalVideoMissingOrNotTheApprovedVersion_FailsTheExportClearly(string change)
+    {
+        var fixture = await ExportFixtureAsync();
+        var job = fixture.JobRows.Single();
+        var video = fixture.VideoRows.Single();
+        switch (change)
+        {
+            case "rendered_again": video.StorageVersion = "2"; break;
+            case "thumbnail_changed": video.ThumbnailStorageVersion = "2"; break;
+            case "no_file": video.Status = DeferredRender.VideoReady; break;
+            case "not_in_payload":
+                job.Payload = WorkflowJson.Write(WorkflowJson.Read<ExportJobPayload>(job.Payload) with { VideoStorageKey = null, VideoStorageVersion = null });
+                break;
+        }
+        SetupClaim(fixture);
+        fixture.Storage.Setup(x => x.SignRead(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), false)).Returns("https://example.invalid/expiring");
+
+        var result = await fixture.MediaService.ClaimAsync(default);
+
+        result.Value.Should().BeNull();
+        // Trying again cannot bring the approved version back, and the scenes are never rendered in its place.
+        job.Status.Should().Be("failed");
+        job.ErrorMessage.Should().Contain("approved final video is missing or is no longer the version that was approved");
+        fixture.Storage.Verify(x => x.SignRead(It.IsAny<string>(), "video", It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task CompleteAsync_FinalVideoRenderedAgainDuringExport_DoesNotPublishZip()
+    {
+        var fixture = await ExportFixtureAsync();
+        var job = fixture.JobRows.Single();
+        fixture.VideoRows.Single().StorageVersion = "2";
+        SetupVerification(fixture);
+
+        var result = await fixture.MediaService.CompleteAsync(job.Id, LocalExportCompletion(job), default);
+
+        result.Error.Code.Should().Be("FinalVideoChanged");
+        fixture.ExportRows.Single().Status.Should().Be("preparing");
+        fixture.ItemRows.Single().ItemStatus.Should().Be("pending");
+    }
+
+    [TestMethod]
     [DataRow("video_rejected")]
     [DataRow("source_rejected")]
     public async Task ClaimAsync_ExportApprovalRevoked_DoesNotGrantZipUpload(string revoked)

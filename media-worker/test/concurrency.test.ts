@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mapWithConcurrency, readExportSceneConcurrency } from "../src/concurrency";
+import { mapWithConcurrency } from "../src/concurrency";
 
 test("mapWithConcurrency keeps the order of the items and never runs more than the limit", async () => {
   let running = 0, peak = 0;
@@ -32,16 +32,4 @@ test("mapWithConcurrency throws the first error after the running ones finish, a
   }), /first/);
   assert.equal(finished, started.length);
   assert.ok(started.length < 5);
-});
-
-test("the scenes of an export render one at a time on a small host and two on a larger one, unless it is set", () => {
-  // Two tabs for each scene: two cores fit one scene, four cores fit two.
-  assert.equal(readExportSceneConcurrency(undefined, 1, 2), 1);
-  assert.equal(readExportSceneConcurrency(undefined, 2, 2), 1);
-  assert.equal(readExportSceneConcurrency(undefined, 4, 2), 2);
-  assert.equal(readExportSceneConcurrency(undefined, 16, 2), 2, "never more than two without being asked");
-  assert.equal(readExportSceneConcurrency("3", 2, 2), 3);
-  assert.equal(readExportSceneConcurrency("9", 2, 2), 4);
-  for (const value of ["", "0", "-1", "two", "1.5"])
-    assert.equal(readExportSceneConcurrency(value, 4, 2), 2, `'${value}' falls back to the default`);
 });

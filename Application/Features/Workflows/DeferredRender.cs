@@ -6,7 +6,7 @@ namespace APCS.Application.Features.Workflows;
 /// <summary>
 /// Bound to <c>Video:DeferredRender</c>. On (the default), Generate Video finishes as soon as the video's scenes can be shown, and the
 /// final video is rendered later, in the background, only when a step needs the file: Publish to Etsy with a video, or
-/// Export ZIP with its "final video" option. Set it to <c>false</c> to roll back: the video is then rendered inside Generate Video,
+/// Export ZIP, which always packages the final video. Set it to <c>false</c> to roll back: the video is then rendered inside Generate Video,
 /// as it always was, and videos already waiting for their render are still finished.
 /// </summary>
 public sealed class DeferredRenderSettings
@@ -49,8 +49,11 @@ public sealed record AwaitingRenderState(bool AwaitingRender, Guid VideoId);
 /// <summary>Which steps of a run need the final video file, read from the settings each step was started with.</summary>
 public static class VideoRenderDemand
 {
-    /// <summary>Whether Export ZIP puts the final video in the package. A ZIP without it still has the video of every scene.</summary>
-    public static bool ExportNeedsFinalVideo(WorkflowNodeRun? export) => export is not null && Flag(export.InputSnapshot, "includeFinalVideo");
+    /// <summary>
+    /// Export ZIP always packages the final video as it was approved, never scenes rendered again, so it always needs the file.
+    /// The old <c>includeFinalVideo</c> switch of a step saved before is ignored: a package of scenes only is no longer made.
+    /// </summary>
+    public static bool ExportNeedsFinalVideo(WorkflowNodeRun? export) => export is not null;
 
     /// <summary>Publish to Etsy attaches the video unless the seller turned that off.</summary>
     public static bool EtsyNeedsVideo(WorkflowNodeRun? etsy) => etsy is not null && Flag(etsy.InputSnapshot, "includeVideo");

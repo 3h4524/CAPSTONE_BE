@@ -3,115 +3,168 @@ import { test } from "node:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { packageBatchExport, type ExportProduct, type SceneRenderer } from "../src/batch-export";
-import { fixtureBoard, fixtureImage } from "./fixture";
+import { approvedFinalVideo, packageBatchExport, type ExportProduct, type ExportVideo } from "../src/batch-export";
+import { createBatchZipParts } from "../src/batch-zip";
+import type { ExportPayload } from "../src/contracts";
+import { FinalVideoUnavailableError, failureCode } from "../src/failures";
+import { fixtureImage } from "./fixture";
 
-test("batch export renders scenes from the selected video snapshot and includes each approved image", async () => {
+const ids = ["fdc00975-356a-4340-857f-a1fa2c273241", "51200975-356a-4340-857f-a1fa2c273241",
+  "6e2a0975-356a-4340-857f-a1fa2c273241", "7c3b0975-356a-4340-857f-a1fa2c273241"];
+const videoIds = ["0a1b0975-356a-4340-857f-a1fa2c273241", "1b2c0975-356a-4340-857f-a1fa2c273241",
+  "2c3d0975-356a-4340-857f-a1fa2c273241", "3d4e0975-356a-4340-857f-a1fa2c273241"];
+
+/** The entries of a stored (not deflated) ZIP, read from its central directory. */
+function entries(zip: Buffer) {
+  const result = new Map<string, Buffer>();
+  for (let i = 0; i < zip.length - 46; i++) {
+    if (zip.readUInt32LE(i) !== 0x02014b50) continue;
+    const name = zip.subarray(i + 46, i + 46 + zip.readUInt16LE(i + 28)).toString();
+    const local = zip.readUInt32LE(i + 42);
+    const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+    result.set(name, zip.subarray(start, start + zip.readUInt32LE(i + 20)));
+  }
+  return result;
+}
+
+async function withDirectory(run: (directory: string) => Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), "apcs-batch-export-"));
-  try {
-    const id = "fdc00975-356a-4340-857f-a1fa2c273241";
-    const image = fixtureImage(); const board = fixtureBoard("tshirt", image, 6);
-    const input = join(directory, "input.png"); const videoFile = join(directory, "video.mp4");
-    await writeFile(input, image); await writeFile(videoFile, "final");
-    const snapshot = { videoId: id, storyboardFingerprint: board.fingerprint, scenes: board.scenes.map(scene => ({
-      sceneOrder: scene.sceneOrder, mockupId: scene.mockupId, sourceRevision: scene.sourceRevision,
-      sourceHash: scene.sourceHash, imageFile: input, imageVersion: "1",
-    })) };
-    const product: ExportProduct = { id, name: "Product", type: "tshirt", images: [
-      { id: "mockup-1", file: input, path: "mockup/mockup-01.png" },
-      { id: "mockup-2", file: input, path: "mockup/mockup-02.png" },
-      { id: "design-1", file: input, path: "design/design-01.png" },
-    ], listing: { title: "Áo", description: "Dòng 1\nDòng 2", tags: ["áo", "xanh"], version: 1 },
-    videos: [{ id, version: 2, file: videoFile, storageVersion: "2", thumbnailFile: input, thumbnailVersion: "3", includeScenes: true, storyboard: board, snapshot }] };
-    const rendered: number[] = [];
-    const renderer: SceneRenderer = { async renderScene(props, target) {
-      rendered.push(props.sceneOrder); assert.ok(!("music" in props), "a scene has no sound to take");
-      assert.equal(props.finalVideo, videoFile, "the final video, which a scene with no transition into it is cut from");
-      const file = join(target, `scene-${props.sceneOrder}.mp4`); await writeFile(file, `scene ${props.sceneOrder}`); return { video: file };
-    } };
-    const parts = await packageBatchExport(directory, [product], renderer, 4 * 1024 * 1024, AbortSignal.timeout(10_000));
-    assert.deepEqual(rendered, [0, 1]);
-    const zip = await readFile(parts[0]!);
-    const root = `Product__${id}`; const version = `v002__${id}`;
-    for (const name of [`${root}/mockup/mockup-01.png`, `${root}/mockup/mockup-02.png`, `${root}/design/design-01.png`,
-      `${root}/listing/listing.json`, `${root}/video/final/${version}/video.mp4`, `${root}/video/final/${version}/thumbnail.png`,
-      `${root}/video/scenes/${version}/scene-01.mp4`, `${root}/video/scenes/${version}/scene-02.mp4`])
-      assert.ok(zip.includes(Buffer.from(name)), name);
-    product.videos[0]!.snapshot!.videoId = "51200975-356a-4340-857f-a1fa2c273241";
-    await assert.rejects(packageBatchExport(directory, [product], renderer, 4 * 1024 * 1024, AbortSignal.timeout(10_000)), /Scene sources unavailable/);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  try { await run(directory); } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+/** A product with a design, a mock-up, its listing and, unless `video` is false, its own approved final video. */
+async function product(directory: string, index: number, video = true): Promise<ExportProduct> {
+  const image = join(directory, `image-${index}.png`);
+  await writeFile(image, fixtureImage(index));
+  let approved: ExportVideo | null = null;
+  if (video) {
+    const file = join(directory, `video-${index}.mp4`), thumbnail = join(directory, `thumbnail-${index}.png`);
+    await writeFile(file, `final video of product ${index}`);
+    await writeFile(thumbnail, `thumbnail of product ${index}`);
+    approved = { id: videoIds[index]!, version: index + 2, storageVersion: `17000000${index}`, file, thumbnailFile: thumbnail, thumbnailVersion: `18000000${index}` };
+  }
+  return { id: ids[index]!, name: `Tee ${index}`, type: "tshirt", video: approved,
+    images: [{ id: "mockup-1", file: image, path: "mockup/mockup-01.png" }, { id: "design-1", file: image, path: "design/design-01.png" }],
+    listing: { title: `Tee ${index}`, description: "Text", tags: ["tee"], version: 1 } };
+}
+
+const package_ = async (directory: string, products: ExportProduct[], timings?: Record<string, number>) => {
+  const parts = await packageBatchExport(directory, products, 64 * 1024 * 1024, AbortSignal.timeout(10_000), { timings });
+  assert.equal(parts.length, 1);
+  return entries(await readFile(parts[0]!));
+};
+
+test("export of one product packages its approved final video as it is, beside its design, mock-up and listing", async () => {
+  await withDirectory(async directory => {
+    const item = await product(directory, 0);
+    const timings: Record<string, number> = {};
+    const files = await package_(directory, [item], timings);
+    const root = `Tee-0__${ids[0]}`;
+    for (const name of ["design/design-01.png", "mockup/mockup-01.png", "listing/listing.json", "video/final/video.mp4",
+      "video/final/thumbnail.png", "video/manifest.json", "manifest.json"])
+      assert.ok(files.has(`${root}/${name}`), name);
+    // The very bytes of the approved render: nothing is encoded again.
+    assert.deepEqual(files.get(`${root}/video/final/video.mp4`), await readFile(item.video!.file));
+    assert.deepEqual(files.get(`${root}/video/final/thumbnail.png`), await readFile(item.video!.thumbnailFile));
+    // Only the time the ZIP took: no scene was rendered.
+    assert.deepEqual(Object.keys(timings), ["zip"]);
+  });
 });
 
-test("batch export without the final video packages the video of every scene alone, without sound", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "apcs-batch-scenes-only-"));
-  try {
-    const id = "fdc00975-356a-4340-857f-a1fa2c273241";
-    const image = fixtureImage(); const base = fixtureBoard("tshirt", image, 6);
-    // Music on the video: the scenes still have none, so nothing is asked of a track.
-    const board = { ...base, videoEdit: { version: 1 as const, overlays: [], music: { trackId: "fdc00975-356a-4340-857f-a1fa2c273241", startFrame: 0,
-      sourceOffsetFrames: 0, volume: 1, fadeInFrames: 0, fadeOutFrames: 0, loop: false, muted: false } } };
-    const input = join(directory, "input.png");
-    await writeFile(input, image);
-    const snapshot = { videoId: id, storyboardFingerprint: board.fingerprint, scenes: board.scenes.map(scene => ({
-      sceneOrder: scene.sceneOrder, mockupId: scene.mockupId, sourceRevision: scene.sourceRevision,
-      sourceHash: scene.sourceHash, imageFile: input, imageVersion: "1",
-    })) };
-    const product: ExportProduct = { id, name: "Product", type: "tshirt", images: [{ id: "mockup-1", file: input, path: "mockup/mockup-01.png" }],
-      videos: [{ id, version: 2, storageVersion: "2", includeScenes: true, storyboard: board, snapshot }] };
-    const seen: string[][] = [];
-    const renderer: SceneRenderer = { async renderScene(props, target) {
-      seen.push(Object.keys(props).sort());
-      const file = join(target, `scene-${props.sceneOrder}.mp4`); await writeFile(file, `scene ${props.sceneOrder}`); return { video: file };
-    } };
-    const parts = await packageBatchExport(directory, [product], renderer, 4 * 1024 * 1024, AbortSignal.timeout(10_000));
-    assert.deepEqual(seen, [["clips", "sceneOrder", "sources", "storyboard"], ["clips", "sceneOrder", "sources", "storyboard"]]);
-    const zip = await readFile(parts[0]!);
-    const root = `Product__${id}`; const version = `v002__${id}`;
-    assert.ok(zip.includes(Buffer.from(`${root}/video/scenes/${version}/scene-01.mp4`)));
-    assert.ok(zip.includes(Buffer.from(`${root}/video/scenes/${version}/scene-02.mp4`)));
-    assert.ok(!zip.includes(Buffer.from(`${root}/video/final/`)), "there is no final video in this package");
-  } finally { await rm(directory, { recursive: true, force: true }); }
+test("export of several products puts each product's own final video in its own folder", async () => {
+  await withDirectory(async directory => {
+    const products = await Promise.all([0, 1, 2, 3].map(index => product(directory, index)));
+    const files = await package_(directory, products);
+    for (const [index, item] of products.entries()) {
+      const root = `Tee-${index}__${ids[index]}`;
+      assert.equal(files.get(`${root}/video/final/video.mp4`)?.toString(), `final video of product ${index}`);
+      const video = JSON.parse(files.get(`${root}/video/manifest.json`)!.toString());
+      assert.equal(video.videoId, item.video!.id);
+      assert.equal(video.version, item.video!.version);
+      assert.equal(video.storageVersion, item.video!.storageVersion, "the storage version the seller approved");
+      assert.equal(video.thumbnailStorageVersion, item.video!.thumbnailVersion);
+    }
+    assert.ok(![...files.keys()].some(name => name.includes("video/scenes")), "no clip of each scene");
+  });
 });
 
-test("batch export packages a product whose video was rejected, without any video", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "apcs-batch-novideo-"));
-  try {
-    const id = "fdc00975-356a-4340-857f-a1fa2c273241";
-    const input = join(directory, "input.png");
-    await writeFile(input, fixtureImage());
-    const product: ExportProduct = { id, name: "Nam123", type: "tshirt", images: [
-      { id: "mockup-1", file: input, path: "mockup/mockup-01.png" },
-      { id: "design-1", file: input, path: "design/design-01.png" },
-    ], listing: { title: "Tee", description: "Text", tags: ["tee"], version: 1 }, guide: "No video: it was rejected at review.", videos: [] };
-    const renderer: SceneRenderer = { async renderScene() { throw new Error("Renderer must not run"); } };
-    const parts = await packageBatchExport(directory, [product], renderer, 4 * 1024 * 1024, AbortSignal.timeout(10_000));
-    const zip = await readFile(parts[0]!);
-    const root = `Nam123__${id}`;
-    for (const name of [`${root}/mockup/mockup-01.png`, `${root}/design/design-01.png`, `${root}/listing/listing.json`])
-      assert.ok(zip.includes(Buffer.from(name)), name);
-    // The empty video folder stays, and the product's manifest lists the video as missing.
-    assert.ok(!zip.includes(Buffer.from(`${root}/video/final/`)), "no video file");
-  } finally { await rm(directory, { recursive: true, force: true }); }
+test("the manifests say the package has the final video and no clip of each scene", async () => {
+  await withDirectory(async directory => {
+    const item = await product(directory, 0);
+    const files = await package_(directory, [item]);
+    const root = `Tee-0__${ids[0]}`;
+    const manifest = JSON.parse(files.get(`${root}/manifest.json`)!.toString());
+    assert.equal(manifest.includesSceneClips, false);
+    assert.deepEqual(manifest.video, { videoId: item.video!.id, version: 2, storageVersion: item.video!.storageVersion });
+    assert.deepEqual(manifest.missing, []);
+    assert.ok(manifest.files.some((file: { path: string }) => file.path === "video/manifest.json"));
+    assert.ok(!manifest.files.some((file: { path: string }) => file.path.startsWith("video/scenes/")));
+    const video = JSON.parse(files.get(`${root}/video/manifest.json`)!.toString());
+    assert.equal(video.includesSceneClips, false);
+    assert.deepEqual(video.files.map((file: { path: string }) => file.path), ["final/video.mp4", "final/thumbnail.png"]);
+    assert.equal(JSON.parse(files.get("manifest.json")!.toString()).includesSceneClips, false);
+  });
 });
 
-test("batch export rejects an AI clip whose fingerprint differs from the selected video", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "apcs-batch-ai-"));
-  try {
-    const id = "fdc00975-356a-4340-857f-a1fa2c273241";
-    const image = fixtureImage(); const base = fixtureBoard("tshirt", image, 6);
-    const input = join(directory, "image.png"); const videoFile = join(directory, "video.mp4");
-    await writeFile(input, image); await writeFile(videoFile, "video");
-    const scene = { ...base.scenes[0]!, generationStrategy: "ai_shot" as const };
-    const board = { ...base, mode: "ai_shot" as const, scenes: [scene, base.scenes[1]!], aiShots: [{ sceneOrder: 0,
-      mockupId: scene.mockupId, sourceHash: scene.sourceHash, model: "MiniMax-H3" as const,
-      preset: "product_cinematic" as const, prompt: "Motion", durationSeconds: 6, fingerprint: "b".repeat(64) }] };
-    const product: ExportProduct = { id, name: "Product", type: "tshirt", images: [], videos: [{ id, version: 1,
-      file: videoFile, storageVersion: "1", thumbnailFile: input, thumbnailVersion: "1", includeScenes: true, storyboard: board,
-      snapshot: { videoId: id, storyboardFingerprint: board.fingerprint, scenes: board.scenes.map(item => ({
-        sceneOrder: item.sceneOrder, mockupId: item.mockupId, sourceRevision: item.sourceRevision, sourceHash: item.sourceHash,
-        imageFile: input, imageVersion: "1", clipFile: videoFile, clipVersion: "1", clipFingerprint: "c".repeat(64),
-      })) } }] };
-    const renderer: SceneRenderer = { async renderScene() { throw new Error("Renderer must not run"); } };
-    await assert.rejects(packageBatchExport(directory, [product], renderer, 4 * 1024 * 1024, AbortSignal.timeout(10_000)), /AI scene source unavailable/);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+test("a product whose video was rejected is packaged without a video", async () => {
+  await withDirectory(async directory => {
+    const files = await package_(directory, [await product(directory, 0, false)]);
+    const root = `Tee-0__${ids[0]}`;
+    assert.ok(files.has(`${root}/design/design-01.png`));
+    assert.ok(files.has(`${root}/video/`), "the empty video folder stays");
+    assert.ok(![...files.keys()].some(name => name.startsWith(`${root}/video/`) && name !== `${root}/video/`));
+    const manifest = JSON.parse(files.get(`${root}/manifest.json`)!.toString());
+    assert.equal(manifest.video, null);
+    assert.deepEqual(manifest.missing, ["video"]);
+  });
+});
+
+test("a missing final video fails the export clearly instead of making it again", async () => {
+  await withDirectory(async directory => {
+    const item = await product(directory, 0);
+    await rm(item.video!.file);
+    await assert.rejects(package_(directory, [item]), (error: unknown) =>
+      error instanceof FinalVideoUnavailableError && failureCode(error, false) === "FinalVideoUnavailable");
+    const empty = await product(directory, 1);
+    await writeFile(empty.video!.file, "");
+    await assert.rejects(package_(directory, [empty]), FinalVideoUnavailableError);
+  });
+});
+
+test("a final video without the storage version it was approved at is refused", async () => {
+  await withDirectory(async directory => {
+    const item = await product(directory, 0);
+    await assert.rejects(package_(directory, [{ ...item, video: { ...item.video!, storageVersion: "" } }]), FinalVideoUnavailableError);
+    await assert.rejects(package_(directory, [{ ...item, video: { ...item.video!, thumbnailVersion: "" } }]), FinalVideoUnavailableError);
+    await assert.rejects(package_(directory, [{ ...item, video: { ...item.video!, version: 0 } }]), /Invalid approved video version/);
+  });
+});
+
+test("the export payload's final video is taken at the version the API pinned, and never without it", () => {
+  const manifest = { schemaVersion: 1 as const, productId: ids[0]!, videoId: videoIds[0]!, version: 3, mode: "standard" as const,
+    fingerprint: "f".repeat(64), approvedRevision: 2, video: "video.mp4" as const, thumbnail: "thumbnail.png" as const, scenes: [] };
+  const payload: ExportPayload = { exportId: ids[1]!, videoId: videoIds[0]!, videoStorageKey: "videos/final", videoStorageVersion: "1701",
+    thumbnailStorageKey: "videos/thumbnail", thumbnailStorageVersion: "1702", manifest, productName: "Tee" };
+  const files = new Map([["video.mp4", { file: "/tmp/video.mp4" }], ["thumbnail.png", { file: "/tmp/thumbnail.png" }]]);
+
+  assert.deepEqual(approvedFinalVideo(payload, files), { id: videoIds[0], version: 3, storageVersion: "1701", file: "/tmp/video.mp4",
+    thumbnailFile: "/tmp/thumbnail.png", thumbnailVersion: "1702" });
+  // Not rendered for this export (an old scenes-only job), or rendered but not downloaded: the export fails.
+  assert.throws(() => approvedFinalVideo({ ...payload, videoStorageKey: null, videoStorageVersion: null }, files), FinalVideoUnavailableError);
+  assert.throws(() => approvedFinalVideo({ ...payload, thumbnailStorageVersion: null }, files), FinalVideoUnavailableError);
+  assert.throws(() => approvedFinalVideo(payload, new Map([["thumbnail.png", { file: "/tmp/thumbnail.png" }]])), FinalVideoUnavailableError);
+  // A product whose video was rejected has none to take.
+  const rejected = { schemaVersion: 1 as const, productId: ids[0]!, videoId: null, scenes: [] };
+  assert.equal(approvedFinalVideo({ ...payload, videoId: null, manifest: rejected }, new Map()), null);
+});
+
+test("the ZIP refuses a scene clip and a video file without its approved video", async () => {
+  await withDirectory(async directory => {
+    const file = join(directory, "clip.mp4");
+    await writeFile(file, "clip");
+    const scene = { id: ids[0]!, name: "Tee", type: "tshirt", assets: [{ id: "v", path: "video/scenes/v001/scene-01.mp4", file }] };
+    await assert.rejects(createBatchZipParts(directory, [scene], 1024 * 1024, AbortSignal.timeout(5000)), /Unsafe/);
+    const loose = { id: ids[0]!, name: "Tee", type: "tshirt", assets: [{ id: "v", path: "video/final/video.mp4", file }] };
+    await assert.rejects(createBatchZipParts(directory, [loose], 1024 * 1024, AbortSignal.timeout(5000)), /without its approved video/);
+  });
 });
