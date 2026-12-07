@@ -46,7 +46,10 @@ when the API runs next to the frontend.
   only `http://localhost:3000` is allowed. To allow another origin in `Development`, add it to
   that file or run the API with another environment (the E2E stack uses `E2E`).
 - The local `.env` points at the **shared dev database** on the deployment VM (a personal
-  `dev_<name>` login over SSL with data rights only), not at a local Postgres: the rows of every
+  `dev_<name>` login over SSL with data rights only), not at a local Postgres. Port 5432 is not
+  open to the internet: keep `scripts/Open-DevDbTunnel.ps1` running (an IAP tunnel to
+  `localhost:15432`, needs `gcloud auth login` and IAP tunnel access) and use
+  `Host=127.0.0.1;Port=15432` in `ConnectionStrings__DefaultConnection`. The rows of every
   run and every account land there, and schema changes go through `migrations/`, applied with
   `scripts/Migrate-DevDb.ps1` (Flyway switches to `apcs_migrator`; hand-written DDL is refused).
   `scripts/e2e/` starts a database of its own with Docker. Deployment, environments, and backups
