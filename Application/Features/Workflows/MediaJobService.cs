@@ -127,6 +127,9 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
             // A package without a video (rejected at review) carries the product's other files only.
             var video = payload.VideoId is Guid videoId ? await videos.GetByIdAsync(videoId, ct) : null;
             if (payload.VideoId is not null && video?.ApprovalStatus != "approved") { await FailAsync(job.Id, new(token, "Video is no longer approved."), ct); return Result.Success<WorkerJob?>(null); }
+            // The package carries the final video as it was approved: never rendered again from its scenes, so it must be there at that version.
+            if (video is not null && !ExportFinalVideo.Matches(payload, video))
+            { await FailAsync(job.Id, new(token, "FinalVideoUnavailable"), ct); return Result.Success<WorkerJob?>(null); }
             var packageItems = await items.FindAsync(x => x.ExportPackageId == payload.ExportId, ct);
             var productId = packageItems.Select(x => x.ProductId).Distinct().SingleOrDefault();
             var approvedSnapshot = payload.ApprovedMockups ?? [];
@@ -156,23 +159,6 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
                 { await FailAsync(job.Id, new(token, "An approved design is no longer available."), ct); return Result.Success<WorkerJob?>(null); }
                 workerAssets.Add(new(source.Id, source.ImageUrl, $"designs/{source.Id}"));
             }
-            if (video is not null && payload.Sources is { } sources && sources.VideoId == video.Id && sources.StoryboardFingerprint == payload.Storyboard?.Fingerprint)
-            {
-                foreach (var sceneSource in sources.Scenes)
-                {
-                    var sceneAsset = await assets.GetByIdAsync(sceneSource.MockupId, ct);
-                    if (sceneAsset == null || sceneAsset.ProductId != productId || sceneAsset.MetadataRevision != sceneSource.SourceRevision ||
-                        sceneAsset.ApprovedRevision != sceneSource.SourceRevision || sceneAsset.ApprovalStatus != "approved" ||
-                        sceneAsset.ContentHash != sceneSource.SourceHash || sceneAsset.StorageKey != sceneSource.ImageStorageKey ||
-                        sceneAsset.StorageVersion != sceneSource.ImageStorageVersion)
-                    { await FailAsync(job.Id, new(token, "A video scene source is no longer approved at its original revision."), ct); return Result.Success<WorkerJob?>(null); }
-                    workerAssets.Add(new(sceneSource.MockupId, storage.SignRead(sceneSource.ImageStorageKey, "image", sceneSource.ImageStorageVersion),
-                        $"scene-sources/{sceneSource.SceneOrder}.png"));
-                    if (sceneSource.ClipStorageKey is not null && sceneSource.ClipStorageVersion is not null)
-                        workerAssets.Add(new(Guid.Empty, storage.SignRead(sceneSource.ClipStorageKey, "video", sceneSource.ClipStorageVersion),
-                            $"scene-clips/{sceneSource.SceneOrder}.mp4"));
-                }
-            }
             // Model photo images ride along as they were when the package was planned, and only while still approved.
             if (payload.Manifest.TryGetProperty("modelPhotos", out var modelPhotos) && modelPhotos.ValueKind == JsonValueKind.Array)
             {
@@ -185,11 +171,12 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
                     workerAssets.Add(new(asset.Id, storage.SignRead(asset.StorageKey, "image", asset.StorageVersion), $"model-photos/{asset.Id}.png"));
                 }
             }
-            // The video of each scene in the package has no sound (the music belongs to the whole video), so no music track is sent.
-            if (video is not null && payload.VideoStorageKey is not null && payload.ThumbnailStorageKey is not null)
+            // Only the final video and its thumbnail, at the approved storage version: no scene source, clip or music track is sent,
+            // since nothing is rendered. The same file the seller downloads on its own.
+            if (video is not null)
             {
-                workerAssets.Add(new(Guid.Empty, storage.SignRead(payload.VideoStorageKey, "video", payload.VideoStorageVersion), "video.mp4"));
-                workerAssets.Add(new(Guid.Empty, storage.SignRead(payload.ThumbnailStorageKey, "image", payload.ThumbnailStorageVersion), "thumbnail.png"));
+                workerAssets.Add(new(Guid.Empty, storage.SignRead(payload.VideoStorageKey!, "video", payload.VideoStorageVersion), "video.mp4"));
+                workerAssets.Add(new(Guid.Empty, storage.SignRead(payload.ThumbnailStorageKey!, "image", payload.ThumbnailStorageVersion), "thumbnail.png"));
             }
         }
         return Result.Success<WorkerJob?>(new(job.Id, token, job.Kind, JsonSerializer.Deserialize<JsonElement>(job.Payload), workerAssets, uploads));
@@ -318,6 +305,8 @@ public sealed class MediaJobService(IRepository<MediaJob> jobs, IRepository<Work
             var payload = WorkflowJson.Read<ExportJobPayload>(job.Payload);
             var video = payload.VideoId is Guid videoId ? await videos.GetByIdAsync(videoId, ct) : null;
             if (payload.VideoId is not null && video?.ApprovalStatus != "approved") return Result.Failure(Error.Conflict("NotApproved", "Video approval was revoked."));
+            if (video is not null && !ExportFinalVideo.Matches(payload, video))
+                return Result.Failure(Error.Conflict("FinalVideoChanged", "The approved final video changed during export."));
             foreach (var scene in video is null ? [] : await scenes.FindAsync(x => x.PromoVideoId == video.Id, ct))
             {
                 var asset = scene.MockupImageId.HasValue ? await state.LockMockupAsync(scene.MockupImageId.Value, ct) : null;

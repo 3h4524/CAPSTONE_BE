@@ -30,6 +30,7 @@ public static class MediaJobFailures
             "VeoSubmissionUncertain" or "AiVideoSubmissionUncertain" => "AI video request status is uncertain. Retry will not submit it again; choose Regenerate AI clips after checking provider usage.",
             "AiVideoBusy" => $"{note ?? "The AI video provider is busy or over quota."} Nothing was billed for it; choose Retry checkpoint once the quota allows it.",
             "SourceChanged" => "A source mock-up changed or is no longer approved. Approve the mock-ups again, then retry.",
+            "FinalVideoUnavailable" => "The approved final video is missing or is no longer the version that was approved, so the ZIP was not made. Export ZIP packages the final video as it was approved and never renders the scenes again: render or approve the video again, then export again.",
             "SourceDownloadFailed" => "An export source could not be downloaded. Check that the approved design, mock-ups and video are still available, then retry.",
             "AiShotRejected" or "AiShotFailed" when reason != null =>
                 $"The video provider did not generate this AI scene: {reason} Choose Retry checkpoint to submit it again; if it keeps refusing, change the source image or the motion direction.",
@@ -38,7 +39,7 @@ public static class MediaJobFailures
             _ => "Worker could not finish media processing. Retry or review source assets."
         };
         // Trying again by itself cannot change a refusal, a changed source or an uncertain submission.
-        var retryWontHelp = code is "VeoSubmissionUncertain" or "AiVideoSubmissionUncertain" or "AiShotRejected" or "SourceChanged" || reason != null;
+        var retryWontHelp = code is "VeoSubmissionUncertain" or "AiVideoSubmissionUncertain" or "AiShotRejected" or "SourceChanged" or "FinalVideoUnavailable" || reason != null;
         return new(message, retryWontHelp, code == "AiVideoBusy");
     }
 

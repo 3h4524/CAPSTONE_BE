@@ -378,14 +378,13 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                     // its mock-ups, designs, listing and guide.
                     var approvedVideo = reviewedVideo.ApprovalStatus == "approved" ? reviewedVideo : null;
                     if (approvedVideo is null && reviewedVideo.ApprovalStatus != "rejected") { node.Status = "failed"; run.Status = "failed"; run.ErrorMessage = "Export requires the exact approved video."; return; }
-                    // The package needs the final video file: it is made now, in the background, if nobody asked for it earlier.
-                    if (approvedVideo is not null && VideoRenderDemand.ExportNeedsFinalVideo(node) && approvedVideo.Status != DeferredRender.VideoCompleted)
+                    // The package carries the final video as it was rendered and approved, never scenes rendered again: the file
+                    // is made now, in the background, if nobody asked for it earlier.
+                    if (approvedVideo is not null && approvedVideo.Status != DeferredRender.VideoCompleted)
                     {
                         await WaitForFinalRenderAsync(run, node, approvedVideo, ct);
                         return;
                     }
-                    // Export ZIP always carries the video of every scene; the final video only when its option is on (the gate above made sure the file exists).
-                    var includeFinal = approvedVideo is not null && VideoRenderDemand.ExportNeedsFinalVideo(node);
                     var videoScenes = approvedVideo is null ? []
                         : (await scenes.FindAsync(x => x.PromoVideoId == approvedVideo.Id, ct)).OrderBy(x => x.SceneOrder).ToArray();
                     var exportProduct = await products.GetByIdAsync(run.ProductId, ct);
@@ -422,27 +421,11 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                         }
                         catch (JsonException) { }
                     }
-                    VideoExportSourceSnapshot? sceneSnapshot = null;
-                    Storyboard? exportStoryboard = null;
-                    if (approvedVideo is not null)
-                    {
-                        try
-                        {
-                            using var snapshotDocument = JsonDocument.Parse(approvedVideo.ConfigSnapshot ?? "{}");
-                            exportStoryboard = snapshotDocument.RootElement.GetProperty("storyboard").Deserialize<Storyboard>(WorkflowJson.Options);
-                            if (snapshotDocument.RootElement.TryGetProperty("exportSources", out var sourceElement))
-                                sceneSnapshot = sourceElement.Deserialize<VideoExportSourceSnapshot>(WorkflowJson.Options);
-                        }
-                        catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or ArgumentNullException) { }
-                        // A video that was never rendered has no record of its scene sources yet: they are read from its mock-ups and stored clips.
-                        if (sceneSnapshot is null && exportStoryboard is not null)
-                            sceneSnapshot = await PlannedSceneSourcesAsync(run, approvedVideo, exportStoryboard, ct);
-                    }
                     object manifest = approvedVideo is null
                         ? new { schemaVersion = 1, productId = run.ProductId, videoId = (Guid?)null, scenes = Array.Empty<object>() }
                         : new { schemaVersion = 1, productId = run.ProductId, videoId = approvedVideo.Id, version = approvedVideo.VersionNumber,
                             mode = approvedVideo.Mode, fingerprint = approvedVideo.Fingerprint, approvedRevision = approvedVideo.ReviewRevision,
-                            video = includeFinal ? "video.mp4" : null, thumbnail = includeFinal ? "thumbnail.png" : null, scenes = videoScenes.Select(s => new { order = s.SceneOrder, mockupId = s.MockupImageId,
+                            video = "video.mp4", thumbnail = "thumbnail.png", scenes = videoScenes.Select(s => new { order = s.SceneOrder, mockupId = s.MockupImageId,
                                 sourceRevision = s.SourceRevision, sourceHash = s.SourceHash, generationStrategy = s.GenerationStrategy, source = $"mockups/{s.MockupImageId}.png" }) };
                     var package = new ExportPackage { Id = Guid.NewGuid(), UserId = run.UserId, WorkflowRunId = run.Id, Type = "zip_package",
                         Name = approvedVideo is null ? "Product package without video" : "Approved video package", Status = "preparing",
@@ -452,12 +435,14 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                     await exportItems.AddAsync(new() { Id = Guid.NewGuid(), ExportPackageId = package.Id, ProductId = run.ProductId, PromoVideoId = approvedVideo?.Id,
                         IncludePromoVideo = approvedVideo is not null, IncludeMockupImages = approvedMockups.Length > 0, IncludeDesignImages = approvedDesigns.Length > 0,
                         IncludeListingContent = exportListing is not null, ItemStatus = "pending", CreatedAt = time.GetUtcNow().UtcDateTime }, cancellationToken: ct);
-                    var guide = EtsyGuide(run, exportProduct, approvedMockups, approvedDesigns, includeFinal ? approvedVideo : null, exportListing is not null);
+                    var guide = EtsyGuide(run, exportProduct, approvedMockups, approvedDesigns, approvedVideo, exportListing is not null);
                     node.OutputSnapshot = WorkflowJson.Write(new { exportId = package.Id }); node.Status = "running";
                     node.Stage = "Exporting"; node.Progress = 0;
-                    await EnqueueAsync(run, node, "export_zip", new ExportJobPayload(package.Id, approvedVideo?.Id, includeFinal ? approvedVideo?.StorageKey : null, includeFinal ? approvedVideo?.StorageVersion : null,
-                        includeFinal ? approvedVideo?.ThumbnailStorageKey : null, includeFinal ? approvedVideo?.ThumbnailStorageVersion : null, JsonSerializer.Deserialize<JsonElement>(package.Manifest),
-                        exportProduct?.Name, exportProduct?.ProductType, approvedMockups, approvedDesigns, exportListing, exportStoryboard, sceneSnapshot, guide), ct); return;
+                    // The final video is pinned at the storage version that was approved; no storyboard or scene sources are sent,
+                    // so the worker downloads no scene source or clip and renders nothing.
+                    await EnqueueAsync(run, node, "export_zip", new ExportJobPayload(package.Id, approvedVideo?.Id, approvedVideo?.StorageKey, approvedVideo?.StorageVersion,
+                        approvedVideo?.ThumbnailStorageKey, approvedVideo?.ThumbnailStorageVersion, JsonSerializer.Deserialize<JsonElement>(package.Manifest),
+                        exportProduct?.Name, exportProduct?.ProductType, approvedMockups, approvedDesigns, exportListing, EtsyGuide: guide), ct); return;
             }
         }
         // Publishing calls Printify and Etsy for up to minutes, so it runs in the background after this transaction
@@ -729,7 +714,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
     /// </summary>
     /// <summary>
     /// The guide for listing the package on Etsy by hand. File names follow the media worker's: <c>mockup/mockup-01.png</c>
-    /// in the order sent, <c>design/design-01.png</c>, and the approved video under <c>video/final/v001__&lt;id&gt;/</c>.
+    /// in the order sent, <c>design/design-01.png</c>, and the approved video as <c>video/final/video.mp4</c>.
     /// </summary>
     private static string EtsyGuide(WorkflowRun run, Product? product, IReadOnlyList<ExportAssetSnapshot> mockups, IReadOnlyList<ExportAssetSnapshot> designs,
         PromoVideo? video, bool hasListing)
@@ -746,7 +731,7 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         var viaPrintify = definition?.Nodes.Any(x => x.Type == "publish-printify") == true;
         var photos = mockups.Select((x, index) => new ExportGuidePhoto($"mockup/mockup-{index + 1:00}.png", x.AiMade)).ToArray();
         var files = designs.Select((x, index) => $"design/design-{index + 1:00}.{(x.FileFormat ?? "png").ToLowerInvariant()}").ToArray();
-        var videoFile = video is null ? null : $"video/final/v{video.VersionNumber:000}__{video.Id}/video.mp4";
+        var videoFile = video is null ? null : "video/final/video.mp4";
         return ExportEtsyGuide.Build(product?.Name ?? "this product", product?.ProductType, photos, files, videoFile, hasListing, etsy, viaPrintify);
     }
 
@@ -798,29 +783,6 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
         if (waiting is null) return;
         waiting.Status = "failed"; waiting.ErrorMessage = message; waiting.UpdatedAt = now;
         run.Status = "failed"; run.ErrorMessage = message; run.Revision++;
-    }
-
-    /// <summary>The mock-ups and AI clips the scenes of a video that was never rendered are made from; null when one of them is gone.</summary>
-    private async Task<VideoExportSourceSnapshot?> PlannedSceneSourcesAsync(WorkflowRun run, PromoVideo video, Storyboard board, CancellationToken ct)
-    {
-        var mockups = new Dictionary<Guid, MockupImage>();
-        foreach (var id in board.Scenes.Select(scene => scene.MockupId).Distinct())
-        {
-            var mockup = await assets.GetByIdAsync(id, ct);
-            if (mockup is null) return null;
-            mockups[id] = mockup;
-        }
-        AiRenderJobPayload? aiPayload = null;
-        if (board.Mode == "ai_shot")
-        {
-            var generate = (await nodes.FindAsync(x => x.WorkflowRunId == run.Id && x.NodeType == "generate-video", ct)).SingleOrDefault();
-            var job = generate is null ? null : (await jobs.FindAsync(x => x.WorkflowNodeRunId == generate.Id && x.Kind == "render", ct)).SingleOrDefault();
-            if (job is null) return null;
-            try { aiPayload = WorkflowJson.Read<AiRenderJobPayload>(job.Payload); }
-            catch (JsonException) { return null; }
-            if (aiPayload.VideoId != video.Id) return null;
-        }
-        return VideoExportSources.Build(video.Id, board, aiPayload, mockups);
     }
 
     /// <summary>With the render deferred: the video's scenes are all available, so Generate Video is done and the video is ready to be shown.</summary>

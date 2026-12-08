@@ -568,14 +568,14 @@ public sealed class WorkflowRunServiceTests
         var payload = WorkflowJson.Read<ExportJobPayload>(fixture.JobRows.Single().Payload);
         payload.ApprovedMockups!.Select(x => (x.Id, x.AiMade)).Should().Equal((real.Id, false), (ai.Id, true));
         payload.EtsyGuide.Should().Contain("mockup/mockup-01.png").And.Contain("mockup/mockup-02.png  [made with AI]")
-            .And.Contain($"video/final/v001__{video.Id}/video.mp4").And.Contain(EtsyListingText.AiDisclosure);
+            .And.Contain("video/final/video.mp4").And.Contain(EtsyListingText.AiDisclosure);
         fixture.ItemRows.Single().IncludeMockupImages.Should().BeTrue();
     }
 
     [TestMethod]
     public void EtsyGuide_AWorkflowThatPushesToPrintify_WarnsThatAHandMadeListingIsNotFulfilled()
     {
-        var guide = ExportEtsyGuide.Build("Cat tee", "tshirt", [new("mockup/mockup-01.png", false)], [], "video/final/v001__x/video.mp4",
+        var guide = ExportEtsyGuide.Build("Cat tee", "tshirt", [new("mockup/mockup-01.png", false)], [], "video/final/video.mp4",
             hasListing: true, etsy: null, viaPrintify: true);
 
         guide.Should().Contain("not linked to Printify").And.Contain("keep its last paragraph").And.Contain("Production partners");

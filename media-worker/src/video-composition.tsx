@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { AbsoluteFill, Audio, Easing, Freeze, Img, interpolate, OffthreadVideo, Sequence, spring, useCurrentFrame, useVideoConfig } from "remotion";
 
-import { getSceneFrame, getShotImageGeometry, getTransitionFrameStyle, type StandardVideoScene, type StandardVideoSource, type VideoTransition } from "@apcs/video-composition";
+import { getSceneFrame, getShotImageGeometry, getTransitionFrameStyle, inWindow, sceneWindows, type SceneWindow, type StandardVideoScene, type StandardVideoSource, type VideoTransition } from "@apcs/video-composition";
 
 /**
  * The composition of a promo video: photo scenes with their motion, AI clips, transitions, overlays and music.
@@ -273,50 +273,61 @@ function Music({ storyboard, src }: { storyboard: CompositionStoryboard; src?: s
   }} /></Sequence>;
 }
 
-function TransitionLayer({ children, transitionIn, transitionOut, overlapFrames, nextOverlapFrames, sceneIndex, durationFrames, generationStrategy, legacy }: {
-  children: ReactNode; transitionIn: VideoTransition; transitionOut: VideoTransition; overlapFrames: number;
-  nextOverlapFrames: number;
-  sceneIndex: number; durationFrames: number; generationStrategy: string; legacy: boolean;
+/** A video planned before the output timeline: a scene overlaps the end of the one before, and fades in over it. */
+function LegacyTransitionLayer({ children, transitionIn, overlapFrames, sceneIndex, durationFrames, generationStrategy }: {
+  children: ReactNode; transitionIn: VideoTransition; overlapFrames: number; sceneIndex: number; durationFrames: number; generationStrategy: string;
 }) {
   const frame = useCurrentFrame();
+  let opacity = 1;
+  if (generationStrategy === "standard" && transitionIn === "fade") opacity = Math.min(frame / 8, Math.max(0, (durationFrames - 1 - frame) / 8));
+  else if (generationStrategy === "ai_shot" && sceneIndex > 0 && overlapFrames > 0) opacity = interpolate(frame, [0, overlapFrames], [0, 1], { extrapolateRight: "clamp" });
+  return <AbsoluteFill style={{ opacity }}>{children}</AbsoluteFill>;
+}
+
+/**
+ * One scene drawn from `window.from` to `window.until` (its Sequence): the transition into it and out of it are centred on its
+ * boundaries, as the timeline editor plays them. Before its own start it shows its first frame, after its end its last frame;
+ * the scene after it is drawn on top.
+ */
+function TransitionLayer({ children, window, transitionIn, transitionOut }: {
+  children: ReactNode; window: SceneWindow; transitionIn: VideoTransition; transitionOut: VideoTransition;
+}) {
+  const frame = useCurrentFrame() + window.from;
   let style = { opacity: 1, transform: "none", clipPath: "none", filter: "none", flashOpacity: 0 };
-  if (legacy) {
-    if (generationStrategy === "standard" && transitionIn === "fade")
-      style = { ...style, opacity: Math.min(frame / 8, Math.max(0, (durationFrames - 1 - frame) / 8)) };
-    else if (generationStrategy === "ai_shot" && sceneIndex > 0 && overlapFrames > 0)
-      style = { ...style, opacity: interpolate(frame, [0, overlapFrames], [0, 1], { extrapolateRight: "clamp" }) };
-  } else if (sceneIndex > 0 && frame < overlapFrames) {
-    style = getTransitionFrameStyle(transitionIn, frame, overlapFrames, "incoming");
-  } else if (transitionOut !== "none" && transitionOut !== "cut" && nextOverlapFrames > 0 && frame >= durationFrames) {
-    const outgoing = getTransitionFrameStyle(transitionOut, frame - durationFrames, nextOverlapFrames, "outgoing");
-    style = { ...outgoing, flashOpacity: 0 };
-  }
+  if (inWindow(window.transitionIn, frame))
+    style = getTransitionFrameStyle(transitionIn, frame - window.transitionIn.start, window.transitionIn.frames, "incoming");
+  else if (inWindow(window.transitionOut, frame))
+    style = { ...getTransitionFrameStyle(transitionOut, frame - window.transitionOut.start, window.transitionOut.frames, "outgoing"), flashOpacity: 0 };
+  // The scene's own frames start `lead` frames into its Sequence; outside them it holds its first or last frame.
+  const lead = window.start - window.from;
+  const media = <Sequence from={lead} layout="none">{children}</Sequence>;
+  const own = frame - window.start;
   return <AbsoluteFill style={{ opacity: style.opacity, transform: style.transform, clipPath: style.clipPath as CSSProperties["clipPath"], filter: style.filter }}>
-    {!legacy && frame >= durationFrames
-      ? <Freeze frame={Math.max(0, durationFrames - 1)}>{children}</Freeze>
-      : children}
+    {own < 0 ? <Freeze frame={lead}>{media}</Freeze>
+      : own >= window.durationFrames ? <Freeze frame={lead + Math.max(0, window.durationFrames - 1)}>{media}</Freeze>
+        : media}
     {style.flashOpacity > 0 && <AbsoluteFill style={{ backgroundColor: "white", opacity: style.flashOpacity }} />}
   </AbsoluteFill>;
 }
 
 /** The whole video: every scene in order, with its transitions, the overlays and the music. */
 export function Showcase({ storyboard, sources, clips = {}, music }: CompositionProps) {
+  const windows = storyboard.outputDurationFrames == null ? null : sceneWindows(storyboard.scenes);
   let offset = 0;
-  const legacy = storyboard.outputDurationFrames == null;
   return <AbsoluteFill style={{ backgroundColor: "#111827" }}>{storyboard.scenes.map((scene, index) => {
-    const overlapFrames = scene.transitionFrames || (storyboard.outputDurationFrames == null ? storyboard.transitionOverlapFrames : 0);
-    const from = legacy ? Math.max(0, offset - overlapFrames) : offset;
-    offset = legacy ? from + scene.durationFrames : offset + scene.durationFrames;
-    const next = storyboard.scenes[index + 1];
-    const nextTransition = next?.transition ?? "none";
-    const nextOverlapFrames = next?.transitionFrames || (storyboard.outputDurationFrames == null ? storyboard.transitionOverlapFrames : 0);
-    const renderDuration = legacy ? scene.durationFrames : scene.durationFrames + nextOverlapFrames;
-    return <Sequence key={`${scene.sceneOrder}-${scene.mockupId}`} from={from} durationInFrames={renderDuration}>
-      <TransitionLayer transitionIn={scene.transition} transitionOut={nextTransition} overlapFrames={overlapFrames} nextOverlapFrames={nextOverlapFrames}
-        sceneIndex={index} durationFrames={scene.durationFrames} generationStrategy={scene.generationStrategy}
-        legacy={legacy}>
-        <SceneMedia scene={scene} storyboard={storyboard} sources={sources} clips={clips} />
-      </TransitionLayer>
+    const key = `${scene.sceneOrder}-${scene.mockupId}`;
+    const media = <SceneMedia scene={scene} storyboard={storyboard} sources={sources} clips={clips} />;
+    const window = windows?.[index];
+    if (window)
+      return <Sequence key={key} from={window.from} durationInFrames={window.until - window.from}>
+        <TransitionLayer window={window} transitionIn={scene.transition} transitionOut={storyboard.scenes[index + 1]?.transition ?? "none"}>{media}</TransitionLayer>
+      </Sequence>;
+    const overlapFrames = scene.transitionFrames || storyboard.transitionOverlapFrames;
+    const from = Math.max(0, offset - overlapFrames);
+    offset = from + scene.durationFrames;
+    return <Sequence key={key} from={from} durationInFrames={scene.durationFrames}>
+      <LegacyTransitionLayer transitionIn={scene.transition} overlapFrames={overlapFrames} sceneIndex={index} durationFrames={scene.durationFrames}
+        generationStrategy={scene.generationStrategy}>{media}</LegacyTransitionLayer>
     </Sequence>;
   })}<OverlayLayer storyboard={storyboard} /><Music storyboard={storyboard} src={music} /></AbsoluteFill>;
 }

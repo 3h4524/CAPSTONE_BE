@@ -1,15 +1,14 @@
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { exportPayloadSchema, renderPayloadSchema, workerJobSchema } from "./contracts";
 import type { RenderProps, WorkerJob } from "./contracts";
 import { ApiError, failureCode } from "./failures";
 import { createZip, downloadAssets, pngSource, uploadFile } from "./media-files";
-import { readExportSceneConcurrency } from "./concurrency";
-import { RemotionVideoRenderer, renderConcurrency } from "./renderer";
-import { packageBatchExport, type ExportProduct } from "./batch-export";
+import { RemotionVideoRenderer } from "./renderer";
+import { approvedFinalVideo, packageBatchExport, type ExportProduct } from "./batch-export";
 import { runMediaStream } from "./media-stream";
 import { followAiShot, readAiShotPollingSettings } from "./ai-shot-polling";
 
@@ -31,9 +30,6 @@ const configuredAiConcurrency = Number(process.env.AI_SCENE_CONCURRENCY ?? "1");
 const aiSceneConcurrency = Number.isInteger(configuredAiConcurrency) && configuredAiConcurrency >= 1
   ? Math.min(configuredAiConcurrency, 4)
   : 1;
-// Scenes of one export rendered at the same time (EXPORT_SCENE_CONCURRENCY): by default what fits in the host's cores, so a
-// small host keeps rendering them one after another.
-const exportSceneConcurrency = readExportSceneConcurrency(process.env.EXPORT_SCENE_CONCURRENCY, availableParallelism(), renderConcurrency);
 // How often a scene still being generated is asked about: the provider takes minutes, so asking every few seconds
 // only adds load on the API and the database.
 const aiShotPolling = readAiShotPollingSettings(process.env);
@@ -216,8 +212,9 @@ async function execute(job: WorkerJob) {
       stage = "Exporting"; progress = 40;
       let zip = join(directory, "package.zip");
       const manifest = payload.manifest;
-      // A product whose video was rejected at review is packaged the same way, with no video in it.
-      if (payload.productName && (payload.storyboard || manifest.videoId === null)) {
+      // The product package carries the final video already rendered and approved, never scenes rendered again. A product
+      // whose video was rejected at review is packaged the same way, with no video in it.
+      if (payload.productName) {
         const outputImages: ExportProduct["images"] = [];
         for (const [index, mockup] of (payload.approvedMockups ?? []).entries()) {
           const source = assets.get(`mockups/${mockup.id}.png`);
@@ -232,41 +229,9 @@ async function execute(job: WorkerJob) {
           if (!/^[a-z0-9]{1,10}$/.test(extension)) throw new Error("An approved design has an invalid file format");
           outputImages.push({ id: design.id, path: `design/design-${String(index + 1).padStart(2, "0")}.${extension}`, file: source.file });
         }
-        const videos: ExportProduct["videos"] = [];
-        const storyboard = payload.storyboard;
-        if (manifest.videoId !== null && storyboard) {
-          const videoId = manifest.videoId;
-          const sourceSnapshot = payload.sources;
-          const scenesReady = Boolean(sourceSnapshot && sourceSnapshot.videoId === videoId &&
-            sourceSnapshot.storyboardFingerprint === storyboard.fingerprint && sourceSnapshot.scenes.length === storyboard.scenes.length &&
-            storyboard.scenes.every(scene => {
-              const source = sourceSnapshot.scenes.find(item => item.sceneOrder === scene.sceneOrder);
-              return source && source.mockupId === scene.mockupId && source.sourceHash === scene.sourceHash &&
-                source.imageStorageVersion && assets.has(`scene-sources/${scene.sceneOrder}.png`) &&
-                (scene.generationStrategy !== "ai_shot" || source.clipFingerprint === storyboard.aiShots?.find(shot => shot.sceneOrder === scene.sceneOrder)?.fingerprint &&
-                  source.clipStorageVersion && assets.has(`scene-clips/${scene.sceneOrder}.mp4`));
-            }));
-          const sceneSource: NonNullable<ExportProduct["videos"][number]["snapshot"]> | null = scenesReady ? {
-            videoId, storyboardFingerprint: storyboard.fingerprint,
-            scenes: sourceSnapshot!.scenes.map(item => ({ sceneOrder: item.sceneOrder, mockupId: item.mockupId, sourceRevision: item.sourceRevision,
-              sourceHash: item.sourceHash, imageVersion: item.imageStorageVersion!, imageFile: assets.get(`scene-sources/${item.sceneOrder}.png`)!.file,
-              clipFingerprint: item.clipFingerprint, clipVersion: item.clipStorageVersion,
-              clipFile: item.clipStorageKey ? assets.get(`scene-clips/${item.sceneOrder}.mp4`)?.file : null }))
-          } : null;
-          // The package has the final video only when the API asked for it; otherwise it carries the video of every scene alone.
-          const wantsFinal = Boolean(payload.videoStorageKey);
-          const mainVideo = assets.get("video.mp4"), thumbnail = assets.get("thumbnail.png");
-          if (wantsFinal && (!mainVideo || !thumbnail)) throw new Error("The approved video or thumbnail is missing");
-          if (!wantsFinal && !scenesReady) throw new Error("Scene sources are unavailable, so there is no video to package");
-          videos.push({ id: videoId, version: manifest.version, storageVersion: payload.videoStorageVersion ?? manifest.fingerprint,
-            file: wantsFinal ? mainVideo!.file : undefined, thumbnailFile: wantsFinal ? thumbnail!.file : undefined,
-            thumbnailVersion: wantsFinal ? payload.thumbnailStorageVersion ?? manifest.fingerprint : undefined,
-            includeScenes: scenesReady, sceneWarning: scenesReady ? undefined : "Scene clips are unavailable for this video version; the final video is included.",
-            storyboard, snapshot: sceneSource });
-        }
         const packages = await packageBatchExport(directory, [{ id: manifest.productId, name: payload.productName,
           type: payload.productType ?? "product", images: outputImages, listing: payload.listing ?? null, guide: payload.etsyGuide ?? null,
-          videos }], renderer, 400 * 1024 * 1024, signal, { sceneConcurrency: exportSceneConcurrency, timings });
+          video: approvedFinalVideo(payload, assets) }], 400 * 1024 * 1024, signal, { timings });
         if (packages.length !== 1) throw new Error("Expected one ZIP package for this product");
         zip = packages[0]!;
       } else {
@@ -287,7 +252,7 @@ async function execute(job: WorkerJob) {
       await complete({ leaseToken: job.leaseToken, storageKey: output.key, storageVersion: output.sha256, outputBytes: output.bytes });
       // Where an export's time went, as a render's is written: its video's render is not here, it is a job of its own.
       const megabytes = Math.round(output.bytes / 104_857.6) / 10;
-      process.stdout.write(`Media job ${job.id} export timings (s): ${Object.entries(timings).map(([name, value]) => `${name}=${value}`).join(" ")} sceneConcurrency=${exportSceneConcurrency} zipMB=${megabytes}.\n`);
+      process.stdout.write(`Media job ${job.id} export timings (s): ${Object.entries(timings).map(([name, value]) => `${name}=${value}`).join(" ")} zipMB=${megabytes}.\n`);
     }
     settled = true;
     process.stdout.write(`Media job ${job.id} completed.\n`);

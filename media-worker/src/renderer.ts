@@ -10,6 +10,7 @@ import { availableParallelism } from "node:os";
 import { processOutput } from "./process";
 import { inspectVideo } from "./qa";
 import { directSceneArguments, finalVideoSceneArguments } from "./direct-scene";
+import { joinArguments, musicMix, segmentPlan, type SegmentPlan } from "./segmented-render";
 import type { MediaQa, RenderProps, SceneRenderProps } from "./contracts";
 
 // Remotion refuses a concurrency above the machine's core count, so a one-core host cannot render with 2.
@@ -29,6 +30,9 @@ const x264Preset = readX264Preset(process.env.RENDER_X264_PRESET);
 // or the distribution's Chromium. Set the variable only to force a particular browser.
 const browserExecutable = () => process.env.CHROME_EXECUTABLE || null;
 const ffmpeg = () => process.env.FFMPEG_PATH ?? "ffmpeg";
+const ffprobe = () => process.env.FFPROBE_PATH ?? "ffprobe";
+/** SEGMENTED_RENDER=off draws every video whole in the browser, as before the render by segments. */
+const segmentedRender = () => process.env.SEGMENTED_RENDER?.trim().toLowerCase() !== "off";
 
 /**
  * Remotion already wrote h264/yuv420p/30 fps (and AAC when there is music): only the container needs fixing for streaming.
@@ -110,7 +114,85 @@ export class RemotionVideoRenderer implements IVideoRenderer {
       await clipServer.close();
     }
   }
+  /**
+   * Makes the final video by segments where that is quicker and shows the same frames (see segmentPlan): the plain AI scenes come
+   * straight from their clips, the browser draws only the rest. Any other video, or one whose render by segments fails, is
+   * drawn whole.
+   */
   async render(props: RenderProps, directory: string, signal: AbortSignal, progress: (percent: number) => void) {
+    const plan = segmentedRender() ? await this.plan(props, signal) : null;
+    if (plan) {
+      try { return await this.renderSegments(props, plan, directory, signal, progress); }
+      catch (error) {
+        signal.throwIfAborted();
+        process.stderr.write(`The video could not be made by segments (${error instanceof Error ? error.message : "unknown error"}); drawing it whole.
+`);
+      }
+    }
+    return this.renderWhole(props, directory, signal, progress);
+  }
+  private async plan(props: RenderProps, signal: AbortSignal): Promise<SegmentPlan | null> {
+    const found = segmentPlan(props);
+    if (!found) return null;
+    const plan = { ...found, segments: await Promise.all(found.segments.map(async segment =>
+      segment.kind === "clip" ? { ...segment, untaggedColor: await untaggedColor(segment.clip, signal) } : segment)) };
+    const music = props.storyboard.videoEdit?.music;
+    if (!music || music.muted) return { ...plan, music: null };
+    if (!props.music) return null;
+    // The track's length matters only when the music loops: FFmpeg plays it once, so it must last as long as the music plays.
+    const trackSeconds = music.loop ? await probeSeconds(props.music, signal) : null;
+    const mix = musicMix(props.storyboard, props.music, trackSeconds);
+    return mix ? { ...plan, music: mix } : null;
+  }
+  private async renderSegments(props: RenderProps, plan: SegmentPlan, directory: string, signal: AbortSignal, progress: (percent: number) => void) {
+    const timings: RenderTimings = {};
+    const video = join(directory, "video.mp4");
+    const thumbnail = join(directory, "thumbnail.png");
+    const drawn: Record<number, string> = {};
+    const drawnSegments = plan.segments.flatMap((segment, index) => segment.kind === "drawn" ? [{ segment, index }] : []);
+    if (drawnSegments.length > 0) {
+      const serveUrl = await timed(timings, "bundle", () => this.bundled());
+      const clipServer = await serveLocalClips(props.clips ?? {});
+      // The music is mixed by FFmpeg afterwards, so the browser draws the frames only.
+      const { music: _mixedLater, ...rest } = props;
+      const inputProps = { ...rest, clips: clipServer.urls };
+      const { cancel, cancelSignal } = makeCancelSignal();
+      signal.addEventListener("abort", cancel, { once: true });
+      const browser = await openBrowser("chrome", { browserExecutable: browserExecutable() });
+      try {
+        const composition = await selectComposition({ serveUrl, id: "APCS-Standard", inputProps, puppeteerInstance: browser });
+        signal.throwIfAborted();
+        const frames = drawnSegments.reduce((sum, { segment }) => sum + segment.frames, 0);
+        let done = 0;
+        await timed(timings, "frames", async () => {
+          for (const { segment, index } of drawnSegments) {
+            // ProRes keeps the drawn frames close to lossless until the single h264 encode of the whole video.
+            const output = join(directory, `segment-${index + 1}.mov`);
+            await renderMedia({ composition, serveUrl, inputProps, outputLocation: output, codec: "prores", proResProfile: "hq", imageFormat: "jpeg", colorSpace: "bt709",
+              frameRange: [segment.start, segment.start + segment.frames - 1], muted: true, concurrency: renderConcurrency, puppeteerInstance: browser, cancelSignal,
+              onProgress: p => progress(Math.round((done + p.progress * segment.frames) / frames * 60) + 10) });
+            drawn[index] = output;
+            done += segment.frames;
+          }
+        });
+      } finally {
+        signal.removeEventListener("abort", cancel);
+        await browser.close({ silent: true }).catch(() => {});
+        await clipServer.close();
+      }
+    }
+    progress(70);
+    await timed(timings, "join", () => processOutput(ffmpeg(), joinArguments(props.storyboard, plan, drawn, video, x264Preset), signal));
+    progress(80);
+    await timed(timings, "thumbnail", () => processOutput(ffmpeg(), thumbnailArguments(video, thumbnail), signal));
+    progress(85);
+    const qa = await timed(timings, "qa", () => inspectVideo(video, plan.totalFrames / 30, signal, props.storyboard.width, props.storyboard.height, plan.music !== null));
+    const fromClips = plan.segments.filter(item => item.kind === "clip");
+    process.stdout.write(`Video made by segments: ${fromClips.length} AI scene(s) from their clips (${fromClips.reduce((sum, item) => sum + item.frames, 0)} frames), ${drawnSegments.length} drawn segment(s) (${plan.totalFrames - fromClips.reduce((sum, item) => sum + item.frames, 0)} frames)${plan.music ? ", music mixed" : ""}.
+`);
+    return { video, thumbnail, qa, timings };
+  }
+  private async renderWhole(props: RenderProps, directory: string, signal: AbortSignal, progress: (percent: number) => void) {
     const timings: RenderTimings = {};
     const serveUrl = await timed(timings, "bundle", () => this.bundled());
     const clipServer = await serveLocalClips(props.clips ?? {}, props.music);
@@ -140,6 +222,17 @@ export class RemotionVideoRenderer implements IVideoRenderer {
       await clipServer.close();
     }
   }
+}
+
+/** Whether a clip leaves its colour matrix unsaid, which the composition reads as BT.709 and FFmpeg as BT.601. */
+async function untaggedColor(file: string, signal: AbortSignal) {
+  const space = (await processOutput(ffprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_space", "-of", "csv=p=0", file], signal)).trim();
+  return space === "" || space === "unknown" || space === "unspecified";
+}
+
+async function probeSeconds(file: string, signal: AbortSignal): Promise<number | null> {
+  const seconds = Number((await processOutput(ffprobe(), ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file], signal)).trim());
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 }
 
 async function serveLocalClips(clips: Record<number, string>, music?: string) {

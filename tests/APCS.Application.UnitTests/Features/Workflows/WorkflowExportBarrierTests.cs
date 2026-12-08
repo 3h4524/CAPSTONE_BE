@@ -134,6 +134,12 @@ public sealed class WorkflowExportBarrierTests
         var payload = WorkflowJson.Read<ExportJobPayload>(fixture.JobRows.Single().Payload);
         payload.VideoId.Should().Be(fixture.VideoRows.Single().Id);
         payload.VideoStorageKey.Should().Be("private/approved-video");
+        payload.VideoStorageVersion.Should().Be("1");
+        payload.ThumbnailStorageKey.Should().Be("private/thumbnail");
+        payload.ThumbnailStorageVersion.Should().Be("1");
+        payload.Storyboard.Should().BeNull();
+        payload.Sources.Should().BeNull();
+        payload.Manifest.GetProperty("video").GetString().Should().Be("video.mp4");
         fixture.ItemRows.Single().IncludePromoVideo.Should().BeTrue();
     }
 

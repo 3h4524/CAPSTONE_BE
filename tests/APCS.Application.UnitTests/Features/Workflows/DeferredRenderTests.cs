@@ -61,15 +61,16 @@ public sealed class DeferredRenderTests
     // ---- which steps need the final video ----
 
     [TestMethod]
-    [DataRow("{}", true)]
-    [DataRow("""{"includeFinalVideo":true}""", true)]
-    [DataRow("""{"includeFinalVideo":false}""", false)]
-    [DataRow("not json", true)]
-    public void ExportNeedsFinalVideo_ReadsTheOptionAndDefaultsToOn(string config, bool expected)
+    [DataRow("{}")]
+    [DataRow("""{"includeFinalVideo":true}""")]
+    [DataRow("""{"includeFinalVideo":false}""")]
+    [DataRow("not json")]
+    public void ExportNeedsFinalVideo_IsAlwaysOn_EvenForAStepSavedWithTheOldSwitchOff(string config)
     {
         var export = new WorkflowNodeRun { NodeType = "export-zip", InputSnapshot = config };
 
-        VideoRenderDemand.ExportNeedsFinalVideo(export).Should().Be(expected);
+        VideoRenderDemand.ExportNeedsFinalVideo(export).Should().BeTrue();
+        VideoRenderDemand.ExportNeedsFinalVideo(null).Should().BeFalse();
     }
 
     [TestMethod]
@@ -77,20 +78,20 @@ public sealed class DeferredRenderTests
     {
         WorkflowNodeRun[] nodes =
         [
-            new() { NodeType = "export-zip", InputSnapshot = """{"includeFinalVideo":false}""" },
-            new() { NodeType = "publish-etsy", InputSnapshot = """{"includeVideo":false}""" }
+            new() { NodeType = "publish-etsy", InputSnapshot = """{"includeVideo":false}""" },
+            new() { NodeType = "publish-instagram", InputSnapshot = """{"includeVideo":false}""" }
         ];
 
         VideoRenderDemand.Requires(nodes).Should().BeFalse();
     }
 
     [TestMethod]
-    public void Requires_PublishToEtsyWithAVideo_IsTrueWhateverExportSays()
+    public void Requires_AnExport_IsTrueWhateverThePublishStepsSay()
     {
         WorkflowNodeRun[] nodes =
         [
             new() { NodeType = "export-zip", InputSnapshot = """{"includeFinalVideo":false}""" },
-            new() { NodeType = "publish-etsy", InputSnapshot = """{"listingType":"download"}""" }
+            new() { NodeType = "publish-etsy", InputSnapshot = """{"includeVideo":false}""" }
         ];
 
         VideoRenderDemand.Requires(nodes).Should().BeTrue();
@@ -218,36 +219,18 @@ public sealed class DeferredRenderTests
     }
 
     [TestMethod]
-    public async Task Approve_WhenNoStepNeedsTheFile_DoesNotRenderAndExportRunsAtOnce()
+    public async Task Approve_ExportSavedWithTheOldSwitchOff_StillWaitsForTheFinalVideo()
     {
+        // A package of scenes only is no longer made: the export waits for the final video like any other.
         var fixture = ReadyFixture("""{"includeFinalVideo":false}""");
 
         var result = await Approve(fixture);
 
         result.IsSuccess.Should().BeTrue();
-        fixture.VideoRows.Single().Status.Should().Be(DeferredRender.VideoReady);
-        fixture.JobRows.Single(x => x.Kind == "render").Status.Should().Be(DeferredRender.JobStatus);
-        fixture.NodeRows.Single(x => x.NodeType == "export-zip").Status.Should().Be("running");
-        DeferredRender.IsWaiting(fixture.NodeRows.Single(x => x.NodeType == "export-zip")).Should().BeFalse();
-        fixture.ExportRows.Should().ContainSingle();
-    }
-
-    [TestMethod]
-    public async Task Approve_ExportWithoutTheFinalVideo_PackagesTheScenesOnly()
-    {
-        var fixture = ReadyFixture("""{"includeFinalVideo":false}""");
-
-        await Approve(fixture);
-
-        var export = WorkflowJson.Read<ExportJobPayload>(fixture.JobRows.Single(x => x.Kind == "export_zip").Payload);
-        export.VideoId.Should().Be(fixture.VideoRows.Single().Id);
-        export.VideoStorageKey.Should().BeNull();
-        export.ThumbnailStorageKey.Should().BeNull();
-        // The scenes are made again from the video's own sources, which were read from its mock-ups.
-        export.Sources.Should().NotBeNull();
-        export.Sources!.Scenes.Should().NotBeEmpty().And.OnlyContain(scene => scene.ImageStorageKey == "private/mockup");
-        export.Manifest.GetProperty("video").ValueKind.Should().Be(JsonValueKind.Null);
-        export.EtsyGuide.Should().NotContain("video/final");
+        fixture.VideoRows.Single().Status.Should().Be(DeferredRender.VideoRendering);
+        fixture.JobRows.Single().Status.Should().Be("queued");
+        DeferredRender.IsWaiting(fixture.NodeRows.Single(x => x.NodeType == "export-zip")).Should().BeTrue();
+        fixture.JobRows.Should().NotContain(x => x.Kind == "export_zip");
     }
 
     [TestMethod]
@@ -318,7 +301,14 @@ public sealed class DeferredRenderTests
         export.Stage.Should().Be("Exporting");
         DeferredRender.IsWaiting(export).Should().BeFalse();
         var exportJob = fixture.JobRows.Single(x => x.Kind == "export_zip");
-        WorkflowJson.Read<ExportJobPayload>(exportJob.Payload).VideoStorageKey.Should().Be(video.StorageKey);
+        var payload = WorkflowJson.Read<ExportJobPayload>(exportJob.Payload);
+        // The package takes the final video at the version just rendered, and nothing to make the scenes again.
+        payload.VideoStorageKey.Should().Be(video.StorageKey);
+        payload.VideoStorageVersion.Should().Be(video.StorageVersion);
+        payload.ThumbnailStorageVersion.Should().Be(video.ThumbnailStorageVersion);
+        payload.Storyboard.Should().BeNull();
+        payload.Sources.Should().BeNull();
+        payload.EtsyGuide.Should().Contain("video/final/video.mp4");
         // Generate Video stays done.
         fixture.NodeRows.Single(x => x.NodeType == "generate-video").Status.Should().Be("succeeded");
     }
