@@ -131,22 +131,13 @@ API returns HTTP 503, including for anonymous requests.
 
 ## Login CAPTCHA
 
-Password sign-in requires a reCAPTCHA Enterprise checkbox after four consecutive invalid
-credential attempts for an email. Redis clears the count when the password is accepted or
-15 minutes after the last invalid attempt. If CAPTCHA verification is unavailable, attempts
-that require it remain blocked.
+Password sign-in requires typing the six characters in a CAPTCHA image after four consecutive
+invalid credential attempts for an email. The API renders the image with a system monospace
+font. The API container includes DejaVu Sans Mono.
 
-Create a checkbox site key for the login domains and restrict the assessment API key to the
-reCAPTCHA Enterprise API. Add `LOGIN_CAPTCHA_PROJECT_ID`, `LOGIN_CAPTCHA_SITE_KEY`, and
-`LOGIN_CAPTCHA_API_KEY` to the `apcs-prod-external` JSON secret before releasing this feature.
-The API verifies tokens for the configured hosts and sends the public site key to the login
-form only when it requests a CAPTCHA.
-
-For local verification, set `Authentication__LoginCaptcha__ProjectId`,
-`Authentication__LoginCaptcha__SiteKey`, and `Authentication__LoginCaptcha__ApiKey` in
-the API's local configuration. Register the local frontend hostname with the checkbox key.
-The API defaults to the hostname in `App__BaseUrl` and accepts a semicolon-delimited
-`Authentication__LoginCaptcha__AllowedHostnames` override.
+Each challenge expires after two minutes. Redis consumes the challenge when the API verifies
+an answer and clears the failure count when the password is accepted or 15 minutes after the
+last invalid attempt. The login and CAPTCHA refresh routes share the auth rate limit.
 
 ## Domain
 

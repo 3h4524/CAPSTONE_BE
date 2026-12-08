@@ -1,4 +1,5 @@
 using APCS.Api.Extensions;
+using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Features.Auth;
 using APCS.Application.Features.Auth.Common;
 using APCS.Application.Features.Auth.Dtos.Request;
@@ -82,6 +83,7 @@ public sealed class AuthController(IAuthService authService) : ControllerBase
     [AllowAnonymous]
     [HttpPost("login")]
     [EnableRateLimiting(ApiRateLimiting.AuthPolicy)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(LoginResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -108,6 +110,20 @@ public sealed class AuthController(IAuthService authService) : ControllerBase
         }
 
         return Ok(result.Value);
+    }
+
+    [AllowAnonymous]
+    [HttpPost("login/captcha")]
+    [EnableRateLimiting(ApiRateLimiting.AuthPolicy)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(LoginCaptchaChallenge), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RefreshLoginCaptcha(
+        RefreshLoginCaptchaRequestDto request, CancellationToken cancellationToken)
+    {
+        var result = await authService.RefreshLoginCaptchaAsync(request, cancellationToken);
+        return result.ToActionResult(this);
     }
 
     /// <summary>

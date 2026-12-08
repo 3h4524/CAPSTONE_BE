@@ -42,7 +42,8 @@ public sealed class AuthService(
     IValidator<AdminVerifyTwoFactorRequestDto> adminVerifyTwoFactorValidator,
     IValidator<AdminResendTwoFactorRequestDto> adminResendTwoFactorValidator,
     ILoginAttemptStore loginAttempts,
-    ILoginCaptchaVerifier captchaVerifier)
+    ILoginCaptchaService loginCaptcha,
+    IValidator<RefreshLoginCaptchaRequestDto> refreshLoginCaptchaValidator)
     : IAuthService
 {
     private const int CaptchaThreshold = 4;
@@ -60,13 +61,9 @@ public sealed class AuthService(
 
         var email = request.Email.Trim().ToLowerInvariant();
         var requiresCaptcha = await loginAttempts.HasReachedLimitAsync(email, CaptchaThreshold, cancellationToken);
-        if (requiresCaptcha)
+        if (requiresCaptcha && await VerifyLoginCaptchaAsync(email, request, cancellationToken) is { } captchaError)
         {
-            var captchaError = await VerifyLoginCaptchaAsync(request.CaptchaToken, cancellationToken);
-            if (captchaError is not null)
-            {
-                return Result.Failure<LoginResponseDto>(captchaError);
-            }
+            return Result.Failure<LoginResponseDto>(captchaError);
         }
 
         var user = await accountService.FindByEmailAsync(email, cancellationToken);
@@ -127,25 +124,39 @@ public sealed class AuthService(
         return await IssueSessionAsync(user, roles, request.Context, cancellationToken);
     }
 
-    private async Task<Error?> VerifyLoginCaptchaAsync(string? token, CancellationToken cancellationToken)
+    public async Task<Result<LoginCaptchaChallenge>> RefreshLoginCaptchaAsync(
+        RefreshLoginCaptchaRequestDto request,
+        CancellationToken cancellationToken = default)
     {
-        if (captchaVerifier.SiteKey is not { } siteKey)
+        var validation = await refreshLoginCaptchaValidator.ValidateAsync(request, cancellationToken);
+        if (!validation.IsValid)
         {
-            return AuthErrors.CaptchaUnavailable();
+            return Result.Failure<LoginCaptchaChallenge>(validation.ToValidationError());
         }
 
-        if (string.IsNullOrWhiteSpace(token))
+        var email = request.Email.Trim().ToLowerInvariant();
+        if (!await loginAttempts.HasReachedLimitAsync(email, CaptchaThreshold, cancellationToken))
         {
-            return AuthErrors.CaptchaRequired(siteKey);
+            return Result.Failure<LoginCaptchaChallenge>(AuthErrors.CaptchaNotRequired());
         }
 
-        var result = await captchaVerifier.VerifyAsync(token, cancellationToken);
-        return result switch
+        return Result.Success(await loginCaptcha.CreateAsync(email, cancellationToken));
+    }
+
+    private async Task<Error?> VerifyLoginCaptchaAsync(
+        string email, LoginRequestDto request, CancellationToken cancellationToken)
+    {
+        if (request.CaptchaId is not { } id || id == Guid.Empty || string.IsNullOrWhiteSpace(request.CaptchaAnswer))
         {
-            LoginCaptchaResult.Valid => null,
-            LoginCaptchaResult.Invalid => AuthErrors.CaptchaInvalid(siteKey),
-            _ => AuthErrors.CaptchaUnavailable()
-        };
+            return AuthErrors.CaptchaRequired(await loginCaptcha.CreateAsync(email, cancellationToken));
+        }
+
+        if (!await loginCaptcha.VerifyAsync(email, id, request.CaptchaAnswer, cancellationToken))
+        {
+            return AuthErrors.CaptchaInvalid(await loginCaptcha.CreateAsync(email, cancellationToken));
+        }
+
+        return null;
     }
 
     private async Task<Result<LoginResponseDto>> RecordFailedLoginAsync(
@@ -154,15 +165,15 @@ public sealed class AuthService(
         CancellationToken cancellationToken)
     {
         var limitReached = await loginAttempts.RecordFailureAsync(email, CaptchaThreshold, cancellationToken);
-        var error = AuthErrors.InvalidCredentials();
-        if (limitReached && !captchaVerified)
+        if (!limitReached)
         {
-            error = captchaVerifier.SiteKey is { } siteKey
-                ? AuthErrors.CaptchaRequired(siteKey)
-                : AuthErrors.CaptchaUnavailable();
+            return Result.Failure<LoginResponseDto>(AuthErrors.InvalidCredentials());
         }
 
-        return Result.Failure<LoginResponseDto>(error);
+        var nextChallenge = await loginCaptcha.CreateAsync(email, cancellationToken);
+        return Result.Failure<LoginResponseDto>(captchaVerified
+            ? AuthErrors.InvalidCredentials(nextChallenge)
+            : AuthErrors.CaptchaRequired(nextChallenge));
     }
 
     /// <inheritdoc />

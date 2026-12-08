@@ -27,7 +27,7 @@ public static class ErrorCodes
     public const string InvalidCredentials = "auth.invalid_credentials";
     public const string LoginCaptchaRequired = "auth.login_captcha_required";
     public const string LoginCaptchaInvalid = "auth.login_captcha_invalid";
-    public const string LoginCaptchaUnavailable = "auth.login_captcha_unavailable";
+    public const string LoginCaptchaNotRequired = "auth.login_captcha_not_required";
     public const string GoogleTokenInvalid = "auth.google_token_invalid";
     public const string GoogleEmailNotVerified = "auth.google_email_not_verified";
     public const string AdminTwoFactorInvalid = "auth.admin_2fa_invalid";

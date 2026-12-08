@@ -144,7 +144,7 @@ internal static class AuthTestData
         IValidator<AdminVerifyTwoFactorRequestDto>? adminVerifyTwoFactorValidator = null,
         IValidator<AdminResendTwoFactorRequestDto>? adminResendTwoFactorValidator = null,
         Mock<ILoginAttemptStore>? loginAttempts = null,
-        Mock<ILoginCaptchaVerifier>? captchaVerifier = null) =>
+        Mock<ILoginCaptchaService>? loginCaptcha = null) =>
         new(
             (accountService ?? new Mock<IAccountService>()).Object,
             (unitOfWork ?? new Mock<IUnitOfWork>()).Object,
@@ -168,5 +168,6 @@ internal static class AuthTestData
             adminVerifyTwoFactorValidator ?? CreatePassingValidator<AdminVerifyTwoFactorRequestDto>().Object,
             adminResendTwoFactorValidator ?? CreatePassingValidator<AdminResendTwoFactorRequestDto>().Object,
             (loginAttempts ?? new Mock<ILoginAttemptStore>()).Object,
-            (captchaVerifier ?? new Mock<ILoginCaptchaVerifier>()).Object);
+            (loginCaptcha ?? new Mock<ILoginCaptchaService>()).Object,
+            CreatePassingValidator<RefreshLoginCaptchaRequestDto>().Object);
 }

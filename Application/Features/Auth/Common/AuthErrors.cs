@@ -1,3 +1,4 @@
+using APCS.Application.Abstractions.Authentication;
 using APCS.Common.Constants;
 using APCS.Common.Models;
 
@@ -8,20 +9,23 @@ namespace APCS.Application.Features.Auth.Common;
 /// </summary>
 internal static class AuthErrors
 {
-    public static Error InvalidCredentials() =>
-        Error.Unauthorized(ErrorCodes.InvalidCredentials, "Email or password is incorrect.");
+    public static Error InvalidCredentials(LoginCaptchaChallenge? challenge = null) =>
+        new(ErrorCodes.InvalidCredentials, "Email or password is incorrect.", ErrorType.Unauthorized,
+            challenge is null ? null : CaptchaDetails(challenge));
 
-    public static Error CaptchaRequired(string siteKey) =>
-        CaptchaChallenge(ErrorCodes.LoginCaptchaRequired, "Complete the CAPTCHA to continue signing in.", siteKey);
+    public static Error CaptchaRequired(LoginCaptchaChallenge challenge) =>
+        new(ErrorCodes.LoginCaptchaRequired, "Enter the code shown in the image to continue signing in.",
+            ErrorType.Forbidden, CaptchaDetails(challenge));
 
-    public static Error CaptchaInvalid(string siteKey) =>
-        CaptchaChallenge(ErrorCodes.LoginCaptchaInvalid, "The CAPTCHA is invalid or expired. Please try again.", siteKey);
+    public static Error CaptchaInvalid(LoginCaptchaChallenge challenge) =>
+        new(ErrorCodes.LoginCaptchaInvalid, "The CAPTCHA code is incorrect or expired. Enter the new code.",
+            ErrorType.Forbidden, CaptchaDetails(challenge));
 
-    public static Error CaptchaUnavailable() =>
-        Error.Failure(ErrorCodes.LoginCaptchaUnavailable, "The CAPTCHA could not be verified right now. Try again later.");
+    public static Error CaptchaNotRequired() =>
+        Error.Conflict(ErrorCodes.LoginCaptchaNotRequired, "This sign-in attempt does not require a CAPTCHA.");
 
-    private static Error CaptchaChallenge(string code, string message, string siteKey) =>
-        new(code, message, ErrorType.Forbidden, new Dictionary<string, string[]> { ["captchaSiteKey"] = [siteKey] });
+    private static Dictionary<string, string[]> CaptchaDetails(LoginCaptchaChallenge challenge) =>
+        new() { ["captchaId"] = [challenge.Id.ToString()], ["captchaImage"] = [challenge.Image] };
 
     public static Error EmailNotVerified() =>
         Error.Forbidden(
