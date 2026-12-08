@@ -3,11 +3,7 @@ using System.Text;
 using APCS.Application.Abstractions.Authentication;
 using APCS.Infrastructure.Options;
 using Microsoft.Extensions.Options;
-using SixLabors.Fonts;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Drawing.Processing;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using SkiaSharp;
 using StackExchange.Redis;
 
 namespace APCS.Infrastructure.Services;
@@ -19,7 +15,8 @@ public sealed class RedisLoginCaptchaService(
     private const string Alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
     private const int CodeLength = 6;
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(2);
-    private static readonly Lazy<Font> CaptchaFont = new(CreateFont);
+    private static readonly Lazy<SKTypeface> CaptchaTypeface = new(() =>
+        SKTypeface.FromFamilyName("monospace", SKFontStyle.Bold));
 
     public async Task<LoginCaptchaChallenge> CreateAsync(string email, CancellationToken cancellationToken)
     {
@@ -55,39 +52,25 @@ public sealed class RedisLoginCaptchaService(
     {
         const int width = 226;
         const int height = 72;
-        using var image = new Image<Rgba32>(width, height, Color.ParseHex("#F4F6FA"));
-        image.Mutate(context =>
+        using var surface = SKSurface.Create(new SKImageInfo(width, height));
+        var canvas = surface.Canvas;
+        canvas.Clear(new SKColor(0xF4, 0xF6, 0xFA));
+        using var lines = new SKPaint { Color = new SKColor(0xC1, 0xC9, 0xD7), IsAntialias = true, StrokeWidth = 1.3f };
+        for (var line = 0; line < 4; line++)
         {
-            for (var line = 0; line < 4; line++)
-            {
-                context.DrawLine(Color.ParseHex("#C1C9D7"), 1.3f,
-                    new PointF(0, RandomNumberGenerator.GetInt32(height)),
-                    new PointF(width, RandomNumberGenerator.GetInt32(height)));
-            }
-
-            for (var index = 0; index < answer.Length; index++)
-            {
-                var position = new PointF(16 + index * 34, RandomNumberGenerator.GetInt32(10, 24));
-                context.DrawText(answer[index].ToString(), CaptchaFont.Value, Color.ParseHex("#22334E"), position);
-            }
-        });
-
-        using var stream = new MemoryStream();
-        image.SaveAsPng(stream);
-        return stream.ToArray();
-    }
-
-    private static Font CreateFont()
-    {
-        string[] families = ["DejaVu Sans Mono", "Consolas", "Menlo"];
-        foreach (var family in families)
-        {
-            if (SystemFonts.TryGet(family, out var match))
-            {
-                return match.CreateFont(34, FontStyle.Bold);
-            }
+            canvas.DrawLine(0, RandomNumberGenerator.GetInt32(height), width, RandomNumberGenerator.GetInt32(height), lines);
         }
 
-        throw new InvalidOperationException("A system monospace font is required to render the login CAPTCHA.");
+        using var font = new SKFont(CaptchaTypeface.Value, 34);
+        using var text = new SKPaint { Color = new SKColor(0x22, 0x33, 0x4E), IsAntialias = true };
+        for (var index = 0; index < answer.Length; index++)
+        {
+            canvas.DrawText(answer[index].ToString(), 16 + index * 34,
+                RandomNumberGenerator.GetInt32(42, 56), SKTextAlign.Left, font, text);
+        }
+
+        using var image = surface.Snapshot();
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
     }
 }

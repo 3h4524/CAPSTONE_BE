@@ -6,6 +6,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Options;
 using Moq;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.PixelFormats;
 using StackExchange.Redis;
 
 namespace APCS.Infrastructure.UnitTests.Services;
@@ -26,9 +27,12 @@ public sealed class RedisLoginCaptchaServiceTests
         var challenge = await CreateService(database).CreateAsync(Email, CancellationToken.None);
 
         challenge.Id.Should().NotBeEmpty();
-        var dimensions = Image.Identify(Convert.FromBase64String(challenge.Image));
-        dimensions.Width.Should().Be(226);
-        dimensions.Height.Should().Be(72);
+        using var image = Image.Load<Rgba32>(Convert.FromBase64String(challenge.Image));
+        image.Width.Should().Be(226);
+        image.Height.Should().Be(72);
+        var pixels = new Rgba32[image.Width * image.Height];
+        image.CopyPixelDataTo(pixels);
+        pixels.Should().Contain(pixel => pixel.B < 100);
         database.Verify(candidate => candidate.StringSetAsync(Key(Email, challenge.Id),
             It.Is<RedisValue>(value => ((byte[]?)value)!.Length == 32),
             TimeSpan.FromMinutes(2), false, When.Always, CommandFlags.None), Times.Once);
