@@ -129,6 +129,16 @@ consumes tokens when every applicable bucket has one available.
 An empty bucket returns HTTP 429 with `Retry-After`. If Redis cannot process the limit check, the
 API returns HTTP 503, including for anonymous requests.
 
+## Login CAPTCHA
+
+Password sign-in requires typing the six characters in a CAPTCHA image after four consecutive
+invalid credential attempts for an email. The API renders the image with a system monospace
+font. The API container includes DejaVu Sans Mono.
+
+Each challenge expires after two minutes. Redis consumes the challenge when the API verifies
+an answer and clears the failure count when the password is accepted or 15 minutes after the
+last invalid attempt. The login and CAPTCHA refresh routes share the auth rate limit.
+
 ## Domain
 
 `APP_DOMAIN` in `deploy/env/common.env` and the URLs in the frontend's `deploy/fe.build.env` are the

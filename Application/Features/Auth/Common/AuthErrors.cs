@@ -1,3 +1,4 @@
+using APCS.Application.Abstractions.Authentication;
 using APCS.Common.Constants;
 using APCS.Common.Models;
 
@@ -8,8 +9,23 @@ namespace APCS.Application.Features.Auth.Common;
 /// </summary>
 internal static class AuthErrors
 {
-    public static Error InvalidCredentials() =>
-        Error.Unauthorized(ErrorCodes.InvalidCredentials, "Email or password is incorrect.");
+    public static Error InvalidCredentials(LoginCaptchaChallenge? challenge = null) =>
+        new(ErrorCodes.InvalidCredentials, "Email or password is incorrect.", ErrorType.Unauthorized,
+            challenge is null ? null : CaptchaDetails(challenge));
+
+    public static Error CaptchaRequired(LoginCaptchaChallenge challenge) =>
+        new(ErrorCodes.LoginCaptchaRequired, "Enter the code shown in the image to continue signing in.",
+            ErrorType.Forbidden, CaptchaDetails(challenge));
+
+    public static Error CaptchaInvalid(LoginCaptchaChallenge challenge) =>
+        new(ErrorCodes.LoginCaptchaInvalid, "The CAPTCHA code is incorrect or expired. Enter the new code.",
+            ErrorType.Forbidden, CaptchaDetails(challenge));
+
+    public static Error CaptchaNotRequired() =>
+        Error.Conflict(ErrorCodes.LoginCaptchaNotRequired, "This sign-in attempt does not require a CAPTCHA.");
+
+    private static Dictionary<string, string[]> CaptchaDetails(LoginCaptchaChallenge challenge) =>
+        new() { ["captchaId"] = [challenge.Id.ToString()], ["captchaImage"] = [challenge.Image] };
 
     public static Error EmailNotVerified() =>
         Error.Forbidden(
