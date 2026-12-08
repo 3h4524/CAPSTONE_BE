@@ -21,5 +21,8 @@ public sealed class LoginValidator : AbstractValidator<LoginRequestDto>
         RuleFor(request => request.Password)
             .NotEmpty()
             .MaximumLength(128);
+
+        RuleFor(request => request.CaptchaToken)
+            .MaximumLength(16384);
     }
 }

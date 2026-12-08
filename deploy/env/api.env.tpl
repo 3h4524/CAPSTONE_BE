@@ -33,6 +33,10 @@ MediaQueue__RedisConnectionString=redis-media:6379,password=${REDIS_MEDIA_PASSWO
 MediaQueue__Stream=apcs:prod:media:jobs
 
 Authentication__Google__ClientId=${GOOGLE_CLIENT_ID}
+Authentication__LoginCaptcha__ProjectId=${LOGIN_CAPTCHA_PROJECT_ID}
+Authentication__LoginCaptcha__SiteKey=${LOGIN_CAPTCHA_SITE_KEY}
+Authentication__LoginCaptcha__ApiKey=${LOGIN_CAPTCHA_API_KEY}
+Authentication__LoginCaptcha__AllowedHostnames=${APP_DOMAIN};e2e.${APP_DOMAIN}
 
 Smtp__Host=${SMTP_HOST}
 Smtp__Port=587

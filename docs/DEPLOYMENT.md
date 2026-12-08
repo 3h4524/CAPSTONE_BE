@@ -129,6 +129,25 @@ consumes tokens when every applicable bucket has one available.
 An empty bucket returns HTTP 429 with `Retry-After`. If Redis cannot process the limit check, the
 API returns HTTP 503, including for anonymous requests.
 
+## Login CAPTCHA
+
+Password sign-in requires a reCAPTCHA Enterprise checkbox after four consecutive invalid
+credential attempts for an email. Redis clears the count when the password is accepted or
+15 minutes after the last invalid attempt. If CAPTCHA verification is unavailable, attempts
+that require it remain blocked.
+
+Create a checkbox site key for the login domains and restrict the assessment API key to the
+reCAPTCHA Enterprise API. Add `LOGIN_CAPTCHA_PROJECT_ID`, `LOGIN_CAPTCHA_SITE_KEY`, and
+`LOGIN_CAPTCHA_API_KEY` to the `apcs-prod-external` JSON secret before releasing this feature.
+The API verifies tokens for the configured hosts and sends the public site key to the login
+form only when it requests a CAPTCHA.
+
+For local verification, set `Authentication__LoginCaptcha__ProjectId`,
+`Authentication__LoginCaptcha__SiteKey`, and `Authentication__LoginCaptcha__ApiKey` in
+the API's local configuration. Register the local frontend hostname with the checkbox key.
+The API defaults to the hostname in `App__BaseUrl` and accepts a semicolon-delimited
+`Authentication__LoginCaptcha__AllowedHostnames` override.
+
 ## Domain
 
 `APP_DOMAIN` in `deploy/env/common.env` and the URLs in the frontend's `deploy/fe.build.env` are the

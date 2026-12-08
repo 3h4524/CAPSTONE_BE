@@ -79,6 +79,84 @@ public sealed class LoginTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task LoginAsync_OnFourthFailure_RequiresCaptchaForKnownAndUnknownEmails(bool hasAccount)
+    {
+        var account = new Mock<IAccountService>();
+        account.Setup(service => service.FindByEmailAsync("seller@example.com", CancellationToken.None))
+            .ReturnsAsync(hasAccount ? AuthTestData.ActiveUser : null);
+        var attempts = new Mock<ILoginAttemptStore>();
+        attempts.SetupSequence(store => store.RecordFailureAsync("seller@example.com", 4, CancellationToken.None))
+            .ReturnsAsync(false)
+            .ReturnsAsync(false)
+            .ReturnsAsync(false)
+            .ReturnsAsync(true);
+        var captcha = new Mock<ILoginCaptchaVerifier>();
+        captcha.SetupGet(verifier => verifier.SiteKey).Returns("site-key");
+        var service = AuthTestData.CreateService(account, loginAttempts: attempts, captchaVerifier: captcha);
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var failure = await service.LoginAsync(CreateRequest());
+            failure.Error.Code.Should().Be(ErrorCodes.InvalidCredentials);
+        }
+
+        var result = await service.LoginAsync(CreateRequest());
+
+        result.Error.Code.Should().Be(ErrorCodes.LoginCaptchaRequired);
+        result.Error.Details!["captchaSiteKey"].Should().Equal("site-key");
+        captcha.Verify(verifier => verifier.VerifyAsync(It.IsAny<string>(), CancellationToken.None), Times.Never);
+    }
+
+    [TestMethod]
+    [DataRow(null, LoginCaptchaResult.Invalid, ErrorCodes.LoginCaptchaRequired)]
+    [DataRow("invalid-token", LoginCaptchaResult.Invalid, ErrorCodes.LoginCaptchaInvalid)]
+    [DataRow("valid-looking-token", LoginCaptchaResult.Unavailable, ErrorCodes.LoginCaptchaUnavailable)]
+    public async Task LoginAsync_WhenCaptchaIsNotVerified_DoesNotCheckPassword(
+        string? token, LoginCaptchaResult verification, string expectedCode)
+    {
+        var account = CreateAccountWithUser(AuthTestData.ActiveUser);
+        var attempts = new Mock<ILoginAttemptStore>();
+        attempts.Setup(store => store.HasReachedLimitAsync("seller@example.com", 4, CancellationToken.None))
+            .ReturnsAsync(true);
+        var captcha = new Mock<ILoginCaptchaVerifier>();
+        captcha.SetupGet(verifier => verifier.SiteKey).Returns("site-key");
+        captcha.Setup(verifier => verifier.VerifyAsync(It.IsAny<string>(), CancellationToken.None))
+            .ReturnsAsync(verification);
+
+        var result = await AuthTestData.CreateService(account, loginAttempts: attempts, captchaVerifier: captcha)
+            .LoginAsync(CreateRequest() with { CaptchaToken = token });
+
+        result.Error.Code.Should().Be(expectedCode);
+        account.VerifyNoOtherCalls();
+        attempts.Verify(store => store.RecordFailureAsync(It.IsAny<string>(), It.IsAny<int>(), CancellationToken.None), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task LoginAsync_WhenCaptchaPassesButPasswordIsWrong_KeepsCaptchaRequired()
+    {
+        var account = CreateAccountWithUser(AuthTestData.ActiveUser);
+        var attempts = new Mock<ILoginAttemptStore>();
+        attempts.Setup(store => store.HasReachedLimitAsync("seller@example.com", 4, CancellationToken.None))
+            .ReturnsAsync(true);
+        attempts.Setup(store => store.RecordFailureAsync("seller@example.com", 4, CancellationToken.None))
+            .ReturnsAsync(true);
+        var captcha = new Mock<ILoginCaptchaVerifier>();
+        captcha.SetupGet(verifier => verifier.SiteKey).Returns("site-key");
+        captcha.Setup(verifier => verifier.VerifyAsync("captcha-token", CancellationToken.None))
+            .ReturnsAsync(LoginCaptchaResult.Valid);
+        var service = AuthTestData.CreateService(account, loginAttempts: attempts, captchaVerifier: captcha);
+
+        var result = await service.LoginAsync(CreateRequest() with { CaptchaToken = "captcha-token" });
+        var withoutCaptcha = await service.LoginAsync(CreateRequest());
+
+        result.Error.Code.Should().Be(ErrorCodes.InvalidCredentials);
+        withoutCaptcha.Error.Code.Should().Be(ErrorCodes.LoginCaptchaRequired);
+        attempts.Verify(store => store.ClearAsync(It.IsAny<string>(), CancellationToken.None), Times.Never);
+    }
+
+    [TestMethod]
     public async Task LoginAsync_WithValidCredentials_PersistsSessionAndTouchesLastLogin()
     {
         var cancellationToken = new CancellationTokenSource().Token;
@@ -99,9 +177,17 @@ public sealed class LoginTests
             .Callback<RefreshTokenEntity, bool, CancellationToken>((token, _, _) => savedToken = token)
             .Returns(Task.CompletedTask);
         var jwtService = AuthTestData.CreateJwtService();
+        var attempts = new Mock<ILoginAttemptStore>();
+        attempts.Setup(store => store.HasReachedLimitAsync("seller@example.com", 4, cancellationToken))
+            .ReturnsAsync(true);
+        var captcha = new Mock<ILoginCaptchaVerifier>();
+        captcha.SetupGet(verifier => verifier.SiteKey).Returns("site-key");
+        captcha.Setup(verifier => verifier.VerifyAsync("captcha-token", cancellationToken))
+            .ReturnsAsync(LoginCaptchaResult.Valid);
 
-        var result = await AuthTestData.CreateService(account, unitOfWork, repository, jwtService)
-            .LoginAsync(new LoginRequestDto(" Seller@Example.com ", "Password1"), cancellationToken);
+        var result = await AuthTestData.CreateService(account, unitOfWork, repository, jwtService,
+                loginAttempts: attempts, captchaVerifier: captcha)
+            .LoginAsync(new LoginRequestDto(" Seller@Example.com ", "Password1", CaptchaToken: "captcha-token"), cancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         result.Value.AccessToken.Should().Be("access-token");
@@ -117,6 +203,7 @@ public sealed class LoginTests
             AuthTestData.ActiveUser.Email,
             AuthTestData.Roles), Times.Once);
         unitOfWork.Verify(context => context.SaveChangesAsync(cancellationToken), Times.Once);
+        attempts.Verify(store => store.ClearAsync("seller@example.com", cancellationToken), Times.Once);
     }
 
     [TestMethod]
