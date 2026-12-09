@@ -20,31 +20,34 @@ public sealed class RedisLoginAttemptStore(
         return failures
         """;
 
-    public async Task<bool> HasReachedLimitAsync(string email, int limit, CancellationToken cancellationToken)
+    public async Task<bool> HasReachedLimitAsync(string email, string? ipAddress, int limit, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var failures = await redis.GetDatabase().StringGetAsync(Key(email)).WaitAsync(cancellationToken);
+        var failures = await redis.GetDatabase().StringGetAsync(Key(email, ipAddress)).WaitAsync(cancellationToken);
         return (long?)failures >= limit;
     }
 
-    public async Task<bool> RecordFailureAsync(string email, int limit, CancellationToken cancellationToken)
+    public async Task<bool> RecordFailureAsync(string email, string? ipAddress, int limit, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var failures = await redis.GetDatabase()
-            .ScriptEvaluateAsync(IncrementWithExpiry, [Key(email)], [limit, FailureLifetimeSeconds])
+            .ScriptEvaluateAsync(IncrementWithExpiry, [Key(email, ipAddress)], [limit, FailureLifetimeSeconds])
             .WaitAsync(cancellationToken);
         return (long)failures >= limit;
     }
 
-    public async Task ClearAsync(string email, CancellationToken cancellationToken)
+    public async Task ClearAsync(string email, string? ipAddress, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        await redis.GetDatabase().KeyDeleteAsync(Key(email)).WaitAsync(cancellationToken);
+        await redis.GetDatabase().KeyDeleteAsync(Key(email, ipAddress)).WaitAsync(cancellationToken);
     }
 
-    private RedisKey Key(string email)
+    private RedisKey Key(string email, string? ipAddress)
     {
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(email)));
+        var subject = string.IsNullOrWhiteSpace(ipAddress)
+            ? email
+            : $"{email}|{ipAddress.Trim().ToLowerInvariant()}";
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(subject)));
         return $"{options.Value.InstanceName}auth:login-failures:{hash}";
     }
 }
