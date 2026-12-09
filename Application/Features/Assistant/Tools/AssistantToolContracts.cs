@@ -114,4 +114,9 @@ public static class AssistantToolSchemas
         arguments.ValueKind == JsonValueKind.Object
         && arguments.TryGetProperty(MoreRequestsProperty, out var value)
         && value.ValueKind == JsonValueKind.True;
+
+    public static bool DeclaresDone(JsonElement arguments) =>
+        arguments.ValueKind == JsonValueKind.Object
+        && arguments.TryGetProperty(MoreRequestsProperty, out var value)
+        && value.ValueKind == JsonValueKind.False;
 }
