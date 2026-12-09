@@ -43,6 +43,9 @@ public interface ISystemApiKeyPool
     /// </summary>
     Task<int?> RequestsAtOnceTodayAsync(string provider, CancellationToken cancellationToken = default);
 
+    /// <summary>Whether an active key was refused by the provider today.</summary>
+    Task<bool> HasRefusedKeyTodayAsync(string provider, CancellationToken cancellationToken = default);
+
     /// <summary>Reads the keys and limits again soon: an Admin changed them on this server.</summary>
     void Invalidate();
 

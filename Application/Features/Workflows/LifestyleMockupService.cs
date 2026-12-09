@@ -271,7 +271,7 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
         try
         {
             generated = platform
-                ? await systemKeys!.GenerateImageAsync(images.Provider, ownKey, Compose, ct)
+                ? await systemKeys!.GenerateImageAsync(images.Provider, ownKey, Compose, ct, !systemOnly)
                 : await Compose(ownKey!);
         }
         catch (Exception error) when (error is HttpRequestException or InvalidOperationException)
@@ -289,7 +289,7 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
             logger.LogWarning("Lifestyle image for product {ProductId} was not generated: {Reason}", productId, generated.ErrorMessage);
             // Every platform key was used up or refused, and the Seller has no key of their own to go on with.
             if (platform && ownKey is null && generated.StopsJob)
-                return Result.Failure<MockupResponse>(SystemKeysUsedUp(images.Provider));
+                return Result.Failure<MockupResponse>(Error.Failure("SystemImageKeysUsedUp", generated.ErrorMessage ?? "The platform's image service is unavailable. Contact support."));
             return Result.Failure<MockupResponse>(generated.IsBlocked
                 ? Error.Validation($"{name} declined to edit this photo. Use a different photo.")
                 : Error.Failure("LifestyleGenerationFailed", $"{name} could not generate the lifestyle image. Try again."));
@@ -394,9 +394,6 @@ public sealed class LifestyleMockupService(ICurrentUser user, IRepository<Produc
     // Whether the Seller's plan has their images made on the platform's keys, and the platform has keys for the provider.
     private async Task<bool> PlatformKeysAsync(Guid userId, string provider, CancellationToken ct) =>
         systemKeys?.HasKeys(provider) == true && (await entitlements.GetAsync(userId, ct)).IsEnabled(PlanFeatures.SystemImageKeys);
-
-    internal static Error SystemKeysUsedUp(string provider) =>
-        Error.Failure("SystemImageKeysUsedUp", SystemApiKeyPoolExtensions.UsedUpMessage(provider));
 
     private static string MimeType(byte[] bytes) => bytes[0] == 0xff ? "image/jpeg" : bytes[0] == 137 ? "image/png" : "image/webp";
     private static Error Missing() => Error.NotFound("MockupNotFound", "Product or mockup not found.");

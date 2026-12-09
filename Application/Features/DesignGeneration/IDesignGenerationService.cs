@@ -32,7 +32,7 @@ public interface IDesignGenerationService
     /// Re-queues only the failed products of a finished job (SRS 3.4.10 "Retry failed products"). Each
     /// retry consumes image-generation quota again.
     /// </summary>
-    Task<Result<StartGenerationResponseDto>> RetryFailedAsync(Guid batchJobId, CancellationToken cancellationToken = default);
+    Task<Result<StartGenerationResponseDto>> RetryFailedAsync(Guid batchJobId, bool useOwnKey = false, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Generates one product of a finished job again, after saving the Seller's changes to its own image prompt and

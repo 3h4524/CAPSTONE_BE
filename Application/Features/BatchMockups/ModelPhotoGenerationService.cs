@@ -129,7 +129,7 @@ public sealed class ModelPhotoGenerationService(
             // Every platform key was used up or refused, and the caller has no key of their own to go on with.
             if (platform && noOwnKey && generated.StopsJob)
                 return Result.Failure<MockupTemplateResponseDto>(
-                    Error.Failure("SystemImageKeysUsedUp", SystemApiKeyPoolExtensions.UsedUpMessage(ImageGenerationProviders.Ideogram)));
+                    Error.Failure("SystemImageKeysUsedUp", generated.ErrorMessage ?? "The platform's image service is unavailable. Contact support."));
             return Result.Failure<MockupTemplateResponseDto>(generated.IsBlocked
                 ? Error.Validation("Ideogram declined to make this photo. Try again, or choose other people.")
                 : Failed());
