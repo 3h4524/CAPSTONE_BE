@@ -280,6 +280,23 @@ public sealed class WorkflowGraphValidatorTests
         _validator.Validate(definition)!.Message.Should().Be("Invalid node configuration.");
     }
 
+    [TestMethod]
+    public void Validate_ProductInputWithEmptyIds_AsksToSelectBatchAndProduct()
+    {
+        var definition = WorkflowTestData.Definition(new WorkflowTestData().AddProduct());
+        definition = definition with { Nodes = definition.Nodes.Select(x => x.Type == "product-input" ? x with { Config = JsonSerializer.SerializeToElement(new { batchId = "", productId = "" }) } : x).ToArray() };
+
+        _validator.Validate(definition)!.Message.Should().Be("Select a batch and one product.");
+    }
+
+    [TestMethod]
+    public void Validate_PublishEtsyWithoutSettings_AsksToSetAPrice()
+    {
+        var definition = WithPublish(WorkflowTestData.Definition(new WorkflowTestData().AddProduct()), ("publish-etsy", new { }));
+
+        _validator.Validate(definition)!.Message.Should().Be("Publish to Etsy: set a price.");
+    }
+
     // Places the design steps in a line between Product Input (node-0) and Apply Mockup (node-1).
     private static WorkflowDefinition WithDesignSteps(WorkflowDefinition definition, params string[] types)
     {

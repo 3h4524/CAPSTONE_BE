@@ -65,6 +65,19 @@ public sealed class EditWorkflowCanvasToolTests
     }
 
     [TestMethod]
+    public async Task ExecuteAsync_RemoveNode_CarriesTheRemovedStepsLabel()
+    {
+        var args = """{"operations":[{"op":"remove_node","nodeId":"a"}]}""";
+
+        var outcome = await Tool().ExecuteAsync(Context(), AssistantTestSupport.Json(args), default);
+
+        outcome.Succeeded.Should().BeTrue();
+        var operation = outcome.Events.Single().Data.Should().BeOfType<AssistantClientActionData>().Subject.Payload.GetProperty("operations")[0];
+        operation.GetProperty("op").GetString().Should().Be("remove_node");
+        operation.GetProperty("label").GetString().Should().Be("Input");
+    }
+
+    [TestMethod]
     public async Task ExecuteAsync_WithMoveNode_EmitsClientActionWithCoordinates()
     {
         var args = """{"operations":[{"op":"move_node","nodeId":"a","x":120,"y":240}]}""";

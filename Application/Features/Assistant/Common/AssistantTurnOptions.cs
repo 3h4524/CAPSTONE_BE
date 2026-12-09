@@ -9,7 +9,7 @@ public sealed class AssistantTurnOptions
     private static readonly TimeSpan StaleGrace = TimeSpan.FromMinutes(1);
 
     [Range(10, 1800)]
-    public int TurnTimeoutSeconds { get; set; } = 180;
+    public int TurnTimeoutSeconds { get; set; } = 300;
 
     public TimeSpan TurnTimeout => TimeSpan.FromSeconds(TurnTimeoutSeconds);
 
