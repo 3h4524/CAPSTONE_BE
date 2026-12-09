@@ -217,7 +217,7 @@ public sealed class DesignGenerationService(
         return Result.Success(new StartGenerationResponseDto(job.Id, rows.Count, job.Status));
     }
 
-    public async Task<Result<StartGenerationResponseDto>> RetryFailedAsync(Guid batchJobId, CancellationToken cancellationToken = default)
+    public async Task<Result<StartGenerationResponseDto>> RetryFailedAsync(Guid batchJobId, CancellationToken cancellationToken = default, bool useOwnKey = false)
     {
         if (currentUser.TryGetUserId() is not Guid userId)
             return Result.Failure<StartGenerationResponseDto>(DesignGenerationErrors.Unauthenticated("retry"));
@@ -260,7 +260,15 @@ public sealed class DesignGenerationService(
         // BR51: a valid, connected key for the job's image provider must still exist (or the plan's platform keys).
         var imageProvider = ReadImageProvider(job.Config);
         var (variationCount, _) = ReadConfig(job.Config);
-        var keyError = await CheckImageKeyAsync(userId, imageProvider, failedRows.Count * variationCount, now, cancellationToken);
+        if (useOwnKey)
+        {
+            if ((await entitlements.GetAsync(userId, cancellationToken)).UsesOnlySystemKeys)
+                return Result.Failure<StartGenerationResponseDto>(Error.Forbidden("OwnImageKeyNotAllowed", "Your plan uses platform image keys only."));
+            var keys = await apiKeys.ListOwnedAsync(userId, cancellationToken);
+            if (!keys.Any(key => IsUsableKey(key, imageProvider, now)))
+                return Result.Failure<StartGenerationResponseDto>(DesignGenerationErrors.MissingApiKey(imageProvider));
+        }
+        var keyError = useOwnKey ? null : await CheckImageKeyAsync(userId, imageProvider, failedRows.Count * variationCount, now, cancellationToken);
         if (keyError is not null) return Result.Failure<StartGenerationResponseDto>(keyError);
 
         // A retry is held to the plan in effect now, which may have changed since the first run.
@@ -293,6 +301,7 @@ public sealed class DesignGenerationService(
         job.FailedProducts = failedRowCount - failedRows.Count;
         job.ProgressPercentage = total > 0 ? Math.Round(100m * job.ProcessedProducts.Value / total, 0) : 0;
         job.Status = BatchJobStatuses.Queued;
+        job.Config = SetOwnKeyRetry(job.Config, useOwnKey);
         job.CompletedAt = null;
         job.UpdatedAt = now;
         await batchJobs.UpdateAsync(job, cancellationToken: cancellationToken);
@@ -538,12 +547,12 @@ public sealed class DesignGenerationService(
             await FailJobAsync(job.Id, $"Image generation with {ImageGenerationProviders.Label(providerName)} is not available.", cancellationToken);
             return;
         }
-        // On a plan with the platform's keys the images are made on those; the Seller's own key, when they have one that
-        // works, takes over once the platform's are used up for the day.
+        // Platform-key jobs never charge the seller's key without an explicit retry on that key.
         var useSystemKeys = await UsesSystemKeysAsync(job.UserId, providerName, cancellationToken);
         var systemOnly = (await entitlements.GetAsync(job.UserId, cancellationToken))?.UsesOnlySystemKeys == true;
+        if (!systemOnly && ReadOwnKeyRetry(job.Config)) useSystemKeys = false;
         var providerKey = systemOnly ? null : (await apiKeys.ListOwnedAsync(job.UserId, cancellationToken)).FirstOrDefault(key =>
-            string.Equals(key.ServiceProvider, providerName, StringComparison.OrdinalIgnoreCase) && key.IsActive == true);
+            IsUsableKey(key, providerName, timeProvider.GetUtcNow().UtcDateTime));
         if (providerKey is null && !useSystemKeys)
         {
             // Defensive only: StartAsync already required a valid key moments earlier. The job is failed rather
@@ -614,7 +623,7 @@ public sealed class DesignGenerationService(
 
         // Images are mostly waiting on the provider, so several are requested at once, up to what the Seller's key allows.
         var run = new JobRun(job, imageProvider, apiKeyPlain, aspectRatio, variationCount, requireApproval, reviewedStatus, new JobStop(),
-            printedPhrases, useSystemKeys);
+            printedPhrases, useSystemKeys, !systemOnly);
         var maxImages = settings.Value.MaxConcurrentImagesFor(imageProvider.Provider);
         using var imageSlots = new SemaphoreSlim(maxImages);
         // Just enough products at once to keep every slot busy, so the products shown as being generated are the
@@ -810,7 +819,7 @@ public sealed class DesignGenerationService(
     // once those are used up for the day.
     private sealed record JobRun(BatchJob Job, IImageGenerationProvider ImageProvider, string? ApiKey, string AspectRatio, int VariationCount,
         bool? RequireApproval, string ReviewedStatus, JobStop Stop, IReadOnlyDictionary<Guid, string?>? PrintedPhrases = null,
-        bool UseSystemKeys = false);
+        bool UseSystemKeys = false, bool AllowOwnKey = true);
 
     // The designs a product already has in the job when it is generated again: the new ones are numbered after them,
     // and the product keeps them, so it does not fail when none of the new ones can be made.
@@ -1048,7 +1057,7 @@ public sealed class DesignGenerationService(
                         result.ErrorMessage ?? "Unknown error", cancellationToken);
                     if (stopsJob)
                         await LogAsync(job.Id, null, "error", "generation_stopped",
-                            $"{ImageGenerationProviders.Label(run.ImageProvider.Provider)} refused the account, so no further image is requested: "
+                            $"{ImageGenerationProviders.Label(run.ImageProvider.Provider)} is unavailable, so no further image is requested: "
                             + run.Stop.Reason, cancellationToken);
                 }, cancellationToken);
                 return result.IsBlocked
@@ -1452,7 +1461,7 @@ public sealed class DesignGenerationService(
             job.TotalProducts ?? rows.Count, job.ProcessedProducts ?? 0, job.FailedProducts ?? 0,
             job.ProgressPercentage ?? 0, job.StartedAt, job.CompletedAt,
             variationCount, aspectRatio, counters, rowDtos, ReadRequireApproval(job.Config), ReadWorkflowId(job.Config),
-            TextCheckPending(images)));
+            TextCheckPending(images), ReadImageProvider(job.Config)));
     }
 
     // The text check runs after a design is saved, so it can still be going when the job is done. A design not
@@ -1648,9 +1657,8 @@ public sealed class DesignGenerationService(
     }
 
     /// <summary>
-    /// Makes one image on the Seller's key, or on the platform's keys in turn
-    /// (<see cref="SystemApiKeyPoolExtensions.GenerateImageAsync"/>): once those are used up the Seller's own key, when
-    /// they have one, takes over; without one the job stops asking.
+    /// Makes one image on the selected Seller key or on the platform's keys in turn. A platform-key job stops when those
+    /// keys are unavailable; the Seller may explicitly retry on their own key.
     /// </summary>
     private async Task<ImageGenerationResult> GenerateImageAsync(JobRun run, string prompt, bool transparent, bool enrich,
         IImageLinkProvider? byLink, CancellationToken cancellationToken)
@@ -1663,7 +1671,7 @@ public sealed class DesignGenerationService(
         if (!run.UseSystemKeys || systemKeys is null)
             return await Draw(run.ApiKey!);
 
-        return await systemKeys.GenerateImageAsync(provider.Provider, run.ApiKey, Draw, cancellationToken);
+        return await systemKeys.GenerateImageAsync(provider.Provider, null, Draw, cancellationToken, run.AllowOwnKey);
     }
 
     // What the Seller is told when the server running the job cannot decrypt their key, and what to do about it.
@@ -1732,6 +1740,7 @@ public sealed class DesignGenerationService(
         root[GenerationConfigKeys.VariationCount] = variationCount;
         root[GenerationConfigKeys.AspectRatio] = aspectRatio;
         root[GenerationConfigKeys.ImageProvider] = imageProvider;
+        root.Remove("useOwnKeyRetry");
         if (string.IsNullOrWhiteSpace(instructions)) root.Remove(GenerationConfigKeys.Instructions);
         else root[GenerationConfigKeys.Instructions] = instructions.Trim();
         if (requireApproval is null) root.Remove(GenerationConfigKeys.RequireApproval);
@@ -2052,6 +2061,22 @@ public sealed class DesignGenerationService(
         }
     }
 
+    private static string SetOwnKeyRetry(string config, bool enabled)
+    {
+        JsonObject root;
+        try { root = JsonNode.Parse(config)?.AsObject() ?? new JsonObject(); }
+        catch (System.Text.Json.JsonException) { root = new JsonObject(); }
+        if (enabled) root["useOwnKeyRetry"] = true;
+        else root.Remove("useOwnKeyRetry");
+        return root.ToJsonString();
+    }
+
+    private static bool ReadOwnKeyRetry(string config)
+    {
+        try { return (bool?)JsonNode.Parse(config)?["useOwnKeyRetry"] == true; }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or FormatException) { return false; }
+    }
+
     // The one product being generated again and how many designs it gets: a product is only regenerated once its job
     // has finished, so there is never more than one at a time.
     private sealed record RegenerateRequest(Guid RowId, int VariationCount);
@@ -2061,6 +2086,8 @@ public sealed class DesignGenerationService(
         JsonObject root;
         try { root = JsonNode.Parse(config)?.AsObject() ?? new JsonObject(); }
         catch (System.Text.Json.JsonException) { root = new JsonObject(); }
+
+        root.Remove("useOwnKeyRetry");
 
         root[GenerationConfigKeys.Regenerate] = new JsonObject
         {

@@ -142,6 +142,14 @@ public sealed class SystemApiKeyPool : ISystemApiKeyPool
         return usable.Sum(key => key.Slots!.Capacity);
     }
 
+    public async Task<bool> HasRefusedKeyTodayAsync(string provider, CancellationToken cancellationToken = default)
+    {
+        if (current is null) await RefreshOnceAsync(cancellationToken);
+        if (Find(provider) is not { Active.Length: > 0 } pool) return false;
+        var today = await usage.GetAsync(pool.Name, pool.Active.Select(key => key.Id).ToArray(), Today(), cancellationToken);
+        return today.Values.Any(item => item.RefusedReason is not null);
+    }
+
     // Reads the keys the first time they are needed, when the refresher has not read them yet (a server just starting).
     private async Task RefreshOnceAsync(CancellationToken cancellationToken)
     {

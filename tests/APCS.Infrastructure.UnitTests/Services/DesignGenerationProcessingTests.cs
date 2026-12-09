@@ -2205,15 +2205,23 @@ public sealed class DesignGenerationProcessingTests
     }
 
     [TestMethod]
-    public async Task ProcessBatchJobAsync_PlatformKeysUsedUp_TheSellersOwnKeyTakesOver()
+    public async Task ProcessBatchJobAsync_PlatformKeysUsedUp_OwnKeyIsUsedOnlyAfterConfirmedRetry()
     {
         await using var db = CreateContext();
         var jobId = Seed(db, productCount: 2, existingUsage: 0, imageProvider: ImageGenerationProviders.Ideogram);
         var provider = IdeogramAnswering(_ => ImageGenerationResult.Success(Png, "image/png", "ideogram-4", 0.03m));
 
-        await CreateService(db, provider: provider, systemKeys: SystemIdeogramKeys("platform-a", dailyLimit: 1)).ProcessBatchJobAsync(jobId);
+        var pool = SystemIdeogramKeys("platform-a", dailyLimit: 1);
+        await CreateService(db, provider: provider, systemKeys: pool).ProcessBatchJobAsync(jobId);
 
         provider.Verify(x => x.GenerateAsync("platform-a", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
+        provider.Verify(x => x.GenerateAsync("plain-key", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        db.ChangeTracker.Clear();
+        (await db.DesignImages.CountAsync()).Should().Be(1);
+        var retry = await CreateService(db, provider: provider, systemKeys: pool).RetryFailedAsync(jobId, useOwnKey: true);
+        retry.IsSuccess.Should().BeTrue();
+        db.ChangeTracker.Clear();
+        await CreateService(db, provider: provider, systemKeys: pool).ProcessBatchJobAsync(jobId);
         provider.Verify(x => x.GenerateAsync("plain-key", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
         db.ChangeTracker.Clear();
         (await db.DesignImages.CountAsync()).Should().Be(2);
@@ -2233,7 +2241,7 @@ public sealed class DesignGenerationProcessingTests
         db.ChangeTracker.Clear();
         (await db.DesignImages.CountAsync()).Should().Be(1);
         (await db.BatchJobLogs.Where(log => log.EventType == "generation_stopped").Select(log => log.Message).SingleAsync())
-            .Should().Contain("as many Ideogram images as it allows today");
+            .Should().Contain("Ideogram keys have reached their daily limit");
     }
 
     // Keeps what design generation hands to the background text check.

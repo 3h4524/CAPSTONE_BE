@@ -791,6 +791,31 @@ public sealed class DesignGenerationServiceTests
     }
 
     [TestMethod]
+    public async Task RetryFailedAsync_OwnKeyRequestedButPlanForbidsIt_DoesNotQueue()
+    {
+        var features = PlanFeatures.All.ToDictionary(feature => feature.Code, _ => new PlanFeatureValue(true, null));
+        var fixture = CreateFixture(jobStatus: BatchJobStatuses.Failed, rowStatus: BatchJobProductStatuses.Failed,
+            entitlements: TestEntitlements.Plan(features: features), editProduct: product => product.ProcessingStatus = "failed");
+
+        var result = await fixture.Service.RetryFailedAsync(fixture.Job.Id, useOwnKey: true);
+
+        result.Error.Code.Should().Be("OwnImageKeyNotAllowed");
+        fixture.Queue.Verify(x => x.Enqueue(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task RetryFailedAsync_OwnKeyRequestedButMissing_DoesNotQueue()
+    {
+        var fixture = CreateFixture(jobStatus: BatchJobStatuses.Failed, rowStatus: BatchJobProductStatuses.Failed,
+            hasGeminiKey: false, editProduct: product => product.ProcessingStatus = "failed");
+
+        var result = await fixture.Service.RetryFailedAsync(fixture.Job.Id, useOwnKey: true);
+
+        result.Error.Code.Should().Be("MSG35");
+        fixture.Queue.Verify(x => x.Enqueue(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [TestMethod]
     public async Task RetryFailedAsync_WhenTheProductsAreUsedUp_StillRetries()
     {
         var entitlements = TestEntitlements.Free();

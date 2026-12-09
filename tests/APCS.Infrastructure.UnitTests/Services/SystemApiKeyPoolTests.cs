@@ -139,11 +139,15 @@ public sealed class SystemApiKeyPoolTests
         await using (var refused = await pool.AcquireAsync("ideogram"))
             await refused!.DisableForTodayAsync("Ideogram returned 402: out of credits");
 
+        (await pool.HasRefusedKeyTodayAsync("ideogram")).Should().BeTrue();
+
         for (var i = 0; i < 3; i++)
         {
             await using var lease = await pool.AcquireAsync("ideogram");
             lease!.ApiKey.Should().Be("key-b");
         }
+        await pool.ClearRefusedTodayAsync("ideogram", SystemApiKeyPool.KeyIdOf("key-a"));
+        (await pool.HasRefusedKeyTodayAsync("ideogram")).Should().BeFalse();
     }
 
     [TestMethod]

@@ -52,8 +52,8 @@ public sealed class BatchJobsController(IDesignGenerationService service) : Cont
 
     /// <summary>SRS 3.4.10 "Retry failed products": re-queues only the failed products of a finished job.</summary>
     [HttpPost("api/batch-jobs/{batchJobId:guid}/retry-failed")]
-    public async Task<IActionResult> RetryFailed(Guid batchJobId, CancellationToken cancellationToken) =>
-        (await service.RetryFailedAsync(batchJobId, cancellationToken)).ToActionResult(this);
+    public async Task<IActionResult> RetryFailed(Guid batchJobId, CancellationToken cancellationToken, [FromQuery] bool useOwnKey = false) =>
+        (await service.RetryFailedAsync(batchJobId, cancellationToken, useOwnKey)).ToActionResult(this);
 
     /// <summary>Generates one product of a finished job again after saving its image prompt and design text; earlier designs are kept.</summary>
     [HttpPost("api/batch-jobs/{batchJobId:guid}/products/{batchJobProductId:guid}/regenerate")]
