@@ -217,6 +217,8 @@ public sealed partial class AssistantAgentLoop(
             var roundEndsTurn = false;
             var roundAsksUser = false;
             var roundHasReply = modelWroteText;
+            var roundHasFinalText = false;
+            var roundDeclaresDone = false;
             var moreRequests = false;
             foreach (var call in assistantTurn.ToolCalls)
             {
@@ -241,6 +243,8 @@ public sealed partial class AssistantAgentLoop(
                 roundEndsTurn = true;
                 roundAsksUser |= tools.FirstOrDefault(tool => tool.Name == call.Name)?.Kind == AssistantToolKind.Interaction;
                 moreRequests |= AssistantToolSchemas.RequestsMore(call.Arguments);
+                roundDeclaresDone |= AssistantToolSchemas.DeclaresDone(call.Arguments);
+                roundHasFinalText |= outcome.FinalText is { Length: > 0 };
                 roundHasReply |= outcome.FinalText is not null;
                 if (outcome.FinalText is { Length: > 0 } finalText && !modelWroteText)
                 {
@@ -257,7 +261,7 @@ public sealed partial class AssistantAgentLoop(
                 {
                     endTurn = true;
                 }
-                else if (completionCheckUsed || roundAsksUser || iteration >= AssistantLimits.MaxToolIterations)
+                else if (completionCheckUsed || roundAsksUser || iteration >= AssistantLimits.MaxToolIterations || (roundHasFinalText && roundDeclaresDone))
                 {
                     break;
                 }
