@@ -10,5 +10,4 @@ public sealed record LoginRequestDto(
     string Email,
     string Password,
     RequestContext? Context = null,
-    Guid? CaptchaId = null,
-    string? CaptchaAnswer = null);
+    string? CaptchaToken = null);

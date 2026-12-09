@@ -44,6 +44,8 @@ values.update(prod_external)
 values.update(prod_secrets)
 values.update(json.loads(os.environ["OPS_AUTH"]))
 values.update(json.loads(os.environ["DEV_SECRETS"]))
+for name in ("LOGIN_CAPTCHA_PROJECT_ID", "LOGIN_CAPTCHA_SITE_KEY", "LOGIN_CAPTCHA_API_KEY"):
+    values.setdefault(name, "")
 values["DEV_MIGRATOR_PASSWORD"] = os.environ["DEV_MIGRATOR_PASSWORD"].strip()
 values["TEST_REPORTS_INGEST_KEY"] = os.environ["TEST_REPORTS_INGEST_KEY"].strip()
 if values.get("JWT_SIGNING_KEY"):

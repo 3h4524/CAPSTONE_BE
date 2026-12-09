@@ -1,4 +1,3 @@
-using APCS.Application.Abstractions.Authentication;
 using APCS.Application.Features.Auth.Common;
 using APCS.Application.Features.Auth.Dtos.Request;
 using APCS.Application.Features.Auth.Dtos.Response;
@@ -16,10 +15,6 @@ public interface IAuthService
     /// </summary>
     Task<Result<LoginResponseDto>> LoginAsync(
         LoginRequestDto request,
-        CancellationToken cancellationToken = default);
-
-    Task<Result<LoginCaptchaChallenge>> RefreshLoginCaptchaAsync(
-        RefreshLoginCaptchaRequestDto request,
         CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -461,6 +461,10 @@ public static class DependencyInjection
         services.AddScoped<IAccountService, AccountService>();
         services.AddScoped<IJwtService, JwtService>();
         services.AddScoped<IGoogleAuthService, GoogleAuthService>();
+        services.AddOptions<LoginCaptchaOptions>().Bind(configuration.GetSection(LoginCaptchaOptions.SectionName));
+        services.AddHttpClient<ILoginCaptchaVerifier, GoogleLoginCaptchaVerifier>(client => client.Timeout = TimeSpan.FromSeconds(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders([GoogleLoginCaptchaVerifier.ApiKeyHeader]);
         services.AddTransient<IEmailService, EmailService>();
         services.AddScoped<IPaymentGatewayClient, PayOsGatewayClient>();
         services.AddScoped<IInvoicePdfRenderer, QuestPdfInvoiceRenderer>();
@@ -569,7 +573,6 @@ public static class DependencyInjection
         services.AddSingleton<IListingStreamBuffer, RedisListingStreamBuffer>();
         services.AddSingleton<RedisApiRateLimiter>();
         services.AddSingleton<ILoginAttemptStore, RedisLoginAttemptStore>();
-        services.AddSingleton<ILoginCaptchaService, RedisLoginCaptchaService>();
 
         return services;
     }

@@ -42,11 +42,10 @@ public sealed class AuthService(
     IValidator<AdminVerifyTwoFactorRequestDto> adminVerifyTwoFactorValidator,
     IValidator<AdminResendTwoFactorRequestDto> adminResendTwoFactorValidator,
     ILoginAttemptStore loginAttempts,
-    ILoginCaptchaService loginCaptcha,
-    IValidator<RefreshLoginCaptchaRequestDto> refreshLoginCaptchaValidator)
+    ILoginCaptchaVerifier captchaVerifier)
     : IAuthService
 {
-    private const int CaptchaThreshold = 4;
+    private const int CaptchaThreshold = 3;
 
     /// <inheritdoc />
     public async Task<Result<LoginResponseDto>> LoginAsync(
@@ -60,16 +59,21 @@ public sealed class AuthService(
         }
 
         var email = request.Email.Trim().ToLowerInvariant();
-        var requiresCaptcha = await loginAttempts.HasReachedLimitAsync(email, CaptchaThreshold, cancellationToken);
-        if (requiresCaptcha && await VerifyLoginCaptchaAsync(email, request, cancellationToken) is { } captchaError)
+        var ipAddress = request.Context?.IpAddress;
+        var requiresCaptcha = await loginAttempts.HasReachedLimitAsync(email, ipAddress, CaptchaThreshold, cancellationToken);
+        if (requiresCaptcha)
         {
-            return Result.Failure<LoginResponseDto>(captchaError);
+            var captchaError = await VerifyLoginCaptchaAsync(request.CaptchaToken, cancellationToken);
+            if (captchaError is not null)
+            {
+                return Result.Failure<LoginResponseDto>(captchaError);
+            }
         }
 
         var user = await accountService.FindByEmailAsync(email, cancellationToken);
         if (user is null)
         {
-            return await RecordFailedLoginAsync(email, requiresCaptcha, cancellationToken);
+            return await RecordFailedLoginAsync(email, ipAddress, requiresCaptcha, cancellationToken);
         }
 
         // Checked before the generic inactive result: an account pending verification is inactive
@@ -97,10 +101,10 @@ public sealed class AuthService(
 
         if (!await accountService.ValidateCredentialsAsync(user.Id, request.Password, cancellationToken))
         {
-            return await RecordFailedLoginAsync(email, requiresCaptcha, cancellationToken);
+            return await RecordFailedLoginAsync(email, ipAddress, requiresCaptcha, cancellationToken);
         }
 
-        await loginAttempts.ClearAsync(email, cancellationToken);
+        await loginAttempts.ClearAsync(email, ipAddress, cancellationToken);
         var roles = await accountService.GetRolesAsync(user.Id, cancellationToken);
 
         if (roles.Any(role => string.Equals(role, AuthConstants.AdminRole, StringComparison.OrdinalIgnoreCase)))
@@ -124,56 +128,43 @@ public sealed class AuthService(
         return await IssueSessionAsync(user, roles, request.Context, cancellationToken);
     }
 
-    public async Task<Result<LoginCaptchaChallenge>> RefreshLoginCaptchaAsync(
-        RefreshLoginCaptchaRequestDto request,
-        CancellationToken cancellationToken = default)
+    private async Task<Error?> VerifyLoginCaptchaAsync(string? token, CancellationToken cancellationToken)
     {
-        var validation = await refreshLoginCaptchaValidator.ValidateAsync(request, cancellationToken);
-        if (!validation.IsValid)
+        if (captchaVerifier.SiteKey is not { } siteKey)
         {
-            return Result.Failure<LoginCaptchaChallenge>(validation.ToValidationError());
+            return AuthErrors.CaptchaUnavailable();
         }
 
-        var email = request.Email.Trim().ToLowerInvariant();
-        if (!await loginAttempts.HasReachedLimitAsync(email, CaptchaThreshold, cancellationToken))
+        if (string.IsNullOrWhiteSpace(token))
         {
-            return Result.Failure<LoginCaptchaChallenge>(AuthErrors.CaptchaNotRequired());
+            return AuthErrors.CaptchaRequired(siteKey);
         }
 
-        return Result.Success(await loginCaptcha.CreateAsync(email, cancellationToken));
-    }
-
-    private async Task<Error?> VerifyLoginCaptchaAsync(
-        string email, LoginRequestDto request, CancellationToken cancellationToken)
-    {
-        if (request.CaptchaId is not { } id || id == Guid.Empty || string.IsNullOrWhiteSpace(request.CaptchaAnswer))
+        var result = await captchaVerifier.VerifyAsync(token, cancellationToken);
+        return result switch
         {
-            return AuthErrors.CaptchaRequired(await loginCaptcha.CreateAsync(email, cancellationToken));
-        }
-
-        if (!await loginCaptcha.VerifyAsync(email, id, request.CaptchaAnswer, cancellationToken))
-        {
-            return AuthErrors.CaptchaInvalid(await loginCaptcha.CreateAsync(email, cancellationToken));
-        }
-
-        return null;
+            LoginCaptchaResult.Valid => null,
+            LoginCaptchaResult.Invalid => AuthErrors.CaptchaInvalid(siteKey),
+            _ => AuthErrors.CaptchaUnavailable()
+        };
     }
 
     private async Task<Result<LoginResponseDto>> RecordFailedLoginAsync(
         string email,
+        string? ipAddress,
         bool captchaVerified,
         CancellationToken cancellationToken)
     {
-        var limitReached = await loginAttempts.RecordFailureAsync(email, CaptchaThreshold, cancellationToken);
-        if (!limitReached)
+        var limitReached = await loginAttempts.RecordFailureAsync(email, ipAddress, CaptchaThreshold, cancellationToken);
+        var error = AuthErrors.InvalidCredentials();
+        if (limitReached && !captchaVerified)
         {
-            return Result.Failure<LoginResponseDto>(AuthErrors.InvalidCredentials());
+            error = captchaVerifier.SiteKey is { } siteKey
+                ? AuthErrors.CaptchaRequired(siteKey)
+                : AuthErrors.CaptchaUnavailable();
         }
 
-        var nextChallenge = await loginCaptcha.CreateAsync(email, cancellationToken);
-        return Result.Failure<LoginResponseDto>(captchaVerified
-            ? AuthErrors.InvalidCredentials(nextChallenge)
-            : AuthErrors.CaptchaRequired(nextChallenge));
+        return Result.Failure<LoginResponseDto>(error);
     }
 
     /// <inheritdoc />
