@@ -9,7 +9,7 @@ public static class AssistantLimits
     public const int MaxToolIterations = 5;
     public const int HistoryWindow = 20;
     public const int PendingActionTtlMinutes = 15;
-    public const int MaxCanvasOperations = 20;
+    public const int MaxCanvasOperations = 40;
     public const int MaxCanvasNodes = 40;
     public const int MaxCanvasEdges = 80;
     public const int MaxNodeConfigBytes = 8192;

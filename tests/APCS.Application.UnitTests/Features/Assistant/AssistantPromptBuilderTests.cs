@@ -168,7 +168,7 @@ public sealed class AssistantPromptBuilderTests
         builder.Build(AssistantTestSupport.Session())[0].Text.Should().Contain("<tool_memory>");
 
     [TestMethod]
-    public void Build_ListsNodesInReadingOrderWithoutCoordinates()
+    public void Build_ListsNodesInReadingOrderWithCoordinates()
     {
         var canvas = new AssistantCanvasDto(
             Guid.NewGuid(), 1, false,
@@ -184,7 +184,7 @@ public sealed class AssistantPromptBuilderTests
 
         text.IndexOf("\"id\":\"a\"", StringComparison.Ordinal).Should().BeLessThan(text.IndexOf("\"id\":\"b\"", StringComparison.Ordinal));
         text.IndexOf("\"id\":\"b\"", StringComparison.Ordinal).Should().BeLessThan(text.IndexOf("\"id\":\"c\"", StringComparison.Ordinal));
-        text.Should().NotContain("\"x\"").And.NotContain("\"y\"");
+        text.Should().Contain("\"x\":450").And.Contain("\"y\":0");
     }
 
     [TestMethod]
