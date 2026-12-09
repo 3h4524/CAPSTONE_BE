@@ -4,12 +4,14 @@ import { rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Transform } from "node:stream";
 import archiver from "archiver";
+import type { SceneCut } from "./scene-cuts";
 
 /** The caller resolves these files from an authorized immutable asset snapshot. */
 export type BatchZipAsset = { path: string; file: string; id: string; version?: string | null; sha256?: string | null };
 export type BatchZipListing = { title: string; description: string; tags: string[]; version: number };
+export type BatchZipScene = SceneCut & { path: string };
 /** The approved final video a product's package carries, described in `video/manifest.json`; its files are among the assets. */
-export type BatchZipVideo = { id: string; version: number; storageVersion: string; thumbnailVersion: string };
+export type BatchZipVideo = { id: string; version: number; storageVersion: string; thumbnailVersion: string; scenes?: BatchZipScene[] };
 /** guide: how to list the product on Etsy by hand, written beside its folders as ETSY-LISTING-GUIDE.txt. */
 export type BatchZipProduct = { id: string; name: string; type: string; assets: BatchZipAsset[]; listing?: BatchZipListing | null; warnings?: string[];
   guide?: string | null; video?: BatchZipVideo | null };
@@ -31,9 +33,9 @@ function folderFor(product: BatchZipProduct) {
   return `${name}__${product.id.toLowerCase()}`;
 }
 
-/** A package carries the final video only, under `video/final/`: never `video/scenes/`, nor a file in place of the video manifest. */
+/** Only the final video and versioned scene clips may appear in the video's folder. */
 function checkedPath(path: string) {
-  if (!/^(design|mockup|video\/final)\/[a-zA-Z0-9_.\-/]+$/.test(path) || path.includes("..") || path.includes("//") || path.endsWith("/"))
+  if (!/^(?:(design|mockup|video\/final)\/[a-zA-Z0-9_.\-/]+|video\/scenes\/v\d{3,}\/scene-\d{2,}\.mp4)$/.test(path) || path.includes("..") || path.includes("//") || path.endsWith("/"))
     throw new Error("Unsafe batch ZIP entry");
   return path;
 }
@@ -52,14 +54,19 @@ function listingFiles(listing: BatchZipListing | null | undefined): Record<strin
     "listing/tags.txt": listing.tags.join("\n"), "listing/listing.json": JSON.stringify(value, null, 2) };
 }
 
-/** `video/manifest.json`: which approved render the final video is, and that the package has no clip of each scene. */
+/** Pins the final render and records the clean frame ranges of any scene clips cut from it. */
 function videoManifest(video: BatchZipVideo | null | undefined, assets: CheckedAsset[]) {
   if (!video) return null;
-  const files = assets.filter(asset => asset.path.startsWith("video/final/"));
+  const files = assets.filter(asset => asset.path.startsWith("video/"));
   if (!files.some(asset => asset.path === "video/final/video.mp4") || !files.some(asset => asset.path === "video/final/thumbnail.png"))
     throw new Error(`The approved final video ${video.id} is missing`);
+  const scenes = video.scenes ?? [];
+  const sceneFiles = files.filter(asset => asset.path.startsWith("video/scenes/"));
+  if (scenes.length !== sceneFiles.length || new Set(scenes.map(scene => scene.path)).size !== scenes.length ||
+    scenes.some(scene => !sceneFiles.some(asset => asset.path === scene.path))) throw new Error("Untracked scene clip in ZIP");
   return JSON.stringify({ schemaVersion: 1, videoId: video.id, version: video.version, storageVersion: video.storageVersion,
-    thumbnailStorageVersion: video.thumbnailVersion, includesSceneClips: false,
+    thumbnailStorageVersion: video.thumbnailVersion, includesSceneClips: scenes.length > 0,
+    ...(scenes.length ? { sceneClipSource: "final_video", fps: 30, scenes: scenes.map(scene => ({ ...scene, path: scene.path.slice("video/".length) })) } : {}),
     files: files.map(asset => ({ path: asset.path.slice("video/".length), bytes: asset.size, sha256: asset.hash })) }, null, 2);
 }
 
@@ -126,9 +133,9 @@ export async function createBatchZipParts(directory: string, products: BatchZipP
                 ...Object.keys(product.listingFiles).map(path => ({ path, id: "listing", version: String(product.listing!.version), sha256: createHash("sha256").update(product.listingFiles[path]!).digest("hex") })),
                 ...(product.videoManifest ? [{ path: VIDEO_MANIFEST, id: product.video!.id, version: product.video!.storageVersion, sha256: createHash("sha256").update(product.videoManifest).digest("hex") }] : []),
                 ...(product.guide ? [{ path: GUIDE_FILE, id: "guide", version: null, sha256: createHash("sha256").update(product.guide).digest("hex") }] : [])],
-              // The video is the final video as it was approved; a clip of each scene is never in the package.
+              // The approved final video is unchanged; scene files are cuts of its transition-free frames.
               video: product.video ? { videoId: product.video.id, version: product.video.version, storageVersion: product.video.storageVersion } : null,
-              includesSceneClips: false,
+              includesSceneClips: product.assets.some(asset => asset.path.startsWith("video/scenes/")),
               missing: GROUPS.filter(group => group === "listing" ? !product.listing : !product.assets.some(asset => asset.path.startsWith(`${group}/`))),
               warnings: product.warnings ?? [] };
             for (const group of GROUPS) archive.append(Buffer.alloc(0), { name: `${product.folder}/${group}/` });
@@ -146,7 +153,8 @@ export async function createBatchZipParts(directory: string, products: BatchZipP
             archive.append(JSON.stringify(manifest, null, 2), { name: `${product.folder}/manifest.json` });
             return { productId: product.id, folder: product.folder, missing: manifest.missing };
           });
-          archive.append(JSON.stringify({ schemaVersion: 2, part: index + 1, parts: parts.length, includesSceneClips: false, products: summaries }, null, 2), { name: "manifest.json" });
+          archive.append(JSON.stringify({ schemaVersion: 2, part: index + 1, parts: parts.length,
+            includesSceneClips: part.some(product => product.assets.some(asset => asset.path.startsWith("video/scenes/"))), products: summaries }, null, 2), { name: "manifest.json" });
           archive.append("Each product contains design, mockup, video and listing folders. See each manifest for included and missing files. To list a product on Etsy yourself, follow the ETSY-LISTING-GUIDE.txt in its folder when it has one.\n", { name: "README.txt" });
           void archive.finalize().catch(reject);
         });

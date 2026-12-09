@@ -1,3 +1,4 @@
+using System.Text.Json;
 using APCS.Domain.Entities;
 
 namespace APCS.Application.Features.Workflows;
@@ -8,6 +9,19 @@ namespace APCS.Application.Features.Workflows;
 /// </summary>
 public static class ExportFinalVideo
 {
+    /// <summary>The saved timeline of this render, used to cut scene files without rebuilding the scenes.</summary>
+    public static Storyboard? Timeline(PromoVideo video)
+    {
+        try
+        {
+            using var snapshot = JsonDocument.Parse(video.ConfigSnapshot);
+            if (!snapshot.RootElement.TryGetProperty("storyboard", out var value)) return null;
+            var board = value.Deserialize<Storyboard>(WorkflowJson.Options);
+            return board is not null && board.Fingerprint == video.Fingerprint && board.Scenes is { Count: > 0 } ? board : null;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentNullException) { return null; }
+    }
+
     /// <summary>
     /// True when the payload names the video's final file and thumbnail exactly as the video still has them. A video with no file
     /// yet, or rendered again since the export was planned, does not match: the export fails rather than package another version.

@@ -144,6 +144,49 @@ public sealed class WorkflowExportBarrierTests
     }
 
     [TestMethod]
+    public async Task Advance_ApprovedVideo_SendsItsSavedTimelineForSceneCuts()
+    {
+        var fixture = new WorkflowTestData();
+        var run = WorkflowRunServiceTests.PrepareReview(fixture);
+        PassReview(fixture, run);
+        var video = fixture.VideoRows.Single();
+        var asset = fixture.AssetRows.Single();
+        var crop = new Region(0, 0, 1, 1);
+        var board = new Storyboard("product_showcase", 1, 6, "tshirt",
+            [new ScenePlan(asset.Id, 3, asset.ContentHash!, "Hero", 0, 90, crop, crop, "static", "none", "", "standard", []),
+             new ScenePlan(asset.Id, 3, asset.ContentHash!, "Detail", 1, 90, crop, crop, "static", "fade", "", "standard", [], TransitionFrames: 12)],
+            video.Fingerprint!, OutputDurationFrames: 180);
+        video.ConfigSnapshot = WorkflowJson.Write(new { storyboard = board });
+
+        await fixture.Runtime.AdvanceAsync(run, default);
+
+        var payload = WorkflowJson.Read<ExportJobPayload>(fixture.JobRows.Single().Payload);
+        payload.Storyboard.Should().BeEquivalentTo(board);
+        payload.Sources.Should().BeNull("scene clips use the final video, so no sources are reconstructed");
+        payload.VideoStorageKey.Should().Be("private/approved-video");
+        payload.VideoStorageVersion.Should().Be("1");
+    }
+
+    [TestMethod]
+    [DataRow("{}")]
+    [DataRow("not-json")]
+    [DataRow("{\"storyboard\":{\"fingerprint\":\"another-render\"}}")]
+    public async Task Advance_WithoutAMatchingTimeline_KeepsTheApprovedFinalVideo(string snapshot)
+    {
+        var fixture = new WorkflowTestData();
+        var run = WorkflowRunServiceTests.PrepareReview(fixture);
+        PassReview(fixture, run);
+        fixture.VideoRows.Single().ConfigSnapshot = snapshot;
+
+        await fixture.Runtime.AdvanceAsync(run, default);
+
+        var payload = WorkflowJson.Read<ExportJobPayload>(fixture.JobRows.Single().Payload);
+        payload.Storyboard.Should().BeNull();
+        payload.VideoStorageVersion.Should().Be("1");
+        payload.Sources.Should().BeNull();
+    }
+
+    [TestMethod]
     public async Task AdvanceNextAsync_AllVideosApproved_ResumesWaitingExportOnlyOnce()
     {
         var fixture = new WorkflowTestData();
