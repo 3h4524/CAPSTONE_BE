@@ -25,6 +25,8 @@ public sealed class AssistantAgentLoopTests
     private readonly Mock<ICacheService> cache = new();
     private readonly List<AssistantMessage> saved = [];
 
+    public TestContext TestContext { get; set; } = null!;
+
     public AssistantAgentLoopTests()
     {
         messages.Setup(r => r.GetByIdAsync(It.IsAny<object>(), It.IsAny<CancellationToken>()))
