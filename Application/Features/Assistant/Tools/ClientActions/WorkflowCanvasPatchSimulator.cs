@@ -99,10 +99,11 @@ public sealed class WorkflowCanvasPatchSimulator
             case "add_node":
                 return AddNode(operation, nodes, allowedNodeTypes, out applied);
             case "remove_node":
-                if (operation.NodeId is null || !nodes.Remove(operation.NodeId))
+                if (operation.NodeId is null || !nodes.TryGetValue(operation.NodeId, out var removed))
                     return $"remove_node: node '{operation.NodeId}' does not exist.";
+                nodes.Remove(operation.NodeId);
                 edges.RemoveAll(edge => edge.Source == operation.NodeId || edge.Target == operation.NodeId);
-                applied = Normalize(operation, null);
+                applied = Normalize(operation with { Label = removed.Label }, null);
                 return null;
             case "connect":
                 if (operation.Source is null || operation.Target is null || !nodes.ContainsKey(operation.Source) || !nodes.ContainsKey(operation.Target))

@@ -166,6 +166,27 @@ public sealed class AssistantAgentLoopTests
     }
 
     [TestMethod]
+    public async Task RunAsync_EditWithManyOperations_ArrangesBeforeFinishing()
+    {
+        var edit = new StubTool("edit_workflow_canvas", AssistantToolKind.ClientAction, (_, _) => Task.FromResult(AssistantToolOutcome.Ok(
+            new { status = "proposed", operationCount = 12, warnings = Array.Empty<string>() },
+            true,
+            AssistantStreamEvent.ClientAction(new AssistantClientActionData(Guid.NewGuid(), "edit_workflow_canvas", AssistantTestSupport.Json("{}"))))
+            .WithFinalText("I added the steps.")));
+        var arrange = ActionTool("arrange_workflow_canvas", "I tidied the layout.");
+        var model = new FakeChatModel(
+            [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", """{"moreRequests":false}""", "c1"))],
+            [AssistantTestSupport.Done("", AssistantTestSupport.Call("arrange_workflow_canvas", """{"moreRequests":false}""", "c2"))]);
+
+        var events = await Collect(Loop(model, edit, arrange).RunAsync(AssistantTestSupport.Session()));
+
+        model.Requests.Should().HaveCount(2);
+        model.Requests[1].Messages.Should().Contain(message => (message.Text ?? "").Contains("<arrange_next>"));
+        events.Count(e => e.Type == "client_action").Should().Be(2);
+        saved.Single().Content.Should().Be("I added the steps.\n\nI tidied the layout.");
+    }
+
+    [TestMethod]
     public async Task RunAsync_TwoActionsInOneResponse_ShowBothReplies()
     {
         var edit = ActionTool("edit_workflow_canvas", "I connected the steps.");

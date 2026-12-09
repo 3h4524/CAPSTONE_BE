@@ -79,11 +79,14 @@ public sealed class WorkflowGraphValidator(WorkflowCapabilityRegistry registry, 
         {
             if (requireProduct)
             {
-                var input = WorkflowJson.Config<ProductInputConfig>(definition.Nodes.Single(x => x.Type == "product-input"));
+                var input = TryReadConfig<ProductInputConfig>(definition.Nodes.Single(x => x.Type == "product-input")) ?? new ProductInputConfig(Guid.Empty, Guid.Empty);
                 if (input.BatchId == Guid.Empty || input.ProductId == Guid.Empty) return Error.Validation("Select a batch and one product.");
             }
             else if (BatchIdOf(definition) == Guid.Empty) return Error.Validation("Select a batch in Product Input.");
-            if (MockupModelPhotoConfig.From(definition).Problem() is { } modelPhotoProblem) return Error.Validation(modelPhotoProblem);
+            var modelPhotos = definition.Nodes.FirstOrDefault(x => x.Type == "apply-mockup") is { } mockupNode
+                ? TryReadConfig<MockupModelPhotoConfig>(mockupNode) ?? MockupModelPhotoConfig.None
+                : MockupModelPhotoConfig.None;
+            if (modelPhotos.Problem() is { } modelPhotoProblem) return Error.Validation(modelPhotoProblem);
             if (hasVideo)
             {
                 var config = WorkflowJson.Config<GenerateVideoConfig>(definition.Nodes.Single(x => x.Type == "generate-video"));
@@ -100,22 +103,36 @@ public sealed class WorkflowGraphValidator(WorkflowCapabilityRegistry registry, 
             {
                 // The Printify product is set on Apply mock-up, per product type; the product's own type is checked when
                 // the step runs. A workflow saved before that keeps the product on the node itself.
-                var printify = WorkflowJson.Config<PrintifyPublishConfig>(printifyNode);
+                var printify = TryReadConfig<PrintifyPublishConfig>(printifyNode) ?? new PrintifyPublishConfig(null, null, null, null, null, null, null, null, null, null);
                 // Read from the approved mock-ups, the product is only known when the step runs.
                 var printifyProblem = MockupPrintifyConfig.From(definition) is { HasProducts: true } || printify.FromMockups
                     ? printify.ProfitProblem()
                     : printify.Problem();
                 if (printifyProblem is not null) return Error.Validation(printifyProblem);
             }
-            if (definition.Nodes.SingleOrDefault(x => x.Type == "publish-etsy") is { } etsyNode
-                && WorkflowJson.Config<EtsyPublishConfig>(etsyNode).Problem() is { } etsyProblem)
-                return Error.Validation(etsyProblem);
+            if (definition.Nodes.SingleOrDefault(x => x.Type == "publish-etsy") is { } etsyNode)
+            {
+                var etsy = TryReadConfig<EtsyPublishConfig>(etsyNode) ?? new EtsyPublishConfig(null, null, null, null, null, null, null, null, null);
+                if (etsy.Problem() is { } etsyProblem) return Error.Validation(etsyProblem);
+            }
             if (definition.Nodes.SingleOrDefault(x => x.Type == "publish-instagram") is { } instagramNode
                 && WorkflowJson.Config<InstagramPublishConfig>(instagramNode).Problem() is { } instagramProblem)
                 return Error.Validation(instagramProblem);
         }
         catch (JsonException) { return Error.Validation("Invalid node configuration."); }
         return null;
+    }
+
+    private static T? TryReadConfig<T>(WorkflowNode node) where T : class
+    {
+        try
+        {
+            return WorkflowJson.Config<T>(node);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Products of a batch with video settings of their own at most.</summary>
