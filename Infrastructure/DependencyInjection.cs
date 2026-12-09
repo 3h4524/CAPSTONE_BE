@@ -568,6 +568,8 @@ public static class DependencyInjection
         services.AddSingleton<IAssistantTurnBuffer, RedisAssistantTurnBuffer>();
         services.AddSingleton<IListingStreamBuffer, RedisListingStreamBuffer>();
         services.AddSingleton<RedisApiRateLimiter>();
+        services.AddSingleton<ILoginAttemptStore, RedisLoginAttemptStore>();
+        services.AddSingleton<ILoginCaptchaService, RedisLoginCaptchaService>();
 
         return services;
     }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getSceneFrame, getShotImageGeometry, getTransitionFrameStyle, type StandardVideoScene, type VideoTransition } from "@apcs/video-composition";
+import { getSceneFrame, getShotImageGeometry, getTransitionFrameStyle, inWindow, sceneWindows, type StandardVideoScene, type VideoTransition } from "@apcs/video-composition";
 
 const scene: StandardVideoScene = {
   mockupId: "asset", sceneOrder: 0, durationFrames: 90,
@@ -92,4 +92,44 @@ test("transition frame styles cover every effect and None/cut add no effect", ()
   assert.equal(getTransitionFrameStyle("flash", 11, 12, "incoming").flashOpacity, 0);
   assert.equal(getTransitionFrameStyle("whip_pan", 0, 12, "incoming").transform, "translateX(100%)");
   assert.equal(getTransitionFrameStyle("blur", 0, 12, "incoming").filter, "blur(14px)");
+});
+
+test("a transition is centred on the boundary between two scenes, as the timeline editor shows it", () => {
+  // Three scenes of 90 frames; a swipe of 12 frames into the second, a fade of 13 into the third.
+  const [first, second, third] = sceneWindows([
+    { durationFrames: 90, transition: "none", transitionFrames: 0 },
+    { durationFrames: 90, transition: "swipe", transitionFrames: 12 },
+    { durationFrames: 90, transition: "fade", transitionFrames: 13 },
+  ]);
+  // Each scene's own frames stay where they were: the video is as long as before.
+  assert.deepEqual([first!.start, second!.start, third!.start], [0, 90, 180]);
+  // Half before the boundary, the rest after: frames 84-95, then 174-186 (six before, seven after).
+  assert.deepEqual(second!.transitionIn, { start: 84, frames: 12 });
+  assert.deepEqual(third!.transitionIn, { start: 174, frames: 13 });
+  assert.deepEqual(first!.transitionOut, second!.transitionIn);
+  // A scene is drawn from the start of the transition into it to the end of the one out of it.
+  assert.deepEqual([first!.from, first!.until], [0, 96]);
+  assert.deepEqual([second!.from, second!.until], [84, 187]);
+  assert.deepEqual([third!.from, third!.until], [174, 270]);
+  assert.ok(inWindow(second!.transitionIn, 84) && inWindow(second!.transitionIn, 95));
+  assert.ok(!inWindow(second!.transitionIn, 83) && !inWindow(second!.transitionIn, 96));
+});
+
+test("no transition, a cut, and the first scene have no transition window", () => {
+  const windows = sceneWindows([
+    { durationFrames: 60, transition: "fade", transitionFrames: 12 },
+    { durationFrames: 60, transition: "cut", transitionFrames: 12 },
+    { durationFrames: 60, transition: "none", transitionFrames: 12 },
+  ]);
+  for (const window of windows) {
+    assert.equal(window.transitionIn.frames, 0);
+    assert.equal(window.transitionOut.frames, 0);
+    assert.deepEqual([window.from, window.until], [window.start, window.start + window.durationFrames]);
+  }
+});
+
+test("a transition window never starts before the video", () => {
+  const [, second] = sceneWindows([{ durationFrames: 4 }, { durationFrames: 60, transition: "blur", transitionFrames: 20 }]);
+  assert.equal(second!.transitionIn.start, -6);
+  assert.equal(second!.from, 0);
 });

@@ -9,4 +9,6 @@ namespace APCS.Application.Features.Auth.Dtos.Request;
 public sealed record LoginRequestDto(
     string Email,
     string Password,
-    RequestContext? Context = null);
+    RequestContext? Context = null,
+    Guid? CaptchaId = null,
+    string? CaptchaAnswer = null);

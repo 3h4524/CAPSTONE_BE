@@ -15,7 +15,7 @@ Secrets live only in Google Secret Manager; the repository holds templates and n
 | `redis` | `redis:7-alpine`, AOF and password | Docker network only |
 | `redis-media` | `redis:7-alpine`, AOF `everysec`, `noeviction`, its own password (`REDIS_MEDIA_PASSWORD`) | Docker network, and the render VMs at `MEDIA_INTERNAL_BIND:6380`; holds only the media job stream |
 | `postgres-prod` | `pgvector/pgvector:pg18` | Docker network, and `127.0.0.1:2510` on the VM |
-| `postgres-dev` | `pgvector/pgvector:pg18`, SSL, **own compose project `apcs-dev`** (`deploy/dev-db/compose.yml`) | port 5432, the shared dev database; no release touches it |
+| `postgres-dev` | `pgvector/pgvector:pg18`, SSL, **own compose project `apcs-dev`** (`deploy/dev-db/compose.yml`) | port 5432 inside the VPC and through IAP, the shared dev database; no release touches it |
 | `backup` | built from `deploy/backup` | nothing; runs `pg_dump` nightly |
 | `dozzle` | `amir20/dozzle:v11` | `logs.<domain>` behind basic auth; reads the Docker socket read-only |
 | `uptime-kuma` | `louislam/uptime-kuma:2` | `status.<domain>` behind basic auth (plus its own login) |
@@ -75,7 +75,7 @@ Created by `deploy/provision/create-gcp-resources.sh` (idempotent, `gcloud` as a
 | Artifact Registry `asia-southeast1/apcs` | images; cleanup keeps the 5 newest versions |
 | Secret Manager `apcs-prod-secrets`, `apcs-prod-external`, `apcs-dev-secrets`, `apcs-dev-migrator-password` | all secret values (JSON objects except the last) |
 | Bucket `gs://apcs-backups-64e51c` | backups, deleted after 35 days |
-| Firewall | `apcs-allow-web` 80/443 from anywhere; `apcs-allow-iap` 22 and 5432 from the IAP range `35.235.240.0/20`; `apcs-allow-dev-postgres` 5432 from anywhere until go-live; the default `default-allow-ssh` and `default-allow-rdp` rules are deleted |
+| Firewall | `apcs-allow-web` 80/443 from anywhere; `apcs-allow-iap` 22 and 5432 from the IAP range `35.235.240.0/20`; `apcs-db-allow-iap` 22 and 5432 from the IAP range on the DB VM; no rule opens 5432 to the internet (`OPEN_DEV_DB=true` in `create-gcp-resources.sh` brings back `apcs-db-allow-dev-postgres`); the default `default-allow-ssh` and `default-allow-rdp` rules are deleted |
 | VM | `e2-standard-2`, Ubuntu 24.04, 64 GB pd-balanced, static IP, OS Login on, no SSH keys in metadata |
 
 No service account key exists anywhere (the organization enforces
@@ -128,6 +128,16 @@ consumes tokens when every applicable bucket has one available.
 
 An empty bucket returns HTTP 429 with `Retry-After`. If Redis cannot process the limit check, the
 API returns HTTP 503, including for anonymous requests.
+
+## Login CAPTCHA
+
+Password sign-in requires typing the six characters in a CAPTCHA image after four consecutive
+invalid credential attempts for an email. The API renders the image with a system monospace
+font. The API container includes DejaVu Sans Mono.
+
+Each challenge expires after two minutes. Redis consumes the challenge when the API verifies
+an answer and clears the failure count when the password is accepted or 15 minutes after the
+last invalid attempt. The login and CAPTCHA refresh routes share the auth rate limit.
 
 ## Domain
 
@@ -303,6 +313,20 @@ Restore with `deploy/scripts/restore-db.sh <prod|dev> <file.dump>` and
 `deploy/scripts/restore-keyring.sh <keyring.tgz>`.
 
 ## Working against the shared dev database
+
+The dev database is reachable only through IAP. Each developer needs `roles/iap.tunnelResourceAccessor`
+and `roles/compute.viewer` on the project, then:
+
+```powershell
+gcloud auth login
+./scripts/Open-DevDbTunnel.ps1
+```
+
+Keep that window open; it forwards `localhost:15432` to port 5432 on `vm-apcs-db`. In `.env`, set
+`Host=127.0.0.1;Port=15432` in `ConnectionStrings__DefaultConnection` (the rest of the connection
+string stays). `Migrate-DevDb.ps1` reaches the tunnel from its Flyway container through
+`host.docker.internal` (Docker Desktop) or the host network (Linux), and
+`Start-ReplicaDev.ps1` uses the same primary host.
 
 Optional read routing uses `ConnectionStrings__ReadReplicaUser` and
 `ConnectionStrings__ReadReplicaAnalytics`; omitted values use `DefaultConnection`.

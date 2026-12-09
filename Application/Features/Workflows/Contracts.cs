@@ -349,6 +349,9 @@ public sealed record ExportAssetSnapshot(Guid Id, string StorageKey, string? Sto
 public sealed record ExportListingSnapshot(string Title, string Description, IReadOnlyList<string> Tags, int Version);
 /// <summary>One product's package for the media worker.</summary>
 /// <param name="VideoId">The approved video, or null when the seller rejected it at review: the product is packaged without it.</param>
+/// <param name="VideoStorageKey">The approved video's final file, with <paramref name="VideoStorageVersion"/> the version it was approved at: the package carries it as it is.</param>
+/// <param name="Storyboard">No longer sent: the package has no clip of each scene. Kept to read export jobs queued before.</param>
+/// <param name="Sources">No longer sent, as <paramref name="Storyboard"/>.</param>
 public sealed record ExportJobPayload(Guid ExportId, Guid? VideoId, string? VideoStorageKey, string? VideoStorageVersion,
     string? ThumbnailStorageKey, string? ThumbnailStorageVersion, JsonElement Manifest, string? ProductName = null,
     string? ProductType = null, IReadOnlyList<ExportAssetSnapshot>? ApprovedMockups = null,

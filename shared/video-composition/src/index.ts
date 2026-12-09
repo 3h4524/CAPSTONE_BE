@@ -53,7 +53,40 @@ export const getTransitionFrameStyle = (transition: VideoTransition, frame: numb
   return { opacity: side === "incoming" ? progress : 1, transform: "none", clipPath: "none", filter: side === "incoming" ? `blur(${(1 - progress) * 14}px)` : "none", flashOpacity: 0 };
 };
 
-export const getShotImageGeometry = (scene: StandardVideoScene, _source: StandardVideoSource, frame: number,
+/** The frames the transition into a scene lasts: none into the first scene, for no transition, or for a cut. */
+export const transitionWindowFrames = (transition: VideoTransition | undefined, frames: number | undefined, sceneIndex: number) =>
+  sceneIndex > 0 && transition && transition !== "none" && transition !== "cut" ? Math.max(0, Math.round(frames ?? 0)) : 0;
+
+/** A stretch of the video, in its frames: from `start`, for `frames`. */
+export type FrameWindow = { start: number; frames: number };
+/**
+ * Where a scene is in a video with an output timeline. Its own frames play from `start` for `durationFrames`. The transition into
+ * it is centred on that boundary, as the timeline editor shows and plays it: `floor(frames / 2)` before, the rest after. The
+ * scene is drawn from `from` (the start of the transition into it, frozen on its first frame until `start`) to `until` (the end
+ * of the transition out of it, frozen on its last frame after its own end).
+ */
+export type SceneWindow = { start: number; durationFrames: number; from: number; until: number; transitionIn: FrameWindow; transitionOut: FrameWindow };
+
+export const sceneWindows = (scenes: ReadonlyArray<{ durationFrames: number; transition?: VideoTransition; transitionFrames?: number }>): SceneWindow[] => {
+  let start = 0;
+  const placed = scenes.map((scene, index) => {
+    const frames = transitionWindowFrames(scene.transition, scene.transitionFrames, index);
+    const window = { start, durationFrames: scene.durationFrames, transitionIn: { start: start - Math.floor(frames / 2), frames } };
+    start += scene.durationFrames;
+    return window;
+  });
+  return placed.map((scene, index) => {
+    const end = scene.start + scene.durationFrames;
+    const transitionOut = placed[index + 1]?.transitionIn ?? { start: end, frames: 0 };
+    const from = scene.transitionIn.frames > 0 ? Math.max(0, Math.min(scene.start, scene.transitionIn.start)) : scene.start;
+    return { ...scene, transitionOut, from, until: Math.max(end, transitionOut.start + transitionOut.frames) };
+  });
+};
+
+/** True when `frame` is inside `window`. */
+export const inWindow = (window: FrameWindow, frame: number) => window.frames > 0 && frame >= window.start && frame < window.start + window.frames;
+
+export const getShotImageGeometry =(scene: StandardVideoScene, _source: StandardVideoSource, frame: number,
   output: StandardVideoOutput = { width: 1080, height: 2160 }): ShotImageGeometry => {
   const { crop, containScale } = getSceneFrame(scene, frame);
   if (scene.motion === "contain_gentle") return { mode: "contain", scale: containScale };

@@ -68,6 +68,7 @@ export const exportPayloadSchema = z.object({ exportId: z.string().uuid(), video
 export type Storyboard = z.infer<typeof storyboardSchema>;
 export type Scene = z.infer<typeof sceneSchema>;
 export type WorkerJob = z.infer<typeof workerJobSchema>;
+export type ExportPayload = z.infer<typeof exportPayloadSchema>;
 export type Upload = z.infer<typeof uploadSchema>;
 export type RenderProps = { storyboard: Storyboard; sources: Record<string, { url: string; width: number; height: number }>; clips?: Record<number, string>; music?: string };
 /**

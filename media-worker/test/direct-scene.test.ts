@@ -53,12 +53,17 @@ test("a scene with no transition into it is cut from the final video, from its f
   assert.equal(second[second.indexOf("-i") + 1], "final.mp4");
 });
 
-test("a scene is not cut from the final video when a transition into it overlaps the scene before, or there is no final video", async () => {
+test("a scene is not cut from the final video when a transition touches it at either end, or there is no final video", async () => {
   const { finalVideoSceneArguments } = await import("../src/direct-scene");
   assert.equal(finalVideoSceneArguments(props(board, 1), "out.mp4"), null, "no final video");
   const faded = { ...board, scenes: [board.scenes[0]!, { ...board.scenes[1]!, transition: "fade" as const, transitionFrames: 12 }] };
   assert.equal(finalVideoSceneArguments({ ...props(faded, 1), finalVideo: "final.mp4" }, "out.mp4"), null, "fade into scene 2");
-  assert.ok(finalVideoSceneArguments({ ...props(faded, 0), finalVideo: "final.mp4" }, "out.mp4"), "scene 1 has nothing before it");
+  // The fade is centred on the boundary: its first half is drawn over the end of scene 1.
+  assert.equal(finalVideoSceneArguments({ ...props(faded, 0), finalVideo: "final.mp4" }, "out.mp4"), null, "fade out of scene 1");
+  // A cut has no transition to draw, whatever frames it was given: both scenes are the final video's own frames.
+  const cut = { ...board, scenes: [board.scenes[0]!, { ...board.scenes[1]!, transition: "cut" as const, transitionFrames: 12 }] };
+  assert.ok(finalVideoSceneArguments({ ...props(cut, 0), finalVideo: "final.mp4" }, "out.mp4"), "cut out of scene 1");
+  assert.ok(finalVideoSceneArguments({ ...props(cut, 1), finalVideo: "final.mp4" }, "out.mp4"), "cut into scene 2");
   const legacy = { ...board, outputDurationFrames: null };
   assert.equal(finalVideoSceneArguments({ ...props(legacy as unknown as typeof board, 0), finalVideo: "final.mp4" }, "out.mp4"), null, "planned before the output timeline");
 });

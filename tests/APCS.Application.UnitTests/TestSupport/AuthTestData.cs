@@ -142,7 +142,9 @@ internal static class AuthTestData
         IValidator<ResetPasswordRequestDto>? resetPasswordValidator = null,
         IValidator<ChangePasswordRequestDto>? changePasswordValidator = null,
         IValidator<AdminVerifyTwoFactorRequestDto>? adminVerifyTwoFactorValidator = null,
-        IValidator<AdminResendTwoFactorRequestDto>? adminResendTwoFactorValidator = null) =>
+        IValidator<AdminResendTwoFactorRequestDto>? adminResendTwoFactorValidator = null,
+        Mock<ILoginAttemptStore>? loginAttempts = null,
+        Mock<ILoginCaptchaService>? loginCaptcha = null) =>
         new(
             (accountService ?? new Mock<IAccountService>()).Object,
             (unitOfWork ?? new Mock<IUnitOfWork>()).Object,
@@ -164,5 +166,8 @@ internal static class AuthTestData
             resetPasswordValidator ?? CreatePassingValidator<ResetPasswordRequestDto>().Object,
             changePasswordValidator ?? CreatePassingValidator<ChangePasswordRequestDto>().Object,
             adminVerifyTwoFactorValidator ?? CreatePassingValidator<AdminVerifyTwoFactorRequestDto>().Object,
-            adminResendTwoFactorValidator ?? CreatePassingValidator<AdminResendTwoFactorRequestDto>().Object);
+            adminResendTwoFactorValidator ?? CreatePassingValidator<AdminResendTwoFactorRequestDto>().Object,
+            (loginAttempts ?? new Mock<ILoginAttemptStore>()).Object,
+            (loginCaptcha ?? new Mock<ILoginCaptchaService>()).Object,
+            CreatePassingValidator<RefreshLoginCaptchaRequestDto>().Object);
 }

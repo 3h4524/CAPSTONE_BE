@@ -275,23 +275,15 @@ public sealed class WorkflowCanvasPatchSimulatorTests
     }
 
     [TestMethod]
-    public void Simulate_UpdateConfig_OnExportZip_RejectsAnUnknownSettingAndNamesTheValidOnes()
+    [DataRow("""{"x":1}""")]
+    [DataRow("""{"includeFinalVideo":false}""")]
+    public void Simulate_UpdateConfig_OnExportZip_HasNoSettingToChange(string config)
     {
+        // Export ZIP always packages the approved final video: there is no scenes-only switch to turn off.
         var canvas = PipelineCanvas(("e", "export-zip"));
 
-        simulator.Simulate(canvas, [Op("update_config", nodeId: "e", configJson: """{"x":1}""")], Allowed)
-            .Errors.Should().ContainSingle().Which.Should().Contain("'x' is not a setting").And.Contain("includeFinalVideo");
-    }
-
-    [TestMethod]
-    public void Simulate_UpdateConfig_OnExportZip_AcceptsTheFinalVideoSwitch()
-    {
-        var canvas = PipelineCanvas(("e", "export-zip"));
-
-        var result = simulator.Simulate(canvas, [Op("update_config", nodeId: "e", configJson: """{"includeFinalVideo":false}""")], Allowed);
-
-        result.Errors.Should().BeEmpty();
-        result.Result.Nodes.Single().Config.GetProperty("includeFinalVideo").GetBoolean().Should().BeFalse();
+        simulator.Simulate(canvas, [Op("update_config", nodeId: "e", configJson: config)], Allowed)
+            .Errors.Should().ContainSingle().Which.Should().Contain("has no settings");
     }
 
     [TestMethod]
