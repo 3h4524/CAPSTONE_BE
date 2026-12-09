@@ -65,6 +65,69 @@ public sealed class EditWorkflowCanvasToolTests
     }
 
     [TestMethod]
+    public async Task ExecuteAsync_WithMoveNode_EmitsClientActionWithCoordinates()
+    {
+        var args = """{"operations":[{"op":"move_node","nodeId":"a","x":120,"y":240}]}""";
+
+        var outcome = await Tool().ExecuteAsync(Context(), AssistantTestSupport.Json(args), default);
+
+        outcome.Succeeded.Should().BeTrue();
+        outcome.EndsTurn.Should().BeTrue();
+        var operation = outcome.Events.Single().Data.Should().BeOfType<AssistantClientActionData>().Subject.Payload.GetProperty("operations")[0];
+        operation.GetProperty("op").GetString().Should().Be("move_node");
+        operation.GetProperty("x").GetDouble().Should().Be(120);
+        operation.GetProperty("y").GetDouble().Should().Be(240);
+    }
+
+    [TestMethod]
+    public async Task ExecuteAsync_WithMoveNodeWithoutCoordinates_ReturnsError()
+    {
+        var args = """{"operations":[{"op":"move_node","nodeId":"a"}]}""";
+
+        var outcome = await Tool().ExecuteAsync(Context(), AssistantTestSupport.Json(args), default);
+
+        outcome.Succeeded.Should().BeFalse();
+        outcome.ModelResultJson.Should().Contain("move_node");
+    }
+
+    [TestMethod]
+    public async Task ExecuteAsync_WithMoveNodeForUnknownStep_ReturnsError()
+    {
+        var args = """{"operations":[{"op":"move_node","nodeId":"zzz","x":10,"y":20}]}""";
+
+        var outcome = await Tool().ExecuteAsync(Context(), AssistantTestSupport.Json(args), default);
+
+        outcome.Succeeded.Should().BeFalse();
+        outcome.ModelResultJson.Should().Contain("invalid_operations");
+    }
+
+    [TestMethod]
+    public async Task ExecuteAsync_WhenBuiltFlowHasNoOutputStep_WarnsAboutMissingOutput()
+    {
+        var args = """{"operations":[{"op":"add_node","ref":"n1","type":"design-image","after":"a"},{"op":"connect","source":"a","target":"n1"},{"op":"add_node","ref":"n2","type":"apply-mockup","after":"n1"},{"op":"connect","source":"n1","target":"n2"}]}""";
+
+        var outcome = await Tool().ExecuteAsync(Context(), AssistantTestSupport.Json(args), default);
+
+        outcome.Succeeded.Should().BeTrue();
+        var warnings = outcome.Events.Single().Data.Should().BeOfType<AssistantClientActionData>()
+            .Subject.Payload.GetProperty("warnings").EnumerateArray().Select(item => item.GetString()).ToArray();
+        string.Join(" ", warnings).Should().Contain("no output step");
+    }
+
+    [TestMethod]
+    public async Task ExecuteAsync_WhenNewStepsAreDisconnected_WarnsAboutUnconnectedSteps()
+    {
+        var args = """{"operations":[{"op":"add_node","ref":"n1","type":"design-image"},{"op":"add_node","ref":"n2","type":"generate-listing"}]}""";
+
+        var outcome = await Tool().ExecuteAsync(Context(), AssistantTestSupport.Json(args), default);
+
+        outcome.Succeeded.Should().BeTrue();
+        var warnings = outcome.Events.Single().Data.Should().BeOfType<AssistantClientActionData>()
+            .Subject.Payload.GetProperty("warnings").EnumerateArray().Select(item => item.GetString()).ToArray();
+        string.Join(" ", warnings).Should().Contain("not connected to anything");
+    }
+
+    [TestMethod]
     public async Task ExecuteAsync_WhenGraphIsNotRunnable_ReturnsWarningsButStillProposes()
     {
         var args = """{"operations":[{"op":"add_node","ref":"n1","type":"generate-listing"}]}""";
