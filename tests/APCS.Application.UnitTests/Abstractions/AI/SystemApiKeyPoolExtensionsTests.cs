@@ -7,6 +7,7 @@ namespace APCS.Application.UnitTests.Abstractions.AI;
 [TestClass]
 public sealed class SystemApiKeyPoolExtensionsTests
 {
+    public TestContext TestContext { get; set; } = null!;
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47];
 
     [TestMethod]
@@ -108,8 +109,8 @@ public sealed class SystemApiKeyPoolExtensionsTests
         var pool = new FakeSystemApiKeyPool("ideogram", ("platform", 5));
         Task<ImageGenerationResult> Refuse(string _) => Task.FromResult(ImageGenerationResult.AccountRefused("Ideogram returned 402", "ideogram"));
 
-        var first = await pool.GenerateImageAsync("ideogram", null, Refuse, allowOwnKey: false);
-        var later = await pool.GenerateImageAsync("ideogram", null, Refuse, allowOwnKey: false);
+        var first = await pool.GenerateImageAsync("ideogram", null, Refuse, TestContext.CancellationToken, allowOwnKey: false);
+        var later = await pool.GenerateImageAsync("ideogram", null, Refuse, TestContext.CancellationToken, allowOwnKey: false);
 
         first.ErrorMessage.Should().Contain("provider refused").And.NotContain("connect your own key");
         later.ErrorMessage.Should().Be(first.ErrorMessage);
@@ -124,7 +125,7 @@ public sealed class SystemApiKeyPoolExtensionsTests
         {
             called = true;
             return Task.FromResult(ImageGenerationResult.Success(Png, "image/png", "ideogram", 0.03m));
-        }, allowOwnKey: false);
+        }, TestContext.CancellationToken, allowOwnKey: false);
 
         called.Should().BeFalse();
         result.ErrorMessage.Should().Contain("daily limit").And.NotContain("connect your own key");

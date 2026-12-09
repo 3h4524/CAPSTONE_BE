@@ -217,7 +217,7 @@ public sealed class DesignGenerationService(
         return Result.Success(new StartGenerationResponseDto(job.Id, rows.Count, job.Status));
     }
 
-    public async Task<Result<StartGenerationResponseDto>> RetryFailedAsync(Guid batchJobId, CancellationToken cancellationToken = default, bool useOwnKey = false)
+    public async Task<Result<StartGenerationResponseDto>> RetryFailedAsync(Guid batchJobId, bool useOwnKey = false, CancellationToken cancellationToken = default)
     {
         if (currentUser.TryGetUserId() is not Guid userId)
             return Result.Failure<StartGenerationResponseDto>(DesignGenerationErrors.Unauthenticated("retry"));

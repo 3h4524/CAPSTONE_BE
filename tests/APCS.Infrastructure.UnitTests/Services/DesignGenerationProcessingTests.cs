@@ -2212,19 +2212,19 @@ public sealed class DesignGenerationProcessingTests
         var provider = IdeogramAnswering(_ => ImageGenerationResult.Success(Png, "image/png", "ideogram-4", 0.03m));
 
         var pool = SystemIdeogramKeys("platform-a", dailyLimit: 1);
-        await CreateService(db, provider: provider, systemKeys: pool).ProcessBatchJobAsync(jobId);
+        await CreateService(db, provider: provider, systemKeys: pool).ProcessBatchJobAsync(jobId, TestContext.CancellationToken);
 
         provider.Verify(x => x.GenerateAsync("platform-a", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
         provider.Verify(x => x.GenerateAsync("plain-key", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
         db.ChangeTracker.Clear();
-        (await db.DesignImages.CountAsync()).Should().Be(1);
-        var retry = await CreateService(db, provider: provider, systemKeys: pool).RetryFailedAsync(jobId, useOwnKey: true);
+        (await db.DesignImages.CountAsync(TestContext.CancellationToken)).Should().Be(1);
+        var retry = await CreateService(db, provider: provider, systemKeys: pool).RetryFailedAsync(jobId, useOwnKey: true, cancellationToken: TestContext.CancellationToken);
         retry.IsSuccess.Should().BeTrue();
         db.ChangeTracker.Clear();
-        await CreateService(db, provider: provider, systemKeys: pool).ProcessBatchJobAsync(jobId);
+        await CreateService(db, provider: provider, systemKeys: pool).ProcessBatchJobAsync(jobId, TestContext.CancellationToken);
         provider.Verify(x => x.GenerateAsync("plain-key", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
         db.ChangeTracker.Clear();
-        (await db.DesignImages.CountAsync()).Should().Be(2);
+        (await db.DesignImages.CountAsync(TestContext.CancellationToken)).Should().Be(2);
     }
 
     [TestMethod]

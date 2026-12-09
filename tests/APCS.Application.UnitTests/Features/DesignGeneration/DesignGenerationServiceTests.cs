@@ -744,7 +744,7 @@ public sealed class DesignGenerationServiceTests
         var otherJob = WaitingGroup(Guid.NewGuid(), "auto", "Another notice.");
         groups.AddRange([gaveUp, manual, otherJob]);
 
-        var result = await fixture.Service.RetryFailedAsync(fixture.Job.Id, TestContext.CancellationToken);
+        var result = await fixture.Service.RetryFailedAsync(fixture.Job.Id, cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         gaveUp.ErrorMessage.Should().BeNull();
@@ -769,7 +769,7 @@ public sealed class DesignGenerationServiceTests
         groups.Add(busy);
         starts.Setup(x => x.IsPending(busy.Id)).Returns(true);
 
-        await fixture.Service.RetryFailedAsync(fixture.Job.Id, TestContext.CancellationToken);
+        await fixture.Service.RetryFailedAsync(fixture.Job.Id, cancellationToken: TestContext.CancellationToken);
 
         starts.Verify(x => x.Enqueue(It.IsAny<RunGroupStartRequest>()), Times.Never);
     }
@@ -797,7 +797,7 @@ public sealed class DesignGenerationServiceTests
         var fixture = CreateFixture(jobStatus: BatchJobStatuses.Failed, rowStatus: BatchJobProductStatuses.Failed,
             entitlements: TestEntitlements.Plan(features: features), editProduct: product => product.ProcessingStatus = "failed");
 
-        var result = await fixture.Service.RetryFailedAsync(fixture.Job.Id, useOwnKey: true);
+        var result = await fixture.Service.RetryFailedAsync(fixture.Job.Id, useOwnKey: true, cancellationToken: TestContext.CancellationToken);
 
         result.Error.Code.Should().Be("OwnImageKeyNotAllowed");
         fixture.Queue.Verify(x => x.Enqueue(It.IsAny<Guid>()), Times.Never);
@@ -809,7 +809,7 @@ public sealed class DesignGenerationServiceTests
         var fixture = CreateFixture(jobStatus: BatchJobStatuses.Failed, rowStatus: BatchJobProductStatuses.Failed,
             hasGeminiKey: false, editProduct: product => product.ProcessingStatus = "failed");
 
-        var result = await fixture.Service.RetryFailedAsync(fixture.Job.Id, useOwnKey: true);
+        var result = await fixture.Service.RetryFailedAsync(fixture.Job.Id, useOwnKey: true, cancellationToken: TestContext.CancellationToken);
 
         result.Error.Code.Should().Be("MSG35");
         fixture.Queue.Verify(x => x.Enqueue(It.IsAny<Guid>()), Times.Never);
