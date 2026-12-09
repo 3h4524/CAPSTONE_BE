@@ -178,7 +178,7 @@ public sealed class AssistantAgentLoopTests
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", """{"moreRequests":false}""", "c1"))],
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("arrange_workflow_canvas", """{"moreRequests":false}""", "c2"))]);
 
-        var events = await Collect(Loop(model, edit, arrange).RunAsync(AssistantTestSupport.Session()));
+        var events = await Collect(Loop(model, edit, arrange).RunAsync(AssistantTestSupport.Session(), TestContext.CancellationToken));
 
         model.Requests.Should().HaveCount(2);
         model.Requests[1].Messages.Should().Contain(message => (message.Text ?? "").Contains("<arrange_next>"));
