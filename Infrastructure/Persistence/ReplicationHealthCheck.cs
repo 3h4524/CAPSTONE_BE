@@ -12,6 +12,7 @@ namespace APCS.Infrastructure.Persistence;
 public sealed class ReplicationHealthCheck(
     IServiceScopeFactory scopes,
     IConfiguration configuration,
+    WriterDataSource writerDataSource,
     IOptions<ReplicationHealthOptions> options,
     ILogger<ReplicationHealthCheck> logger) : IHealthCheck
 {
@@ -22,8 +23,7 @@ public sealed class ReplicationHealthCheck(
         var data = new Dictionary<string, object>();
         try
         {
-            await using var primary = new NpgsqlConnection(configuration.GetConnectionString("DefaultConnection"));
-            await primary.OpenAsync(timeout.Token);
+            await using var primary = await writerDataSource.DataSource.OpenConnectionAsync(timeout.Token);
             await using var writerProbe = new NpgsqlCommand("SELECT pg_is_in_recovery(), pg_current_wal_lsn()::text", primary);
             await using var reader = await writerProbe.ExecuteReaderAsync(timeout.Token);
             await reader.ReadAsync(timeout.Token);
@@ -47,7 +47,8 @@ public sealed class ReplicationHealthCheck(
                 await result.ReadAsync(timeout.Token);
                 var standby = result.GetBoolean(0);
                 var gap = result.IsDBNull(1) ? decimal.MaxValue : result.GetDecimal(1);
-                var replicaConfigured = !string.IsNullOrWhiteSpace(configuration.GetConnectionString(setting));
+                var replicaConfigured = options.Value.UseReadReplicas
+                    && !string.IsNullOrWhiteSpace(configuration.GetConnectionString(setting));
                 var outcome = standby ? "standby" : replicaConfigured ? "primary_fallback" : "primary_only";
                 ReadRoutingMetrics.Probes.Add(1, new("pool", key), new("outcome", outcome));
                 if (standby) ReadRoutingMetrics.ReplayGap.Record((double)gap, new("pool", key), new("host", read.Host));
