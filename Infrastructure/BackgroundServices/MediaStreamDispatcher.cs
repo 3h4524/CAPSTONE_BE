@@ -21,7 +21,7 @@ namespace APCS.Infrastructure.BackgroundServices;
 /// reconnect would wake the database again. Without a signal (tests) it never goes idle.
 /// </remarks>
 public sealed class MediaStreamDispatcher(IServiceScopeFactory scopes, IConfiguration configuration,
-    ILogger<MediaStreamDispatcher> logger, WorkflowActivitySignal? activity = null) : BackgroundService
+    WriterDataSource writerDataSource, ILogger<MediaStreamDispatcher> logger, WorkflowActivitySignal? activity = null) : BackgroundService
 {
 
     private sealed record Outbox(Guid EventId, Guid JobId, long Version, string Kind, int Attempts, Guid Token, DateTime AvailableAt);
@@ -42,22 +42,23 @@ public sealed class MediaStreamDispatcher(IServiceScopeFactory scopes, IConfigur
         if (string.Equals(mode, "polling", StringComparison.OrdinalIgnoreCase)) return;
         if (!string.Equals(mode, "streams", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("MediaQueue:Mode must be polling or streams.");
-        var postgres = configuration["MediaQueue:ListenerConnectionString"] ?? configuration.GetConnectionString("DefaultConnection")
-            ?? throw new InvalidOperationException("Media queue requires a PostgreSQL listener connection.");
+        var configuredListener = configuration["MediaQueue:ListenerConnectionString"];
         var redisConfig = configuration["MediaQueue:RedisConnectionString"];
         var stream = configuration["MediaQueue:Stream"];
         if (string.IsNullOrWhiteSpace(redisConfig) || string.IsNullOrWhiteSpace(stream))
             throw new InvalidOperationException("MediaQueue:RedisConnectionString and MediaQueue:Stream are required in streams mode.");
 
-        WarnWhenListeningThroughPooler(postgres);
+        if (configuredListener is not null) WarnWhenListeningThroughPooler(configuredListener);
         var failures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
             long? idleSince = null;
             try
             {
-                await using var listener = new NpgsqlConnection(postgres);
-                await listener.OpenAsync(stoppingToken);
+                await using var listener = configuredListener is null
+                    ? await writerDataSource.DataSource.OpenConnectionAsync(stoppingToken)
+                    : new NpgsqlConnection(configuredListener);
+                if (configuredListener is not null) await listener.OpenAsync(stoppingToken);
                 await using (var command = new NpgsqlCommand("LISTEN apcs_media_outbox", listener))
                     await command.ExecuteNonQueryAsync(stoppingToken);
                 using var redis = await ConnectionMultiplexer.ConnectAsync(redisConfig);

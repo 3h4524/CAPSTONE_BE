@@ -125,6 +125,7 @@ public sealed class MediaStreamDispatcherTests
                 ["MediaQueue:RedisConnectionString"] = redisConnection, ["MediaQueue:Stream"] = stream
             }).Build();
             var registrations = new ServiceCollection().AddDbContext<AppDbContext>(options => options.UseNpgsql(builder.ConnectionString, o => o.UseVector()));
+            registrations.AddSingleton(new WriterDataSource(builder.ConnectionString));
             registrations.AddScoped<IUnitOfWork>(p => p.GetRequiredService<AppDbContext>());
             registrations.AddScoped<IWorkflowStateRepository, WorkflowStateRepository>();
             registrations.AddScoped(p => new WorkflowRuntime(new Repository<WorkflowNodeRun>(p.GetRequiredService<AppDbContext>()), null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, TimeProvider.System, null!));
@@ -203,7 +204,8 @@ public sealed class MediaStreamDispatcherTests
     }
 
     private static MediaStreamDispatcher Start(ServiceProvider provider, IConfiguration configuration) =>
-        new(provider.GetRequiredService<IServiceScopeFactory>(), configuration, new TestLogger());
+        new(provider.GetRequiredService<IServiceScopeFactory>(), configuration,
+            provider.GetRequiredService<WriterDataSource>(), new TestLogger());
 
     private sealed class TestLogger : ILogger<MediaStreamDispatcher>
     {

@@ -8,7 +8,7 @@ namespace APCS.Infrastructure.Persistence.Repositories;
 
 /// <summary>Reads and writes <c>user_onboarding_progress</c> and the checklist signals with plain SQL: the progress table is added by a Flyway migration, not scaffolded.</summary>
 public sealed class OnboardingProgressRepository(
-    string primaryConnectionString,
+    NpgsqlDataSource writerDataSource,
     NpgsqlDataSource readDataSource,
     ILogger<OnboardingProgressRepository> logger) : IOnboardingProgressRepository
 {
@@ -54,8 +54,7 @@ public sealed class OnboardingProgressRepository(
     {
         try
         {
-            await using var connection = new NpgsqlConnection(primaryConnectionString);
-            await connection.OpenAsync(cancellationToken);
+            await using var connection = await writerDataSource.OpenConnectionAsync(cancellationToken);
             await using var command = new NpgsqlCommand(
                 """
                 INSERT INTO public.user_onboarding_progress (user_id, guide_progress, checklist_dismissed, created_at, updated_at)
