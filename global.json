@@ -4,6 +4,6 @@
     "rollForward": "latestPatch"
   },
   "msbuild-sdks": {
-    "MSTest.Sdk": "4.3.3"
+    "MSTest.Sdk": "4.5.3"
   }
 }
