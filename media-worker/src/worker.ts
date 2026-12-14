@@ -212,7 +212,7 @@ async function execute(job: WorkerJob) {
       stage = "Exporting"; progress = 40;
       let zip = join(directory, "package.zip");
       const manifest = payload.manifest;
-      // The product package carries the final video already rendered and approved, never scenes rendered again. A product
+      // The product package keeps the approved final video and cuts its clean scene ranges, never rendering scenes again. A product
       // whose video was rejected at review is packaged the same way, with no video in it.
       if (payload.productName) {
         const outputImages: ExportProduct["images"] = [];

@@ -25,6 +25,8 @@ public sealed class AssistantAgentLoopTests
     private readonly Mock<ICacheService> cache = new();
     private readonly List<AssistantMessage> saved = [];
 
+    public TestContext TestContext { get; set; } = null!;
+
     public AssistantAgentLoopTests()
     {
         messages.Setup(r => r.GetByIdAsync(It.IsAny<object>(), It.IsAny<CancellationToken>()))
@@ -166,6 +168,27 @@ public sealed class AssistantAgentLoopTests
     }
 
     [TestMethod]
+    public async Task RunAsync_EditWithManyOperations_ArrangesBeforeFinishing()
+    {
+        var edit = new StubTool("edit_workflow_canvas", AssistantToolKind.ClientAction, (_, _) => Task.FromResult(AssistantToolOutcome.Ok(
+            new { status = "proposed", operationCount = 12, warnings = Array.Empty<string>() },
+            true,
+            AssistantStreamEvent.ClientAction(new AssistantClientActionData(Guid.NewGuid(), "edit_workflow_canvas", AssistantTestSupport.Json("{}"))))
+            .WithFinalText("I added the steps.")));
+        var arrange = ActionTool("arrange_workflow_canvas", "I tidied the layout.");
+        var model = new FakeChatModel(
+            [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", """{"moreRequests":false}""", "c1"))],
+            [AssistantTestSupport.Done("", AssistantTestSupport.Call("arrange_workflow_canvas", """{"moreRequests":false}""", "c2"))]);
+
+        var events = await Collect(Loop(model, edit, arrange).RunAsync(AssistantTestSupport.Session(), TestContext.CancellationToken));
+
+        model.Requests.Should().HaveCount(2);
+        model.Requests[1].Messages.Should().Contain(message => (message.Text ?? "").Contains("<arrange_next>"));
+        events.Count(e => e.Type == "client_action").Should().Be(2);
+        saved.Single().Content.Should().Be("I added the steps.\n\nI tidied the layout.");
+    }
+
+    [TestMethod]
     public async Task RunAsync_TwoActionsInOneResponse_ShowBothReplies()
     {
         var edit = ActionTool("edit_workflow_canvas", "I connected the steps.");
@@ -232,18 +255,15 @@ public sealed class AssistantAgentLoopTests
     }
 
     [TestMethod]
-    public async Task RunAsync_ActionWithoutMoreRequests_RunsOneCompletionCheckAndHidesDone()
+    public async Task RunAsync_ActionWithReplyAndDeclaredDone_SkipsTheCompletionCheck()
     {
         var edit = ActionTool("edit_workflow_canvas", "I added the step.");
         var model = new FakeChatModel(
-            [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", """{"moreRequests":false}""", "c1"))],
-            [AssistantTestSupport.Text("DO"), AssistantTestSupport.Text("NE"), AssistantTestSupport.Done("DONE")]);
+            [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", """{"moreRequests":false}""", "c1"))]);
 
         var events = await Collect(Loop(model, edit).RunAsync(AssistantTestSupport.Session()));
 
-        model.Requests.Should().HaveCount(2);
-        model.Requests[1].AllowTools.Should().BeTrue();
-        model.Requests[1].Messages[^1].Text.Should().Contain("<completion_check>");
+        model.Requests.Should().ContainSingle();
         events.Where(e => e.Type == "delta").Select(e => ((AssistantDeltaEventData)e.Data).Text).Should().Equal("I added the step.");
         saved.Single().Content.Should().Be("I added the step.");
     }
@@ -251,9 +271,12 @@ public sealed class AssistantAgentLoopTests
     [TestMethod]
     public async Task RunAsync_WhenTheCompletionCheckFails_KeepsTheAnswerAndEndsDone()
     {
-        var edit = ActionTool("edit_workflow_canvas", "I added the step.");
+        var edit = new StubTool("edit_workflow_canvas", AssistantToolKind.ClientAction, (_, _) => Task.FromResult(AssistantToolOutcome.Ok(
+            new { status = "offered" },
+            true,
+            AssistantStreamEvent.ClientAction(new AssistantClientActionData(Guid.NewGuid(), "edit_workflow_canvas", AssistantTestSupport.Json("{}"))))));
         var model = new FakeChatModel(
-            [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", """{"moreRequests":false}""", "c1"))],
+            [AssistantTestSupport.Text("I added the step."), AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", """{"moreRequests":false}""", "c1"))],
             [AssistantModelUpdate.Failed("model_unavailable")]);
 
         var events = await Collect(Loop(model, edit).RunAsync(AssistantTestSupport.Session()));

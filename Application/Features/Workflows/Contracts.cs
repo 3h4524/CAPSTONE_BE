@@ -350,8 +350,8 @@ public sealed record ExportListingSnapshot(string Title, string Description, IRe
 /// <summary>One product's package for the media worker.</summary>
 /// <param name="VideoId">The approved video, or null when the seller rejected it at review: the product is packaged without it.</param>
 /// <param name="VideoStorageKey">The approved video's final file, with <paramref name="VideoStorageVersion"/> the version it was approved at: the package carries it as it is.</param>
-/// <param name="Storyboard">No longer sent: the package has no clip of each scene. Kept to read export jobs queued before.</param>
-/// <param name="Sources">No longer sent, as <paramref name="Storyboard"/>.</param>
+/// <param name="Storyboard">The approved render's saved timeline: scene clips are cut from its final file, excluding transitions.</param>
+/// <param name="Sources">Kept to read older queued jobs. Scene cuts need no source images or AI clips.</param>
 public sealed record ExportJobPayload(Guid ExportId, Guid? VideoId, string? VideoStorageKey, string? VideoStorageVersion,
     string? ThumbnailStorageKey, string? ThumbnailStorageVersion, JsonElement Manifest, string? ProductName = null,
     string? ProductType = null, IReadOnlyList<ExportAssetSnapshot>? ApprovedMockups = null,

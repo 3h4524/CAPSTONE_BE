@@ -44,6 +44,9 @@ internal sealed class FakeSystemApiKeyPool(string provider, params (string Key, 
         return Task.FromResult(usable == 0 ? 0 : PerKey is int perKey ? usable * perKey : (int?)null);
     }
 
+    public Task<bool> HasRefusedKeyTodayAsync(string name, CancellationToken cancellationToken = default) =>
+        Task.FromResult(HasKeys(name) && Disabled.Count > 0);
+
     /// <summary>How many times an Admin's change asked for the keys to be read again.</summary>
     public int Invalidations { get; private set; }
 

@@ -14,7 +14,7 @@ public static class SystemApiKeyPoolExtensions
     /// image fails as busy: the Seller's own key is not charged for the platform's keys being busy.
     /// </summary>
     public static async Task<ImageGenerationResult> GenerateImageAsync(this ISystemApiKeyPool pool, string provider, string? ownKey,
-        Func<string, Task<ImageGenerationResult>> generate, CancellationToken cancellationToken = default)
+        Func<string, Task<ImageGenerationResult>> generate, CancellationToken cancellationToken = default, bool allowOwnKey = true)
     {
         var busyKeys = new HashSet<string>();
         ImageGenerationResult? busy = null;
@@ -24,9 +24,13 @@ public static class SystemApiKeyPoolExtensions
             if (lease is null)
             {
                 if (busy is not null) return busy;
-                return ownKey is not null
-                    ? await generate(ownKey)
-                    : ImageGenerationResult.AccountRefused(UsedUpMessage(provider), provider);
+                if (allowOwnKey && ownKey is not null) return await generate(ownKey);
+                if (!pool.HasKeys(provider))
+                    return ImageGenerationResult.AccountRefused(
+                        $"The platform's {ImageGenerationProviders.Label(provider)} service is unavailable. Contact support."
+                        + (allowOwnKey ? " You can also use your own key; connect one in API Keys if needed." : ""), provider);
+                var refused = await pool.HasRefusedKeyTodayAsync(provider, cancellationToken);
+                return ImageGenerationResult.AccountRefused(UnavailableMessage(provider, refused, allowOwnKey), provider);
             }
 
             var result = await generate(lease.ApiKey);
@@ -43,7 +47,15 @@ public static class SystemApiKeyPoolExtensions
     }
 
     /// <summary>What a Seller is told when the platform's keys for the provider are used up for today.</summary>
-    public static string UsedUpMessage(string provider) =>
-        $"The platform has made as many {ImageGenerationProviders.Label(provider)} images as it allows today. "
-        + "Try again tomorrow, or connect your own key in API Keys.";
+    public static string UsedUpMessage(string provider) => UnavailableMessage(provider, false, true);
+
+    /// <summary>Explains unavailable platform keys without exposing provider account details.</summary>
+    public static string UnavailableMessage(string provider, bool refused, bool allowOwnKey)
+    {
+        var name = ImageGenerationProviders.Label(provider);
+        var reason = refused
+            ? $"The platform's {name} keys are unavailable. The provider refused at least one account; other keys may have reached their daily limit. Contact support to check billing and account access."
+            : $"The platform's {name} keys have reached their daily limit. Try again tomorrow (UTC).";
+        return allowOwnKey ? reason + " You can also use your own key; connect one in API Keys if needed." : reason;
+    }
 }

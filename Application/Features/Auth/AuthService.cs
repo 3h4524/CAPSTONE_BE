@@ -46,7 +46,7 @@ public sealed class AuthService(
     IValidator<RefreshLoginCaptchaRequestDto> refreshLoginCaptchaValidator)
     : IAuthService
 {
-    private const int CaptchaThreshold = 4;
+    private const int CaptchaThreshold = 3;
 
     /// <inheritdoc />
     public async Task<Result<LoginResponseDto>> LoginAsync(
@@ -60,7 +60,8 @@ public sealed class AuthService(
         }
 
         var email = request.Email.Trim().ToLowerInvariant();
-        var requiresCaptcha = await loginAttempts.HasReachedLimitAsync(email, CaptchaThreshold, cancellationToken);
+        var ipAddress = request.Context?.IpAddress;
+        var requiresCaptcha = await loginAttempts.HasReachedLimitAsync(email, ipAddress, CaptchaThreshold, cancellationToken);
         if (requiresCaptcha && await VerifyLoginCaptchaAsync(email, request, cancellationToken) is { } captchaError)
         {
             return Result.Failure<LoginResponseDto>(captchaError);
@@ -69,7 +70,7 @@ public sealed class AuthService(
         var user = await accountService.FindByEmailAsync(email, cancellationToken);
         if (user is null)
         {
-            return await RecordFailedLoginAsync(email, requiresCaptcha, cancellationToken);
+            return await RecordFailedLoginAsync(email, ipAddress, requiresCaptcha, cancellationToken);
         }
 
         // Checked before the generic inactive result: an account pending verification is inactive
@@ -97,10 +98,10 @@ public sealed class AuthService(
 
         if (!await accountService.ValidateCredentialsAsync(user.Id, request.Password, cancellationToken))
         {
-            return await RecordFailedLoginAsync(email, requiresCaptcha, cancellationToken);
+            return await RecordFailedLoginAsync(email, ipAddress, requiresCaptcha, cancellationToken);
         }
 
-        await loginAttempts.ClearAsync(email, cancellationToken);
+        await loginAttempts.ClearAsync(email, ipAddress, cancellationToken);
         var roles = await accountService.GetRolesAsync(user.Id, cancellationToken);
 
         if (roles.Any(role => string.Equals(role, AuthConstants.AdminRole, StringComparison.OrdinalIgnoreCase)))
@@ -135,7 +136,7 @@ public sealed class AuthService(
         }
 
         var email = request.Email.Trim().ToLowerInvariant();
-        if (!await loginAttempts.HasReachedLimitAsync(email, CaptchaThreshold, cancellationToken))
+        if (!await loginAttempts.HasReachedLimitAsync(email, request.Context?.IpAddress, CaptchaThreshold, cancellationToken))
         {
             return Result.Failure<LoginCaptchaChallenge>(AuthErrors.CaptchaNotRequired());
         }
@@ -161,10 +162,11 @@ public sealed class AuthService(
 
     private async Task<Result<LoginResponseDto>> RecordFailedLoginAsync(
         string email,
+        string? ipAddress,
         bool captchaVerified,
         CancellationToken cancellationToken)
     {
-        var limitReached = await loginAttempts.RecordFailureAsync(email, CaptchaThreshold, cancellationToken);
+        var limitReached = await loginAttempts.RecordFailureAsync(email, ipAddress, CaptchaThreshold, cancellationToken);
         if (!limitReached)
         {
             return Result.Failure<LoginResponseDto>(AuthErrors.InvalidCredentials());

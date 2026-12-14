@@ -122,7 +122,7 @@ public sealed class AuthController(IAuthService authService) : ControllerBase
     public async Task<IActionResult> RefreshLoginCaptcha(
         RefreshLoginCaptchaRequestDto request, CancellationToken cancellationToken)
     {
-        var result = await authService.RefreshLoginCaptchaAsync(request, cancellationToken);
+        var result = await authService.RefreshLoginCaptchaAsync(request with { Context = GetRequestContext() }, cancellationToken);
         return result.ToActionResult(this);
     }
 

@@ -313,8 +313,14 @@ public static class DependencyInjection
             ConfigurationKeys.ConnectionStrings.DefaultConnection);
         var replicationOptions = configuration.GetSection("Replication").Get<ReplicationHealthOptions>()
             ?? new ReplicationHealthOptions();
-        var userReadConnection = PrepareReadConnection(configuration.GetConnectionString("ReadReplicaUser"), connectionString);
-        var analyticsReadConnection = PrepareReadConnection(configuration.GetConnectionString("ReadReplicaAnalytics"), connectionString);
+        var writerDataSource = new WriterDataSource(connectionString);
+        services.AddSingleton(writerDataSource);
+        var userReadConnection = replicationOptions.UseReadReplicas
+            ? PrepareReadConnection(configuration.GetConnectionString("ReadReplicaUser"), connectionString)
+            : connectionString;
+        var analyticsReadConnection = replicationOptions.UseReadReplicas
+            ? PrepareReadConnection(configuration.GetConnectionString("ReadReplicaAnalytics"), connectionString)
+            : connectionString;
         services.AddKeyedSingleton<ReadReplicaDataSource>("UserReads", (_, _) => new ReadReplicaDataSource(
             userReadConnection, replicationOptions.ReadLockTimeoutMilliseconds));
         services.AddKeyedSingleton<ReadReplicaDataSource>("AnalyticsReads", (_, _) => new ReadReplicaDataSource(
@@ -347,7 +353,7 @@ public static class DependencyInjection
         services.AddSingleton<APCS.Infrastructure.Persistence.AfterCommitInterceptor>();
         services.AddSingleton<APCS.Infrastructure.Persistence.MediaJobQueuedInterceptor>();
         services.AddDbContext<AppDbContext>((provider, options) => options
-            .UseNpgsql(connectionString, npgsql => npgsql.UseVector())
+            .UseNpgsql(provider.GetRequiredService<WriterDataSource>().DataSource, npgsql => npgsql.UseVector())
             .AddInterceptors(
                 provider.GetRequiredService<APCS.Infrastructure.Persistence.AfterCommitInterceptor>(),
                 provider.GetRequiredService<APCS.Infrastructure.Persistence.MediaJobQueuedInterceptor>()));
@@ -357,7 +363,7 @@ public static class DependencyInjection
             provider.GetRequiredKeyedService<DbContextOptions<AppDbContext>>("AnalyticsReads")));
 
         services.AddScoped<IOnboardingProgressRepository>(provider => new OnboardingProgressRepository(
-            connectionString,
+            writerDataSource.DataSource,
             provider.GetRequiredKeyedService<ReadReplicaDataSource>("UserReads").DataSource,
             provider.GetRequiredService<ILogger<OnboardingProgressRepository>>()));
         services.AddRepositories();

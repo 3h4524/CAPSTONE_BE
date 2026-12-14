@@ -135,6 +135,7 @@ public static class WorkflowNodeCatalog
             {
                 type = node.Type,
                 label = node.Label,
+                description = node.Description,
                 runOrder = node.RunOrder,
                 note = node.Note,
                 settings = node.Fields.Select(field => new

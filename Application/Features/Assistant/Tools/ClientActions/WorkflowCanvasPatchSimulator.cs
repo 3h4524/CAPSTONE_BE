@@ -16,7 +16,9 @@ public sealed record CanvasOperationArgs(
     string? NodeId,
     string? Source,
     string? Target,
-    string? ConfigJson);
+    string? ConfigJson,
+    double? X = null,
+    double? Y = null);
 
 public sealed record NormalizedCanvasOperation(
     string Op,
@@ -27,7 +29,9 @@ public sealed record NormalizedCanvasOperation(
     string? NodeId,
     string? Source,
     string? Target,
-    JsonElement? Config);
+    JsonElement? Config,
+    double? X = null,
+    double? Y = null);
 
 public sealed record CanvasPatchSimulation(
     IReadOnlyList<NormalizedCanvasOperation> Operations,
@@ -95,10 +99,11 @@ public sealed class WorkflowCanvasPatchSimulator
             case "add_node":
                 return AddNode(operation, nodes, allowedNodeTypes, out applied);
             case "remove_node":
-                if (operation.NodeId is null || !nodes.Remove(operation.NodeId))
+                if (operation.NodeId is null || !nodes.TryGetValue(operation.NodeId, out var removed))
                     return $"remove_node: node '{operation.NodeId}' does not exist.";
+                nodes.Remove(operation.NodeId);
                 edges.RemoveAll(edge => edge.Source == operation.NodeId || edge.Target == operation.NodeId);
-                applied = Normalize(operation, null);
+                applied = Normalize(operation with { Label = removed.Label }, null);
                 return null;
             case "connect":
                 if (operation.Source is null || operation.Target is null || !nodes.ContainsKey(operation.Source) || !nodes.ContainsKey(operation.Target))
@@ -120,6 +125,13 @@ public sealed class WorkflowCanvasPatchSimulator
                 return null;
             case "update_config":
                 return UpdateConfig(operation, nodes, out applied);
+            case "move_node":
+                if (operation.NodeId is null || !nodes.ContainsKey(operation.NodeId))
+                    return $"move_node: node '{operation.NodeId}' does not exist.";
+                if (operation.X is not { } x || operation.Y is not { } y || !double.IsFinite(x) || !double.IsFinite(y))
+                    return "move_node: x and y are required.";
+                applied = Normalize(operation, null);
+                return null;
             default:
                 return $"Unknown operation '{operation.Op}'.";
         }
@@ -277,7 +289,7 @@ public sealed class WorkflowCanvasPatchSimulator
     private static string NormalizeLabel(string label) => label.Trim().ToLowerInvariant();
 
     private static NormalizedCanvasOperation Normalize(CanvasOperationArgs operation, JsonElement? config) =>
-        new(operation.Op!, operation.Ref, operation.Type, operation.Label, operation.After, operation.NodeId, operation.Source, operation.Target, config);
+        new(operation.Op!, operation.Ref, operation.Type, operation.Label, operation.After, operation.NodeId, operation.Source, operation.Target, config, operation.X, operation.Y);
 
     private sealed class SimNode(string type, string label, JsonObject config)
     {

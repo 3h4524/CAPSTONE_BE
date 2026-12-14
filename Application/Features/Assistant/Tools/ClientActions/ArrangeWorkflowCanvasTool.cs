@@ -19,11 +19,11 @@ public sealed class ArrangeWorkflowCanvasTool : AssistantTool<ArrangeWorkflowCan
     public override AssistantToolKind Kind => AssistantToolKind.ClientAction;
 
     protected override string Description =>
-        "Tidy the layout of the workflow canvas the user has open by moving the nodes only (nothing is connected or changed). horizontal puts the flow in one left-to-right line, vertical in one top-to-bottom column, grid wraps a long flow into several rows. The user reviews and applies it.";
+        "Tidy the layout of the workflow canvas the user has open by moving the nodes only (nothing is connected or changed). vertical puts the flow in one top-to-bottom column and matches how steps connect, so use it by default. horizontal puts the flow in one left-to-right line and grid wraps it into several rows; use those only when the user asks for that shape. The user reviews and applies it.";
 
     protected override string ParametersSchemaJson => """
         {"type":"object","properties":{
-        "layout":{"type":"string","enum":["horizontal","vertical","grid"],"description":"horizontal: left to right. vertical: top to bottom. grid: rows that wrap, good for long workflows."},
+        "layout":{"type":"string","enum":["horizontal","vertical","grid"],"description":"vertical: top to bottom, the default. horizontal: left to right. grid: wrapped rows, only when the user asks for rows."},
         "spacing":{"type":"string","enum":["compact","comfortable","wide"],"description":"Gap between nodes. Default comfortable."},
         "perRow":{"type":"integer","description":"Nodes per row for the grid layout, 2 to 6. Default 3."},
         "reply":{"type":"string","description":"One short sentence for the user, in the user's language, saying how you propose to arrange the canvas."}},

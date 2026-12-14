@@ -53,14 +53,18 @@ try {
         }
         Start-Sleep -Milliseconds 500
     }
+    $hosts = "127.0.0.1:15443,127.0.0.1:15444,$($primaryHost):$primaryPort"
+    $replicationKey = 'Replication__UseReadReplicas'
+    $previous[$replicationKey] = [Environment]::GetEnvironmentVariable($replicationKey, 'Process')
+    [Environment]::SetEnvironmentVariable($replicationKey, 'true', 'Process')
     $primaryKey = 'ConnectionStrings__DefaultConnection'
     $previous[$primaryKey] = [Environment]::GetEnvironmentVariable($primaryKey, 'Process')
-    [Environment]::SetEnvironmentVariable($primaryKey, $primary, 'Process')
+    $writerConnection = [regex]::Replace($primary, '(?i)(^|;)\s*Host=[^;]*', "`$1Host=$hosts")
+    [Environment]::SetEnvironmentVariable($primaryKey, $writerConnection, 'Process')
     foreach ($key in @('ConnectionStrings__ReadReplicaUser', 'ConnectionStrings__ReadReplicaAnalytics')) {
         $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
         $connection = $settings[$key]
         if (!$connection) { $connection = $primary }
-        $hosts = "127.0.0.1:15443,127.0.0.1:15444,$($primaryHost):$primaryPort"
         $connection = [regex]::Replace($connection, '(?i)(^|;)\s*Host=[^;]*', "`$1Host=$hosts")
         [Environment]::SetEnvironmentVariable($key, $connection, 'Process')
     }

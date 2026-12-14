@@ -7,6 +7,7 @@ namespace APCS.Application.UnitTests.Abstractions.AI;
 [TestClass]
 public sealed class SystemApiKeyPoolExtensionsTests
 {
+    public TestContext TestContext { get; set; } = null!;
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47];
 
     [TestMethod]
@@ -100,5 +101,33 @@ public sealed class SystemApiKeyPoolExtensionsTests
         asked.Should().BeFalse();
         result.StopsJob.Should().BeTrue();
         result.ErrorMessage.Should().Be(SystemApiKeyPoolExtensions.UsedUpMessage("ideogram"));
+    }
+
+    [TestMethod]
+    public async Task GenerateImageAsync_RefusedKey_RemembersRefusalOnLaterRequests()
+    {
+        var pool = new FakeSystemApiKeyPool("ideogram", ("platform", 5));
+        Task<ImageGenerationResult> Refuse(string _) => Task.FromResult(ImageGenerationResult.AccountRefused("Ideogram returned 402", "ideogram"));
+
+        var first = await pool.GenerateImageAsync("ideogram", null, Refuse, TestContext.CancellationToken, allowOwnKey: false);
+        var later = await pool.GenerateImageAsync("ideogram", null, Refuse, TestContext.CancellationToken, allowOwnKey: false);
+
+        first.ErrorMessage.Should().Contain("provider refused").And.NotContain("connect your own key");
+        later.ErrorMessage.Should().Be(first.ErrorMessage);
+    }
+
+    [TestMethod]
+    public async Task GenerateImageAsync_SystemOnlyDailyLimit_DoesNotSuggestOrUseOwnKey()
+    {
+        var pool = new FakeSystemApiKeyPool("ideogram", ("platform", 0));
+        var called = false;
+        var result = await pool.GenerateImageAsync("ideogram", "own", _ =>
+        {
+            called = true;
+            return Task.FromResult(ImageGenerationResult.Success(Png, "image/png", "ideogram", 0.03m));
+        }, TestContext.CancellationToken, allowOwnKey: false);
+
+        called.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("daily limit").And.NotContain("connect your own key");
     }
 }

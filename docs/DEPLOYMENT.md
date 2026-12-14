@@ -131,13 +131,14 @@ API returns HTTP 503, including for anonymous requests.
 
 ## Login CAPTCHA
 
-Password sign-in requires typing the six characters in a CAPTCHA image after four consecutive
-invalid credential attempts for an email. The API renders the image with a system monospace
-font. The API container includes DejaVu Sans Mono.
+Password sign-in requires typing the six characters in a CAPTCHA image after three consecutive
+invalid credential attempts for the same email from the same IP address. The API renders the
+image with a system monospace font. The API container includes DejaVu Sans Mono.
 
 Each challenge expires after two minutes. Redis consumes the challenge when the API verifies
-an answer and clears the failure count when the password is accepted or 15 minutes after the
-last invalid attempt. The login and CAPTCHA refresh routes share the auth rate limit.
+an answer and clears the failure count for that email and IP address when the password is
+accepted or 15 minutes after the last invalid attempt. The login and CAPTCHA refresh routes
+share the auth rate limit.
 
 ## Domain
 

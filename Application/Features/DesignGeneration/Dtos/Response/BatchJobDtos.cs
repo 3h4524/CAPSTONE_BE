@@ -69,7 +69,8 @@ public sealed record BatchJobDetailDto(
     IReadOnlyList<BatchJobProductResultDto> Products,
     bool? RequireApproval = null,
     Guid? WorkflowId = null,
-    bool TextCheckPending = false);
+    bool TextCheckPending = false,
+    string? ImageProvider = null);
 
 /// <summary>A row in the job list of one batch.</summary>
 /// <param name="WorkflowId">The workflow the job was started from; null when it was started outside one, or before this was recorded.</param>

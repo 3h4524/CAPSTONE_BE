@@ -438,11 +438,11 @@ public sealed class WorkflowRuntime(IRepository<WorkflowNodeRun> nodes, IReposit
                     var guide = EtsyGuide(run, exportProduct, approvedMockups, approvedDesigns, approvedVideo, exportListing is not null);
                     node.OutputSnapshot = WorkflowJson.Write(new { exportId = package.Id }); node.Status = "running";
                     node.Stage = "Exporting"; node.Progress = 0;
-                    // The final video is pinned at the storage version that was approved; no storyboard or scene sources are sent,
-                    // so the worker downloads no scene source or clip and renders nothing.
+                    // The saved timeline cuts clean scene clips from the pinned final video; no source media is needed.
                     await EnqueueAsync(run, node, "export_zip", new ExportJobPayload(package.Id, approvedVideo?.Id, approvedVideo?.StorageKey, approvedVideo?.StorageVersion,
                         approvedVideo?.ThumbnailStorageKey, approvedVideo?.ThumbnailStorageVersion, JsonSerializer.Deserialize<JsonElement>(package.Manifest),
-                        exportProduct?.Name, exportProduct?.ProductType, approvedMockups, approvedDesigns, exportListing, EtsyGuide: guide), ct); return;
+                        exportProduct?.Name, exportProduct?.ProductType, approvedMockups, approvedDesigns, exportListing,
+                        Storyboard: approvedVideo is null ? null : ExportFinalVideo.Timeline(approvedVideo), EtsyGuide: guide), ct); return;
             }
         }
         // Publishing calls Printify and Etsy for up to minutes, so it runs in the background after this transaction

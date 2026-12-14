@@ -131,11 +131,11 @@ public sealed class AssistantRegistrationTests
     }
 
     [TestMethod]
-    public void AssistantTurnOptions_DefaultToAThreeMinuteTurn()
+    public void AssistantTurnOptions_DefaultToAFiveMinuteTurn()
     {
         using var provider = BuildProvider([]);
 
-        provider.GetRequiredService<IOptions<AssistantTurnOptions>>().Value.TurnTimeoutSeconds.Should().Be(180);
+        provider.GetRequiredService<IOptions<AssistantTurnOptions>>().Value.TurnTimeoutSeconds.Should().Be(300);
     }
 
     [TestMethod]
