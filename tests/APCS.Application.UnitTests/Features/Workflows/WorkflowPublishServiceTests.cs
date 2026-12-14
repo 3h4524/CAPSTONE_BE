@@ -73,7 +73,7 @@ public sealed class WorkflowPublishServiceTests
             .ReturnsAsync(Result.Success(Product("publishing")));
 
         return new WorkflowPublishService(fixture.Nodes.Object, fixture.Runs.Object, fixture.State.Object, fixture.Unit.Object, runtime,
-            printify.Object, etsy.Object, instagram.Object, fixture.Time, NullLogger<WorkflowPublishService>.Instance, pace.Object, matcher.Object,
+            printify.Object, etsy.Object, instagram.Object, fixture.Time, NullLogger<WorkflowPublishService>.Instance, fixture.Attempts.Object, pace.Object, matcher.Object,
             reservations: reservations, secrets: secrets.Object);
     }
 
@@ -83,6 +83,117 @@ public sealed class WorkflowPublishServiceTests
         4.75m, false, listingId is null ? 0 : 1, []);
 
     private WorkflowNodeRun Step(string type) => fixture.NodeRows.Single(x => x.NodeType == type);
+
+    public TestContext TestContext { get; set; } = null!;
+
+    [TestMethod]
+    public async Task ProcessAsync_FailedThenCancelledAndResumed_PreservesBothAttempts()
+    {
+        var ct = TestContext.CancellationToken;
+        var service = Create(("publish-printify", PrintifySettings));
+        printify.SetupSequence(x => x.CreateProductAsync(run.ProductId, It.IsAny<CreatePrintifyProductRequestDto>(), ct))
+            .ReturnsAsync(Result.Failure<PrintifyProductDto>(Error.Failure("shop.printify_rejected", "Printify rejected the product.")))
+            .ReturnsAsync(Result.Success(Product("created")));
+        printify.Setup(x => x.SyncAsync(run.ProductId, "p-1", It.IsAny<SyncPrintifyProductRequestDto>(), ct))
+            .ReturnsAsync(Result.Success(Product("published", "4455")));
+        await runtime.AdvanceAsync(run, ct);
+        var node = Step("publish-printify");
+        await service.ProcessAsync(node.Id, ct);
+        node.Status.Should().Be("failed");
+
+        var cancelled = await fixture.RunService.ActionAsync(run.Id, new(run.Revision, "cancel"), ct);
+        cancelled.IsSuccess.Should().BeTrue();
+        var resumed = await fixture.RunService.ActionAsync(run.Id, new(run.Revision, "resume"), ct);
+        resumed.IsSuccess.Should().BeTrue(resumed.IsFailure ? resumed.Error.Message : null);
+        node.Attempt.Should().Be(2);
+
+        (await service.ProcessAsync(node.Id, ct)).Should().BeNull();
+        node.Status.Should().Be("succeeded");
+        var history = fixture.AttemptRows.Where(row => row.WorkflowNodeRunId == node.Id).OrderBy(row => row.AttemptNumber).ToArray();
+        history.Should().HaveCount(2);
+        history[0].AttemptNumber.Should().Be(1);
+        history[0].Status.Should().Be("failed");
+        history[0].ErrorSummary.Should().Be("Printify rejected the product.");
+        history[1].AttemptNumber.Should().Be(2);
+        history[1].Status.Should().Be("succeeded");
+        history[1].Trigger.Should().Be("manual_retry");
+        history[1].ErrorCode.Should().BeNull();
+        history[1].ErrorSummary.Should().BeNull();
+        run.Status.Should().Be("completed");
+        (await service.ProcessAsync(node.Id, ct)).Should().BeNull();
+        fixture.AttemptRows.Should().HaveCount(2);
+        printify.Verify(x => x.CreateProductAsync(run.ProductId, It.IsAny<CreatePrintifyProductRequestDto>(), ct), Times.Exactly(2));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ProcessAsync_ExistingAttempt_UpdatesItWithoutInserting(bool succeeds)
+    {
+        var ct = TestContext.CancellationToken;
+        var service = Create(("publish-printify", PrintifySettings));
+        await runtime.AdvanceAsync(run, ct);
+        var node = Step("publish-printify");
+        var requestedAt = fixture.Time.GetUtcNow().UtcDateTime.AddMinutes(-5);
+        var existing = new WorkflowNodeAttempt { Id = Guid.NewGuid(), WorkflowNodeRunId = node.Id, AttemptNumber = 1,
+            Status = "failed", Trigger = "initial", RequestedAt = requestedAt, StartedAt = requestedAt,
+            FinishedAt = requestedAt.AddSeconds(20), FailureStage = "old-stage", ErrorCode = "OLD_ERROR", ErrorSummary = "Old failure" };
+        var other = new WorkflowNodeAttempt { Id = Guid.NewGuid(), WorkflowNodeRunId = Guid.NewGuid(), AttemptNumber = 1,
+            Status = "failed", Trigger = "initial", RequestedAt = requestedAt, ErrorCode = "OTHER_ERROR" };
+        fixture.AttemptRows.AddRange([existing, other]);
+        if (succeeds)
+            printify.Setup(x => x.SyncAsync(run.ProductId, "p-1", It.IsAny<SyncPrintifyProductRequestDto>(), ct))
+                .ReturnsAsync(Result.Success(Product("published", "4455")));
+        else
+            printify.Setup(x => x.CreateProductAsync(run.ProductId, It.IsAny<CreatePrintifyProductRequestDto>(), ct))
+                .ReturnsAsync(Result.Failure<PrintifyProductDto>(Error.Failure("shop.printify_rejected", "Still rejected.")));
+
+        (await service.ProcessAsync(node.Id, ct)).Should().BeNull();
+
+        node.Status.Should().Be(succeeds ? "succeeded" : "failed");
+        existing.Status.Should().Be(node.Status);
+        existing.RequestedAt.Should().Be(requestedAt);
+        existing.StartedAt.Should().Be(requestedAt);
+        existing.FinishedAt.Should().Be(fixture.Time.GetUtcNow().UtcDateTime);
+        existing.FailureStage.Should().Be(succeeds ? null : "queued");
+        existing.ErrorCode.Should().Be(succeeds ? null : "PUBLISH_FAILED");
+        existing.ErrorSummary.Should().Be(succeeds ? null : "Still rejected.");
+        other.Status.Should().Be("failed");
+        other.ErrorCode.Should().Be("OTHER_ERROR");
+        fixture.AttemptRows.Should().HaveCount(2);
+        fixture.Attempts.Verify(x => x.AddAsync(It.IsAny<WorkflowNodeAttempt>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        fixture.Transaction.Verify(x => x.CommitAsync(ct), Times.Once);
+        (await service.ProcessAsync(node.Id, ct)).Should().BeNull();
+        printify.Verify(x => x.CreateProductAsync(run.ProductId, It.IsAny<CreatePrintifyProductRequestDto>(), ct), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_LatePublishReplyAfterResume_DoesNotCompleteTheNewAttempt()
+    {
+        var ct = TestContext.CancellationToken;
+        var service = Create(("publish-printify", new { blueprintId = 6, printProviderId = 99,
+            colors = new[] { "White" }, sizes = new[] { "S", "M" }, publishToEtsy = false }));
+        await runtime.AdvanceAsync(run, ct);
+        var node = Step("publish-printify");
+        printify.Setup(x => x.CreateProductAsync(run.ProductId, It.IsAny<CreatePrintifyProductRequestDto>(), ct))
+            .Returns(async () =>
+            {
+                var cancelled = await fixture.RunService.ActionAsync(run.Id, new(run.Revision, "cancel"), ct);
+                cancelled.IsSuccess.Should().BeTrue();
+                var resumed = await fixture.RunService.ActionAsync(run.Id, new(run.Revision, "resume"), ct);
+                resumed.IsSuccess.Should().BeTrue();
+                return Result.Success(Product("created"));
+            });
+
+        (await service.ProcessAsync(node.Id, ct)).Should().BeNull();
+
+        node.Attempt.Should().Be(2);
+        node.Status.Should().Be("running");
+        WorkflowJson.Read<PublishNodeState>(node.OutputSnapshot).Stage.Should().Be("queued");
+        fixture.AttemptRows.Should().BeEmpty();
+        printify.Verify(x => x.PublishAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<PublishPrintifyProductRequestDto>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
 
     // Push to Printify runs on its own beside the line, so Publish to Etsy does not wait for it.
     [TestMethod]

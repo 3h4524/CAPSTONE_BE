@@ -32,6 +32,8 @@ public static class WorkflowRunStops
     {
         foreach (var step in steps.Where(x => x.Status == "cancelled"))
         {
+            // A resumed publish is a new execution. This also fences replies still arriving from before the stop.
+            if (WorkflowCapabilityRegistry.PublishSteps.Contains(step.NodeType)) step.Attempt++;
             step.Status = "pending"; step.ErrorMessage = null; step.Stage = null; step.Progress = 0; step.UpdatedAt = now;
         }
         run.ErrorMessage = null; run.CompletedAt = null; run.UpdatedAt = now;
