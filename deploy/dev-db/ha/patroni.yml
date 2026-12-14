@@ -1,0 +1,59 @@
+scope: apcs-dev
+etcd3:
+  protocol: https
+  cacert: /run/ha/ca.crt
+  cert: /run/ha/node.crt
+  key: /run/ha/node.key
+restapi:
+  cafile: /run/ha/ca.crt
+  certfile: /run/ha/node.crt
+  keyfile: /run/ha/node.key
+  verify_client: required
+ctl:
+  cacert: /run/ha/ca.crt
+  certfile: /run/ha/node.crt
+  keyfile: /run/ha/node.key
+bootstrap:
+  method: existing
+  existing:
+    command: /bin/false
+  dcs:
+    ttl: 20
+    loop_wait: 3
+    retry_timeout: 5
+    primary_start_timeout: 10
+    check_timeline: true
+    synchronous_mode: true
+    synchronous_node_count: 1
+    synchronous_mode_strict: true
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        max_connections: 80
+        wal_level: replica
+        wal_log_hints: 'on'
+        max_wal_senders: 10
+        max_replication_slots: 10
+        max_slot_wal_keep_size: 512MB
+        wal_keep_size: 128MB
+        shared_buffers: 256MB
+        timezone: UTC
+postgresql:
+  data_dir: /var/lib/postgresql/18/docker
+  pgpass: /tmp/patroni.pgpass
+  authentication:
+    superuser:
+      username: postgres
+      sslmode: verify-ca
+      sslrootcert: /run/ha/ca.crt
+    replication:
+      username: replicator
+      sslmode: verify-ca
+      sslrootcert: /run/ha/ca.crt
+  parameters:
+    ssl: 'on'
+    ssl_cert_file: /run/ha/node.crt
+    ssl_key_file: /run/ha/node.key
+    hba_file: /run/ha/pg_hba.conf
+    unix_socket_directories: /var/run/postgresql

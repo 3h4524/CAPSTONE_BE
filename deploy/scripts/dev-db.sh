@@ -10,7 +10,13 @@ compose() {
 
 case "${1:-}" in
   up)
-    docker volume inspect apcs_pg_dev > /dev/null 2>&1 || docker volume create apcs_pg_dev > /dev/null
+    if ! compose config --services | grep -qx etcd; then
+      if docker volume inspect apcs_pg_ha >/dev/null 2>&1; then
+        echo "HA data exists. Restore the HA configuration before starting PostgreSQL." >&2
+        exit 1
+      fi
+      docker volume inspect apcs_pg_dev > /dev/null 2>&1 || docker volume create apcs_pg_dev > /dev/null
+    fi
     compose up -d --wait
     ;;
   restart) compose restart postgres-dev ;;

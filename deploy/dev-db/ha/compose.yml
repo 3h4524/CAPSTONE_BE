@@ -1,0 +1,69 @@
+name: apcs-dev
+
+services:
+  etcd:
+    image: gcr.io/etcd-development/etcd:v3.5.25
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - etcd_data:/etcd-data
+      - /opt/apcs/env/ha/tls:/run/ha:ro
+    environment:
+      ETCD_NAME: ${HA_NAME:?}
+      ETCD_DATA_DIR: /etcd-data
+      ETCD_LISTEN_CLIENT_URLS: https://${HA_IP:?}:2379
+      ETCD_ADVERTISE_CLIENT_URLS: https://${HA_IP}:2379
+      ETCD_LISTEN_PEER_URLS: https://${HA_IP}:2380
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: https://${HA_IP}:2380
+      ETCD_INITIAL_CLUSTER: ${HA_CLUSTER:?}
+      ETCD_INITIAL_CLUSTER_TOKEN: ${HA_TOKEN:?}
+      ETCD_CLIENT_CERT_AUTH: "true"
+      ETCD_TRUSTED_CA_FILE: /run/ha/ca.crt
+      ETCD_CERT_FILE: /run/ha/node.crt
+      ETCD_KEY_FILE: /run/ha/node.key
+      ETCD_PEER_CLIENT_CERT_AUTH: "true"
+      ETCD_PEER_TRUSTED_CA_FILE: /run/ha/ca.crt
+      ETCD_PEER_CERT_FILE: /run/ha/node.crt
+      ETCD_PEER_KEY_FILE: /run/ha/node.key
+      ETCD_AUTO_COMPACTION_RETENTION: 1h
+    mem_limit: 256m
+    logging:
+      driver: local
+  postgres-dev:
+    image: apcs-patroni:4.1.5
+    restart: unless-stopped
+    network_mode: host
+    stop_grace_period: 90s
+    labels:
+      dev.dozzle.group: data
+    env_file:
+      - path: /opt/apcs/env/ha/auth.env
+        format: raw
+    environment:
+      PATRONI_NAME: ${HA_NAME:?}
+      PATRONI_ETCD3_HOSTS: ${HA_ENDPOINTS:?}
+      PATRONI_RESTAPI_LISTEN: ${HA_IP:?}:8008
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ${HA_IP}:8008
+      PATRONI_POSTGRESQL_LISTEN: 0.0.0.0:5432
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ${HA_IP}:5432
+    volumes:
+      - pg_ha:/var/lib/postgresql
+      - /opt/apcs/env/ha/tls:/run/ha:ro
+    mem_limit: 1g
+    shm_size: 128mb
+    logging:
+      driver: local
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "apcs"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+
+volumes:
+  pg_ha:
+    external: true
+    name: apcs_pg_ha
+  etcd_data:
+    name: apcs_etcd_ha
