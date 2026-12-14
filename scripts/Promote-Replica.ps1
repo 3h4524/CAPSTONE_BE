@@ -20,8 +20,7 @@ if ([string]::IsNullOrWhiteSpace($connectionString)) {
     throw 'Set APCS_PROMOTION_CONNECTION_STRING to a direct standby connection before running this script.'
 }
 
-$psql = Get-Command psql.exe -ErrorAction SilentlyContinue
-if (!$psql) { $psql = Get-Command psql -ErrorAction SilentlyContinue }
+$psql = Get-Command psql -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (!$psql) { throw 'psql was not found. Install the PostgreSQL client and retry.' }
 $psqlPath = $psql.Source
 
@@ -47,9 +46,14 @@ function Get-RecoveryState {
     $row = Invoke-PostgresQuery "SELECT pg_is_in_recovery()::text || E'\t' || coalesce(pg_last_wal_replay_lsn()::text, '');"
     $fields = $row -split "`t", 2
     [pscustomobject]@{
-        InRecovery = $fields[0].Trim() -eq 't'
+        InRecovery = [bool]::Parse($fields[0])
         ReplayLsn = if ($fields.Count -gt 1) { $fields[1].Trim() } else { '' }
     }
+}
+
+$managed = Invoke-PostgresQuery "SELECT (current_setting('cluster_name') = 'apcs-dev')::text;"
+if ([bool]::Parse($managed)) {
+    throw 'Patroni manages the dev cluster. Use patronictl switchover for a planned transfer.'
 }
 
 $before = Get-RecoveryState
@@ -58,7 +62,7 @@ if (!$before.InRecovery) {
 }
 
 $result = Invoke-PostgresQuery 'SELECT pg_promote(wait => false)::text;'
-if ($result.Trim() -ne 't') {
+if (-not [bool]::Parse($result)) {
     throw "PostgreSQL did not accept promotion for $ReplicaName. Result: $result"
 }
 
