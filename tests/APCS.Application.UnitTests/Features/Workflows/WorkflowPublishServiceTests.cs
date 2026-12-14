@@ -32,6 +32,8 @@ public sealed class WorkflowPublishServiceTests
     private ListingPaceReservations? reservations;
 
     private static readonly object PrintifySettings = new { blueprintId = 6, blueprintTitle = "Softstyle Tee", printProviderId = 99, colors = new[] { "White" }, sizes = new[] { "S", "M" }, targetProfit = 10 };
+    private static readonly object PrintifyOnlySettings = new { blueprintId = 6, printProviderId = 99,
+        colors = new[] { "White" }, sizes = new[] { "S", "M" }, publishToEtsy = false };
     private static readonly object EtsySettings = new { listingType = "download", price = 4.99, taxonomyId = 2078, taxonomyPath = "Craft Supplies" };
 
     /// <summary>A video run whose package is exported, followed by the given publish steps (all pending).</summary>
@@ -171,8 +173,7 @@ public sealed class WorkflowPublishServiceTests
     public async Task ProcessAsync_LatePublishReplyAfterResume_DoesNotCompleteTheNewAttempt()
     {
         var ct = TestContext.CancellationToken;
-        var service = Create(("publish-printify", new { blueprintId = 6, printProviderId = 99,
-            colors = new[] { "White" }, sizes = new[] { "S", "M" }, publishToEtsy = false }));
+        var service = Create(("publish-printify", PrintifyOnlySettings));
         await runtime.AdvanceAsync(run, ct);
         var node = Step("publish-printify");
         printify.Setup(x => x.CreateProductAsync(run.ProductId, It.IsAny<CreatePrintifyProductRequestDto>(), ct))
