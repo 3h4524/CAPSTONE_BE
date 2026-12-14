@@ -50,6 +50,7 @@ public sealed class WorkflowPublishService(
     IInstagramPublishingService instagram,
     TimeProvider time,
     ILogger<WorkflowPublishService> logger,
+    IRepository<WorkflowNodeAttempt> attempts,
     IListingPace? pace = null,
     IPrintifyMockupMatcher? matcher = null,
     IWorkflowRunNotifier? runNotifier = null,
@@ -228,19 +229,28 @@ public sealed class WorkflowPublishService(
         }
         if (outcome.Kind is OutcomeKind.Done or OutcomeKind.Failed)
         {
-            node.WorkflowNodeAttempts.Add(new WorkflowNodeAttempt
+            // The run lock also serializes this lookup with other completions. Older resumed nodes may already
+            // have history for this attempt: update that row instead of rolling the whole completion back.
+            var attempt = (await attempts.FindAsync(row => row.WorkflowNodeRunId == node.Id
+                && row.AttemptNumber == snapshot.Attempt, cancellationToken)).SingleOrDefault();
+            if (attempt is null)
             {
-                Id = Guid.NewGuid(),
-                WorkflowNodeRunId = node.Id,
-                AttemptNumber = snapshot.Attempt,
-                Trigger = snapshot.Attempt > 1 ? "manual_retry" : "initial",
-                Status = outcome.Kind == OutcomeKind.Done ? "succeeded" : "failed",
-                RequestedAt = startedAt,
-                StartedAt = startedAt,
-                FinishedAt = now,
-                FailureStage = outcome.Kind == OutcomeKind.Failed ? current.Stage : null,
-                ErrorCode = outcome.Kind == OutcomeKind.Failed ? "PUBLISH_FAILED" : null
-            });
+                attempt = new WorkflowNodeAttempt
+                {
+                    Id = Guid.NewGuid(),
+                    WorkflowNodeRunId = node.Id,
+                    AttemptNumber = snapshot.Attempt,
+                    Trigger = snapshot.Attempt > 1 ? "manual_retry" : "initial",
+                    RequestedAt = startedAt
+                };
+                await attempts.AddAsync(attempt, cancellationToken: cancellationToken);
+            }
+            attempt.Status = outcome.Kind == OutcomeKind.Done ? "succeeded" : "failed";
+            attempt.StartedAt ??= startedAt;
+            attempt.FinishedAt = now;
+            attempt.FailureStage = outcome.Kind == OutcomeKind.Failed ? current.Stage : null;
+            attempt.ErrorCode = outcome.Kind == OutcomeKind.Failed ? "PUBLISH_FAILED" : null;
+            attempt.ErrorSummary = outcome.Kind == OutcomeKind.Failed ? outcome.Message : null;
         }
         await unitOfWork.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
