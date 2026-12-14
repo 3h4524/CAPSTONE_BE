@@ -1,8 +1,9 @@
 # Deployment
 
-APCS runs on one Google Cloud VM (`vm-apcs-prod` in project `apcs-prod`, `asia-southeast1-b`) with
-Docker Compose behind one domain. Everything needed to rebuild it lives in [`deploy/`](../deploy).
-Secrets live only in Google Secret Manager; the repository holds templates and non-secret values.
+The API runs on `vm-apcs-prod` in project `apcs-prod`, zone `asia-southeast1-b`.
+The shared dev database spans three dedicated VMs. [`deploy/`](../deploy) holds the
+Compose definitions and configuration templates. Keep runtime secrets, database
+credentials and TLS keys outside the repository.
 
 ## Topology
 
@@ -15,7 +16,7 @@ Secrets live only in Google Secret Manager; the repository holds templates and n
 | `redis` | `redis:7-alpine`, AOF and password | Docker network only |
 | `redis-media` | `redis:7-alpine`, AOF `everysec`, `noeviction`, its own password (`REDIS_MEDIA_PASSWORD`) | Docker network, and the render VMs at `MEDIA_INTERNAL_BIND:6380`; holds only the media job stream |
 | `postgres-prod` | `pgvector/pgvector:pg18` | Docker network, and `127.0.0.1:2510` on the VM |
-| `postgres-dev` | `pgvector/pgvector:pg18`, SSL, **own compose project `apcs-dev`** (`deploy/dev-db/compose.yml`) | port 5432 inside the VPC and through IAP, the shared dev database; no release touches it |
+| `postgres-dev` | PostgreSQL 18 with pgvector and TLS, [Patroni failover](../deploy/dev-db/ha/README.md), **own compose project `apcs-dev`** (`deploy/dev-db/compose.yml`) | port 5432 inside the VPC and through IAP, the shared dev database; no release touches it |
 | `backup` | built from `deploy/backup` | nothing; runs `pg_dump` nightly |
 | `dozzle` | `amir20/dozzle:v11` | `logs.<domain>` behind basic auth; reads the Docker socket read-only |
 | `uptime-kuma` | `louislam/uptime-kuma:2` | `status.<domain>` behind basic auth (plus its own login) |
@@ -329,6 +330,13 @@ string stays). `Migrate-DevDb.ps1` reaches the tunnel from its Flyway container 
 `host.docker.internal` (Docker Desktop) or the host network (Linux), and
 `Start-ReplicaDev.ps1` uses the same primary host.
 
+The shared dev database runs on three VMs managed by [Patroni and etcd](../deploy/dev-db/ha/README.md).
+Each VM runs one PostgreSQL server and one etcd member. Only the current leader accepts writes.
+Keep all three private addresses in the `Host` field of `APCS_API_DATABASE_CONNECTION_STRING`
+while the deployed API targets dev. `WriterDataSource` uses `ReadWrite` and rechecks host state
+after five seconds. In-flight work may fail during an election. A single-host IAP tunnel follows
+a VM even when its role changes. Check the leader before migrations or manual writes.
+
 Optional read routing uses `ConnectionStrings__ReadReplicaUser` and
 `ConnectionStrings__ReadReplicaAnalytics`; omitted values use `DefaultConnection`.
 Business repositories stay on `AppDbContext`, including auth, writes and their response
@@ -351,10 +359,9 @@ authenticated and IAP access to the replica VMs' port 5432, run:
 ./scripts/Start-ReplicaDev.ps1
 ```
 
-The launcher opens local IAP tunnels on 15443 and 15444, overrides the two read
-connections only for that API process, and includes the configured primary as a
-fallback. It leaves `.env` unchanged and stops tunnels it owns when the launcher
-exits. Existing listeners on those ports are reused; database connectivity still
+The launcher opens local IAP tunnels on 15443 and 15444 and includes all three hosts
+in the writer and both read connections for that API process. It leaves `.env` unchanged
+and stops tunnels it owns when the launcher exits. Existing listeners on those ports are reused; database connectivity still
 needs verification. Each developer uses their own dev login from `.env`.
 Launching the API also starts its normal background workers on the shared dev database.
 `/health` is a host liveness check and does not verify PostgreSQL or read routing.
