@@ -67,7 +67,7 @@ jobs:
           fi
 
       - name: Checkout Backend
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: CAPSTONE_BE
           ref: ${{ steps.refs.outputs.be_ref }}
@@ -78,7 +78,7 @@ jobs:
       - name: Authenticate to Google Cloud
         id: gcp_auth
         continue-on-error: true
-        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.DEPLOYER_SA }}
@@ -87,13 +87,13 @@ jobs:
         id: secrets
         if: steps.gcp_auth.outcome == 'success'
         continue-on-error: true
-        uses: google-github-actions/get-secretmanager-secrets@2b5f97c5a4b9c105e64646762ad4fc3f5128e6f5 # v2
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3.0.0
         with:
           secrets: |-
             ingest_key:${{ env.GCP_PROJECT }}/test-reports-ingest-key
 
       - name: Checkout Frontend
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: 3h4524/CAPSTONE_FE
           token: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
@@ -101,22 +101,22 @@ jobs:
           ref: ${{ steps.refs.outputs.fe_ref }}
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.28.0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -244,7 +244,7 @@ jobs:
 
       - name: Upload Test Report Artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-e2e-report
           path: |
