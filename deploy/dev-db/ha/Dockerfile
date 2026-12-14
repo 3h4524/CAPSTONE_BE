@@ -6,6 +6,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PATH="/opt/patroni/bin:${PATH}"
+RUN install -d -o postgres -g postgres -m 700 "$(dirname "$PGDATA")" \
+    && install -d -o postgres -g postgres -m 775 /var/run/postgresql
+
 COPY patroni.yml /etc/patroni.yml
-COPY start.sh /usr/local/bin/start-ha
-ENTRYPOINT ["bash", "/usr/local/bin/start-ha"]
+USER postgres
+ENTRYPOINT ["/opt/patroni/bin/patroni", "/etc/patroni.yml"]

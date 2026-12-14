@@ -77,8 +77,10 @@ primary. It uses no shared database credentials.
 5. During a maintenance window, stop the standalone source cleanly and confirm
    `pg_controldata` reports a clean shutdown. On db0 copy the stopped source's
    `18/docker` data directory with ownership and permissions intact to the same
-   path in the new volume. Keep the source volume offline. Leave both new replica
-   volumes empty. Run `ha up -d --no-deps postgres-dev` on db0 first. Wait for
+   path in the new volume. Patroni runs as `postgres` from startup. Ensure that
+   user owns `18` and `18/docker` in the copied volume with mode 0700. Keep the
+   source volume offline. Leave both new replica volumes empty. Run
+   `ha up -d --no-deps postgres-dev` on db0 first. Wait for
    leadership, then run it on both remaining hosts so Patroni clones the leader.
    Empty-cluster initialization is disabled. Writes can wait for the first sync
    standby. Bootstrap settings apply only when initializing the DCS.
