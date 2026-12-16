@@ -28,6 +28,22 @@ public sealed class ListingContentServiceTests
     private readonly Mock<IUnitOfWork> unitOfWork = new();
 
     [TestMethod]
+    public async Task GenerateAsync_UsesLiteModelAndNeverFallsBackToNonLiteModel()
+    {
+        GeminiTextGenerationRequest? sent = null;
+        generator.Setup(x => x.GenerateAsync(It.IsAny<GeminiTextGenerationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<GeminiTextGenerationRequest, CancellationToken>((request, _) => sent = request)
+            .ReturnsAsync(new GeminiTextGenerationResult(Answered, ListingContentService.ListingModel, 10, 20, null));
+
+        var result = await Service().GenerateAsync(product.Id);
+
+        result.IsSuccess.Should().BeTrue();
+        sent.Should().NotBeNull();
+        sent!.Model.Should().Be("gemini-3.5-flash-lite");
+        sent.FallbackModel.Should().Be("gemini-3.5-flash-lite");
+    }
+
+    [TestMethod]
     [DataRow(12)]
     [DataRow(0)]
     public async Task GenerateAsync_AnswerWithoutThirteenTags_FailsWithoutSavingAnything(int tagCount)
@@ -102,8 +118,7 @@ public sealed class ListingContentServiceTests
         result.Value.Tags.Should().HaveCount(13);
         result.Value.Tags.Select(tag => tag.Value).Should().NotContain("vintage camping adventure");
         generator.Verify(x => x.GenerateAsync(It.Is<GeminiTextGenerationRequest>(request => request.ResponseSchema != null
-            && request.Model == ListingContentService.ListingModel && request.FallbackModel == ListingContentService.ListingFallbackModel
-            && request.FallbackModel != request.Model), It.IsAny<CancellationToken>()), Times.Once);
+            && request.Model == ListingContentService.ListingModel && request.FallbackModel == ListingContentService.ListingFallbackModel), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     private void Answer(string text) =>

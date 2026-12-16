@@ -5,13 +5,27 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using APCS.Application.Abstractions.Ai;
 using APCS.Infrastructure.Options;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace APCS.Infrastructure.Services;
 
+public sealed class GeminiTextGenerationKeyState
+{
+    private int currentIndex;
+
+    public int CurrentIndex
+    {
+        get => Volatile.Read(ref currentIndex);
+        set => Volatile.Write(ref currentIndex, value);
+    }
+}
+
 public sealed class GeminiTextGenerationProvider(
     HttpClient httpClient,
-    IOptions<GeminiTextGenerationOptions> options) : IGeminiTextGenerationProvider
+    IOptions<GeminiTextGenerationOptions> options,
+    GeminiTextGenerationKeyState? keyState = null,
+    ILogger<GeminiTextGenerationProvider>? logger = null) : IGeminiTextGenerationProvider
 {
     private static readonly TimeSpan OverloadRetryDelay = TimeSpan.FromSeconds(3);
 
@@ -21,91 +35,116 @@ public sealed class GeminiTextGenerationProvider(
     };
 
     private readonly GeminiTextGenerationOptions settings = options.Value;
+    private readonly GeminiTextGenerationKeyState state = keyState ?? new GeminiTextGenerationKeyState();
 
     public bool IsConfigured => settings.IsConfigured;
 
-    public async Task<GeminiTextGenerationResult> GenerateAsync(
+    public Task<GeminiTextGenerationResult> GenerateAsync(
         GeminiTextGenerationRequest request,
         CancellationToken cancellationToken = default)
     {
         var parts = BuildParts(request);
-        var models = Models(request);
-        GenerateContentResponse? payload = null;
-        var model = models[0];
-        var attemptTimeoutSeconds = AttemptTimeout(request);
-        for (var attempt = 0; ; attempt++)
-        {
-            model = models[attempt];
-            var last = attempt == models.Length - 1;
-            using var httpRequest = CreateRequest(request, parts, $"models/{Uri.EscapeDataString(model)}:generateContent");
-
-            using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            attemptTimeout.CancelAfter(attemptTimeoutSeconds);
-            try
+        return ExecuteWithRetriesAsync(
+            request,
+            async (model, apiKey, _, _, attemptToken) =>
             {
-                using var response = await httpClient.SendAsync(httpRequest, attemptTimeout.Token);
-                payload = await response.Content.ReadFromJsonAsync<GenerateContentResponse>(attemptTimeout.Token);
-                if (response.IsSuccessStatusCode) break;
-                ThrowUnlessRetryable(response.StatusCode, payload?.Error, last);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                if (last)
-                    throw TimedOut(model);
-            }
+                using var httpRequest = CreateRequest(request, parts, apiKey, $"models/{Uri.EscapeDataString(model)}:generateContent");
+                using var response = await httpClient.SendAsync(httpRequest, attemptToken);
+                var payload = await response.Content.ReadFromJsonAsync<GenerateContentResponse>(attemptToken);
+                if (!response.IsSuccessStatusCode)
+                    return AttemptOutcome<GeminiTextGenerationResult>.Fail(response.StatusCode, payload?.Error);
 
-            if (attempt > 0) await Task.Delay(OverloadRetryDelay, cancellationToken);
-        }
+                var text = payload?.Candidates?
+                    .SelectMany(candidate => candidate.Content?.Parts ?? [])
+                    .Select(part => part.Text)
+                    .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
 
-        var text = payload?.Candidates?
-            .SelectMany(candidate => candidate.Content?.Parts ?? [])
-            .Select(part => part.Text)
-            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+                if (string.IsNullOrWhiteSpace(text))
+                    throw Unusable(BlockReason(payload));
 
-        if (string.IsNullOrWhiteSpace(text))
-            throw Unusable(BlockReason(payload));
-
-        var usage = payload?.UsageMetadata;
-        return new GeminiTextGenerationResult(
-            text,
-            model,
-            usage?.PromptTokenCount,
-            usage?.CandidatesTokenCount,
-            payload?.ResponseId);
+                var usage = payload?.UsageMetadata;
+                return AttemptOutcome<GeminiTextGenerationResult>.Success(new GeminiTextGenerationResult(
+                    text,
+                    model,
+                    usage?.PromptTokenCount,
+                    usage?.CandidatesTokenCount,
+                    payload?.ResponseId));
+            },
+            cancellationToken);
     }
 
-    public async Task<GeminiTextGenerationResult> GenerateStreamingAsync(
+    public Task<GeminiTextGenerationResult> GenerateStreamingAsync(
         GeminiTextGenerationRequest request,
         IGeminiTextStreamObserver observer,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(observer);
         var parts = BuildParts(request);
+        return ExecuteWithRetriesAsync(
+            request,
+            async (model, apiKey, notifyAttempt, restarted, attemptToken) =>
+            {
+                if (notifyAttempt)
+                    await observer.AttemptStartedAsync(model, restarted, cancellationToken);
+                using var httpRequest = CreateRequest(request, parts, apiKey, $"models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse");
+                using var response = await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, attemptToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    var failure = await response.Content.ReadFromJsonAsync<GenerateContentResponse>(attemptToken);
+                    return AttemptOutcome<GeminiTextGenerationResult>.Fail(response.StatusCode, failure?.Error);
+                }
+
+                var answer = await ReadStreamAsync(response, observer, cancellationToken, attemptToken);
+                if (answer.Error is null)
+                    return AttemptOutcome<GeminiTextGenerationResult>.Success(Completed(answer, model));
+
+                return AttemptOutcome<GeminiTextGenerationResult>.Fail(
+                    (HttpStatusCode)(answer.Error.Code ?? (int)HttpStatusCode.InternalServerError),
+                    answer.Error,
+                    answer.Text.Length > 0);
+            },
+            cancellationToken);
+    }
+
+    private async Task<T> ExecuteWithRetriesAsync<T>(
+        GeminiTextGenerationRequest request,
+        Func<string, string, bool, bool, CancellationToken, Task<AttemptOutcome<T>>> executeAttempt,
+        CancellationToken cancellationToken)
+    {
+        var keys = settings.EffectiveApiKeys;
         var models = Models(request);
         var attemptTimeoutSeconds = AttemptTimeout(request);
-        for (var attempt = 0; ; attempt++)
+        var keyIndex = state.CurrentIndex % keys.Count;
+        var keysTried = 1;
+        var notifyAttempt = true;
+        var restarted = false;
+
+        for (var attempt = 0; ; )
         {
             var model = models[attempt];
             var last = attempt == models.Length - 1;
-            await observer.AttemptStartedAsync(model, attempt > 0, cancellationToken);
-            using var httpRequest = CreateRequest(request, parts, $"models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse");
 
             using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             attemptTimeout.CancelAfter(attemptTimeoutSeconds);
             try
             {
-                using var response = await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, attemptTimeout.Token);
-                if (!response.IsSuccessStatusCode)
+                var outcome = await executeAttempt(model, keys[keyIndex], notifyAttempt, restarted, attemptTimeout.Token);
+                if (outcome.Succeeded)
+                    return outcome.Value!;
+
+                if (outcome.StatusCode == HttpStatusCode.TooManyRequests && keysTried < keys.Count)
                 {
-                    var failure = await response.Content.ReadFromJsonAsync<GenerateContentResponse>(attemptTimeout.Token);
-                    ThrowUnlessRetryable(response.StatusCode, failure?.Error, last);
+                    var nextKeyIndex = (keyIndex + 1) % keys.Count;
+                    logger?.LogWarning("Gemini text generation API key {KeyIndex} is rate limited, switching to key {NextKeyIndex}", keyIndex, nextKeyIndex);
+                    keyIndex = nextKeyIndex;
+                    keysTried++;
+                    state.CurrentIndex = keyIndex;
+                    notifyAttempt = outcome.HasOutput;
+                    restarted = outcome.HasOutput;
+                    continue;
                 }
-                else
-                {
-                    var answer = await ReadStreamAsync(response, observer, cancellationToken, attemptTimeout.Token);
-                    if (answer.Error is null) return Completed(answer, model);
-                    ThrowUnlessRetryable((HttpStatusCode)(answer.Error.Code ?? (int)HttpStatusCode.InternalServerError), answer.Error, last);
-                }
+
+                ThrowUnlessRetryable(outcome.StatusCode, outcome.Error, last);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -114,6 +153,9 @@ public sealed class GeminiTextGenerationProvider(
             }
 
             if (attempt > 0) await Task.Delay(OverloadRetryDelay, cancellationToken);
+            attempt++;
+            notifyAttempt = true;
+            restarted = true;
         }
     }
 
@@ -161,10 +203,10 @@ public sealed class GeminiTextGenerationProvider(
     private TimeSpan AttemptTimeout(GeminiTextGenerationRequest request) =>
         request.AttemptTimeout ?? TimeSpan.FromSeconds(settings.AttemptTimeoutSeconds);
 
-    private HttpRequestMessage CreateRequest(GeminiTextGenerationRequest request, List<object> parts, string path)
+    private HttpRequestMessage CreateRequest(GeminiTextGenerationRequest request, List<object> parts, string apiKey, string path)
     {
         var httpRequest = new HttpRequestMessage(HttpMethod.Post, path);
-        httpRequest.Headers.Add("x-goog-api-key", settings.ApiKey);
+        httpRequest.Headers.Add("x-goog-api-key", apiKey);
         httpRequest.Content = JsonContent.Create(new
         {
             systemInstruction = string.IsNullOrWhiteSpace(request.SystemInstruction)
@@ -308,5 +350,12 @@ public sealed class GeminiTextGenerationProvider(
         public GeminiError? Error { get; set; }
 
         public void Append(string chunk) => text.Append(chunk);
+    }
+
+    private readonly record struct AttemptOutcome<T>(bool Succeeded, T? Value, HttpStatusCode StatusCode, GeminiError? Error, bool HasOutput)
+    {
+        public static AttemptOutcome<T> Success(T value) => new(true, value, HttpStatusCode.OK, null, false);
+        public static AttemptOutcome<T> Fail(HttpStatusCode statusCode, GeminiError? error, bool hasOutput = false) =>
+            new(false, default, statusCode, error, hasOutput);
     }
 }

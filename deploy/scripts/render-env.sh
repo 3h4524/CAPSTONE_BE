@@ -62,7 +62,7 @@ values["APCS_API_DATABASE_CONNECTION_STRING"] = database_connection or (
 )
 optional_api_settings = (
     (prod_secrets, ("ConnectionStrings__ReadReplicaUser", "ConnectionStrings__ReadReplicaAnalytics")),
-    (prod_external, ("Instagram__AccessToken", "Instagram__AccountId")),
+    (prod_external, ("Instagram__AccessToken", "Instagram__AccountId", "Gemini__TextGeneration__ApiKeys")),
 )
 api_settings = []
 for source, names in optional_api_settings:
