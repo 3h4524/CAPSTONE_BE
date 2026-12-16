@@ -51,10 +51,9 @@ public sealed class ListingContentService(
     internal const string ListingModel = "gemini-3.5-flash-lite";
 
     /// <summary>
-    /// Asked when <see cref="ListingModel"/> is overloaded (503): another model, since Google's demand spikes hit one model
-    /// at a time and asking the same one again within seconds rarely helps.
+    /// Kept on <see cref="ListingModel"/> so transient overload retries never escalate to a non-lite model.
     /// </summary>
-    internal const string ListingFallbackModel = "gemini-3.5-flash";
+    internal const string ListingFallbackModel = "gemini-3.5-flash-lite";
 
     public async Task<Result<ListingContentResponseDto>> GetOrGenerateAsync(
         Guid productId,
