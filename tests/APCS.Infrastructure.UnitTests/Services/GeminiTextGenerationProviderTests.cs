@@ -10,6 +10,8 @@ namespace APCS.Infrastructure.UnitTests.Services;
 [TestClass]
 public sealed class GeminiTextGenerationProviderTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     private const string Generated = """{"candidates":[{"content":{"parts":[{"text":"{\"title\":\"ok\"}"}]}}]}""";
     private const string Overloaded = """{"error":{"message":"This model is currently experiencing high demand."}}""";
 
@@ -23,7 +25,7 @@ public sealed class GeminiTextGenerationProviderTests
             return request.RequestUri.AbsolutePath.Contains("primary-model") ? Response(HttpStatusCode.ServiceUnavailable, Overloaded) : Response(HttpStatusCode.OK, Generated);
         });
 
-        var result = await provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."));
+        var result = await provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."), TestContext.CancellationToken);
 
         result.Model.Should().Be("fallback-model");
         result.Text.Should().Contain("title");
@@ -36,7 +38,7 @@ public sealed class GeminiTextGenerationProviderTests
         var calls = 0;
         var provider = Provider(_ => { calls++; return Response(HttpStatusCode.OK, Generated); });
 
-        var result = await provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."));
+        var result = await provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."), TestContext.CancellationToken);
 
         result.Model.Should().Be("primary-model");
         calls.Should().Be(1);
@@ -48,7 +50,7 @@ public sealed class GeminiTextGenerationProviderTests
         var calls = 0;
         var provider = Provider(_ => { calls++; return Response(HttpStatusCode.BadRequest, """{"error":{"message":"API key not valid."}}"""); });
 
-        var act = () => provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."));
+        var act = () => provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."), TestContext.CancellationToken);
 
         (await act.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         calls.Should().Be(1);
@@ -139,7 +141,7 @@ public sealed class GeminiTextGenerationProviderTests
             ? Response(HttpStatusCode.ServiceUnavailable, Overloaded)
             : Stream("""{"candidates":[{"content":{"parts":[{"text":"{\"title\":\"ok\"}"}]}}]}"""));
 
-        var result = await provider.GenerateStreamingAsync(new GeminiTextGenerationRequest("Write a listing."), observer);
+        var result = await provider.GenerateStreamingAsync(new GeminiTextGenerationRequest("Write a listing."), observer, TestContext.CancellationToken);
 
         result.Model.Should().Be("fallback-model");
         observer.Events.Should().Equal("attempt:primary-model", "restart:fallback-model", "text:{\"title\":\"ok\"}");
@@ -153,7 +155,7 @@ public sealed class GeminiTextGenerationProviderTests
             ? Stream("""{"candidates":[{"content":{"parts":[{"text":"{\"ti"}]}}]}""", """{"error":{"code":503,"message":"Overloaded."}}""")
             : Stream("""{"candidates":[{"content":{"parts":[{"text":"{\"title\":\"ok\"}"}]}}]}"""));
 
-        var result = await provider.GenerateStreamingAsync(new GeminiTextGenerationRequest("Write a listing."), observer);
+        var result = await provider.GenerateStreamingAsync(new GeminiTextGenerationRequest("Write a listing."), observer, TestContext.CancellationToken);
 
         result.Text.Should().Be("{\"title\":\"ok\"}");
         observer.Events.Should().Equal("attempt:primary-model", "text:{\"ti", "restart:fallback-model", "text:{\"title\":\"ok\"}");
@@ -228,7 +230,7 @@ public sealed class GeminiTextGenerationProviderTests
             },
             new GeminiTextGenerationOptions { ApiKeys = ["key-1", "key-2"], Model = "primary-model", FallbackModel = "fallback-model" });
 
-        var result = await provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."));
+        var result = await provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."), TestContext.CancellationToken);
 
         result.Model.Should().Be("primary-model");
         usedKeys.Should().Equal("key-1", "key-2");
@@ -258,8 +260,8 @@ public sealed class GeminiTextGenerationProviderTests
             Microsoft.Extensions.Options.Options.Create(options),
             state);
 
-        await firstProvider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."));
-        await secondProvider.GenerateAsync(new GeminiTextGenerationRequest("Write another listing."));
+        await firstProvider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."), TestContext.CancellationToken);
+        await secondProvider.GenerateAsync(new GeminiTextGenerationRequest("Write another listing."), TestContext.CancellationToken);
 
         calls.Should().Equal("key-1", "key-2", "key-2");
     }
@@ -276,7 +278,7 @@ public sealed class GeminiTextGenerationProviderTests
             },
             new GeminiTextGenerationOptions { ApiKeys = ["key-1", "key-2"], Model = "primary-model", FallbackModel = "fallback-model" });
 
-        var act = () => provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."));
+        var act = () => provider.GenerateAsync(new GeminiTextGenerationRequest("Write a listing."), TestContext.CancellationToken);
 
         (await act.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         usedKeys.Should().Equal("key-1", "key-2");
@@ -298,7 +300,7 @@ public sealed class GeminiTextGenerationProviderTests
             },
             new GeminiTextGenerationOptions { ApiKeys = ["key-1", "key-2"], Model = "primary-model", FallbackModel = "fallback-model" });
 
-        var result = await provider.GenerateStreamingAsync(new GeminiTextGenerationRequest("Write a listing."), observer);
+        var result = await provider.GenerateStreamingAsync(new GeminiTextGenerationRequest("Write a listing."), observer, TestContext.CancellationToken);
 
         result.Text.Should().Be("{\"title\":\"ok\"}");
         usedKeys.Should().Equal("key-1", "key-2");

@@ -35,7 +35,7 @@ public sealed class ListingContentServiceTests
             .Callback<GeminiTextGenerationRequest, CancellationToken>((request, _) => sent = request)
             .ReturnsAsync(new GeminiTextGenerationResult(Answered, ListingContentService.ListingModel, 10, 20, null));
 
-        var result = await Service().GenerateAsync(product.Id);
+        var result = await Service().GenerateAsync(product.Id, cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         sent.Should().NotBeNull();
@@ -51,7 +51,7 @@ public sealed class ListingContentServiceTests
         var tags = string.Join(",", Enumerable.Range(1, tagCount).Select(i => $$"""{"value":"tag {{i}}","type":"primary"}"""));
         Answer($$"""{"title":"Road trip tee","description":"A soft tee.","tags":[{{tags}}]}""");
 
-        var result = await Service().GenerateAsync(product.Id);
+        var result = await Service().GenerateAsync(product.Id, cancellationToken: TestContext.CancellationToken);
 
         result.Error.Code.Should().Be("ListingContent.IncompleteResponse");
         unitOfWork.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
@@ -63,7 +63,7 @@ public sealed class ListingContentServiceTests
         var tags = string.Join(",", Enumerable.Range(1, 12).Select(i => $$"""{"value":"tag {{i}}","type":"primary"}"""));
         Answer($$"""{"title":"Road trip tee","description":"A soft tee.","tags":[{{tags}},{"value":"vintage camping adventure","type":"long_tail"}]}""");
 
-        var result = await Service().GenerateAsync(product.Id);
+        var result = await Service().GenerateAsync(product.Id, cancellationToken: TestContext.CancellationToken);
 
         result.Error.Code.Should().Be("ListingContent.IncompleteResponse");
         unitOfWork.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
@@ -74,7 +74,7 @@ public sealed class ListingContentServiceTests
     {
         Answer("Sorry, I cannot help with that.");
 
-        var result = await Service().GenerateAsync(product.Id);
+        var result = await Service().GenerateAsync(product.Id, cancellationToken: TestContext.CancellationToken);
 
         result.Error.Code.Should().Be("ListingContent.IncompleteResponse");
     }
@@ -89,7 +89,7 @@ public sealed class ListingContentServiceTests
         generator.Setup(x => x.GenerateAsync(It.IsAny<GeminiTextGenerationRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException("Gemini text generation request failed: API key not valid.", null, status));
 
-        var result = await Service().GenerateAsync(product.Id);
+        var result = await Service().GenerateAsync(product.Id, cancellationToken: TestContext.CancellationToken);
 
         result.Error.Code.Should().Be(code);
         result.Error.Message.Should().NotContain("API key");
@@ -101,7 +101,7 @@ public sealed class ListingContentServiceTests
         generator.Setup(x => x.GenerateAsync(It.IsAny<GeminiTextGenerationRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("Gemini returned an empty generation."));
 
-        var result = await Service().GenerateAsync(product.Id);
+        var result = await Service().GenerateAsync(product.Id, cancellationToken: TestContext.CancellationToken);
 
         result.Error.Code.Should().Be("ListingContent.GenerationFailed");
     }
@@ -112,7 +112,7 @@ public sealed class ListingContentServiceTests
         var tags = string.Join(",", Enumerable.Range(1, 15).Select(i => $$"""{"value":"tag {{i}}","type":"primary"}"""));
         Answer($$"""{"title":"Road trip tee","description":"A soft tee.","tags":[{"value":"vintage camping adventure","type":"long_tail"},{{tags}}]}""");
 
-        var result = await Service().GenerateAsync(product.Id);
+        var result = await Service().GenerateAsync(product.Id, cancellationToken: TestContext.CancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         result.Value.Tags.Should().HaveCount(13);
