@@ -41,7 +41,7 @@ case "$target" in
     "$deploy_dir/scripts/render-env.sh"
     ensure_data_services
     ensure_backup_image
-    docker compose run --rm --no-deps backup /usr/local/bin/backup.sh --only prod --label "$tag"
+    docker compose run --rm --no-deps backup /usr/local/bin/backup.sh --only dev --label "$tag"
     "$deploy_dir/scripts/migrate.sh" prod migrate
     "$deploy_dir/scripts/deploy.sh" api "$tag"
     ;;
