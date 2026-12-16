@@ -194,7 +194,9 @@ public static class DependencyInjection
         services.AddScoped<IVideoFirstFramePreparer, MiniMaxFirstFramePreparer>();
         services.PostConfigure<GeminiTextGenerationOptions>(options =>
         {
-            if (string.IsNullOrWhiteSpace(options.ApiKey))
+            if (!options.HasApiKeys)
+                options.ApiKeys = configuration.GetOptionalStringArray($"{GeminiTextGenerationOptions.SectionName}:{nameof(GeminiTextGenerationOptions.ApiKeys)}");
+            if (string.IsNullOrWhiteSpace(options.ApiKey) && !options.HasApiKeys)
                 options.ApiKey = configuration[$"{GeminiEmbeddingOptions.SectionName}:ApiKey"] ?? string.Empty;
         });
         services.AddOptions<AssistantOptions>()
@@ -514,6 +516,7 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(60);
         });
         services.AddSingleton<IRagTokenizer, RagTokenizer>();
+        services.AddSingleton<GeminiTextGenerationKeyState>();
         services.AddHttpClient<GeminiTextGenerationProvider>((provider, client) =>
         {
             var options = provider.GetRequiredService<IOptions<GeminiTextGenerationOptions>>().Value;

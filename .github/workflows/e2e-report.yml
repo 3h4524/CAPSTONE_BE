@@ -200,11 +200,18 @@ jobs:
                   "",
                   "> ℹ️ **Notice:** Remote test report ingestion was skipped because the ingest target or Secret Manager key `test-reports-ingest-key` is not configured or unavailable."
               ])
-          else:
+          elif report_data is not None:
               markdown.extend([
                   "",
                   f"> 📡 Ingesting the test report via `{ingest_url}`..."
               ])
+
+          if report_data is None:
+              markdown.extend([
+                  "",
+                  "> ⚠️ **Warning:** No Playwright report (`report.json`) was found. The suite failed before Playwright produced a report — see the *Print E2E failure diagnostics* step below and the uploaded `scripts/e2e/.run` logs in the run artifacts."
+              ])
+              print("WARNING: no Playwright report (report.json) found; the suite failed before Playwright ran to completion. See the failure diagnostics step and the uploaded logs.")
 
           if summary_file:
               try:
@@ -240,6 +247,8 @@ jobs:
                   print(f"Failed to ingest report to {target_endpoint}: {ex}")
           elif not ingest_url or not ingest_key:
               print("Ingest URL or Secret Manager key is not configured; skipping remote ingest.")
+          elif report_data is None:
+              print("Skipping remote ingest: no Playwright report was produced.")
           EOF
 
       - name: Upload Test Report Artifacts
@@ -250,11 +259,48 @@ jobs:
           path: |
             ${{ github.workspace }}/CAPSTONE_FE/test-results/report/report.json
             ${{ github.workspace }}/CAPSTONE_FE/playwright-report/
+            ${{ github.workspace }}/CAPSTONE_BE/scripts/e2e/.run/*.log
+            ${{ github.workspace }}/CAPSTONE_BE/tests/APCS.E2E.Automation/bin/Debug/net8.0/TestResults/*.log
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Print E2E failure diagnostics
+        if: steps.test_run.outcome != 'success'
+        shell: bash
+        run: |
+          LOG_DIR="$GITHUB_WORKSPACE/CAPSTONE_BE/scripts/e2e/.run"
+          TEST_RESULTS_DIR="$GITHUB_WORKSPACE/CAPSTONE_BE/tests/APCS.E2E.Automation/bin/Debug/net8.0/TestResults"
+          {
+            echo "## ❌ E2E failure diagnostics"
+            echo ""
+            echo "The .NET orchestration test failed, and \`dotnet test\` does not print the underlying exception or the child-process logs to the console, so the log tails below are the actual failure reason. Full logs are attached to the \`playwright-e2e-report\` artifact."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          show_log() {
+            local title="$1" file="$2" lines="$3"
+            echo "::group::$title"
+            echo "### $title" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "$file" ]; then
+              tail -n "$lines" "$file" || true
+              tail -n "$lines" "$file" >> "$GITHUB_STEP_SUMMARY" || true
+            else
+              echo "Not found: $file"
+              echo "Not found: $file" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "::endgroup::"
+          }
+          for test_log in "$TEST_RESULTS_DIR"/*.log; do
+            [ -e "$test_log" ] || continue
+            show_log "Test log: $(basename "$test_log")" "$test_log" 300
+          done
+          show_log "API log (scripts/e2e/.run/api.log)" "$LOG_DIR/api.log" 200
+          show_log "Playwright log (scripts/e2e/.run/playwright.log)" "$LOG_DIR/playwright.log" 300
+          show_log "SMTP sink log (scripts/e2e/.run/smtp.log)" "$LOG_DIR/smtp.log" 50
 
       - name: Assert Test Succeeded
         if: steps.test_run.outcome != 'success'
         run: |
-          echo "E2E tests failed. See the workflow summary for the report and ingestion status."
+          echo "E2E tests failed. See the workflow summary for the report, the failure diagnostics, and the ingestion status."
           exit 1
