@@ -50,6 +50,9 @@ public sealed class AiClipPhaseSettings
     /// <summary>A scene that has no clip this long after it was submitted is given up.</summary>
     public int SceneTimeoutMinutes { get; set; } = 25;
 
+    /// <summary>Time allowed for source preparation and the submission HTTP call to record its outcome.</summary>
+    public int SubmissionTimeoutSeconds { get; set; } = 600;
+
     /// <summary>How often the provider may turn a scene away (over quota, overloaded) before the job fails.</summary>
     public int MaxBusyAttempts { get; set; } = 3;
 
@@ -60,4 +63,5 @@ public sealed class AiClipPhaseSettings
     public TimeSpan FirstPollDelay => TimeSpan.FromSeconds(Math.Max(0, FirstPollDelaySeconds));
     public TimeSpan CallbackPollInterval => TimeSpan.FromSeconds(Math.Max(1, CallbackPollIntervalSeconds));
     public TimeSpan SceneTimeout => TimeSpan.FromMinutes(Math.Max(1, SceneTimeoutMinutes));
+    public TimeSpan SubmissionTimeout => TimeSpan.FromSeconds(Math.Max(1, SubmissionTimeoutSeconds));
 }

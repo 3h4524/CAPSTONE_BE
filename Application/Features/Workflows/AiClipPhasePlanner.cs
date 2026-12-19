@@ -23,6 +23,10 @@ public sealed record AiClipPlan(IReadOnlyList<AiClipSettlement> Settlements, IRe
 /// </summary>
 public static class AiClipPhasePlanner
 {
+    public static bool SubmissionInFlight(AiShotJobState scene, DateTime now, AiClipPhaseSettings settings) =>
+        scene is { Status: "submitting", Failure: null, SubmissionId: not null, SubmissionStartedAt: { } started } &&
+        now - started < settings.SubmissionTimeout;
+
     public static AiClipPlan Plan(IReadOnlyList<AiClipJob> jobs, DateTime now, AiClipPhaseSettings settings)
     {
         var settlements = new List<AiClipSettlement>();
@@ -43,6 +47,12 @@ public static class AiClipPhasePlanner
             {
                 switch (scene.Status)
                 {
+                    case "submitting":
+                        // A resumed run can still be waiting for its original POST. It consumes a provider slot,
+                        // but must not be sent again or failed while that call is still within its time limit.
+                        inFlight++;
+                        inFlightByUser[job.UserId] = inFlightByUser.GetValueOrDefault(job.UserId) + 1;
+                        break;
                     case "ready":
                         stores.Add(new(job.JobId, scene.SceneOrder, AiClipAction.Store));
                         break;
@@ -79,7 +89,7 @@ public static class AiClipPhasePlanner
         // The provider turned the scene down for good (or its prompt was blocked): trying again cannot change it.
         if (scenes.Any(scene => scene.Status == "failed")) return "AiShotRejected";
         // A request that was started but whose outcome was never recorded may have been billed: never send it again.
-        if (scenes.Any(scene => scene.Status == "submitting")) return "AiVideoSubmissionUncertain";
+        if (scenes.Any(scene => scene.Status == "submitting" && !SubmissionInFlight(scene, now, settings))) return "AiVideoSubmissionUncertain";
         // The provider kept turning the scene away (over quota, overloaded).
         if (scenes.Any(scene => scene.Status == "pending" && scene.BusyAttempts >= settings.MaxBusyAttempts)) return "AiVideoBusy";
         if (scenes.Any(scene => scene.Status is "polling" or "ready" && scene.SubmittedAt is { } submitted && now - submitted > settings.SceneTimeout))

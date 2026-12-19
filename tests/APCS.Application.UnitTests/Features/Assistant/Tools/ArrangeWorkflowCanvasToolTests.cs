@@ -49,6 +49,17 @@ public sealed class ArrangeWorkflowCanvasToolTests
         action.Payload.GetProperty("layout").GetString().Should().Be(layout);
         action.Payload.GetProperty("spacing").GetString().Should().Be("comfortable");
         action.Payload.GetProperty("perRow").GetInt32().Should().Be(3);
+        action.Payload.GetProperty("autoApply").GetBoolean().Should().BeFalse();
+    }
+
+    [TestMethod]
+    public async Task ExecuteAsync_WithAnExplicitArrangement_EmitsAutoApplyPermission()
+    {
+        var outcome = await Run("""{"layout":"vertical","reply":"Here is the layout."}""",
+            Context() with { CanAutoApplyArrangement = true });
+
+        var action = outcome.Events.Single().Data.Should().BeOfType<AssistantClientActionData>().Subject;
+        action.Payload.GetProperty("autoApply").GetBoolean().Should().BeTrue();
     }
 
     [TestMethod]

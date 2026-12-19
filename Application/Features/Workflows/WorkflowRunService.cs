@@ -164,7 +164,7 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
         // without a video still waits at Mockup Approval and can retry a failed publish step, but has nothing else.
         var hasVideo = checkpoints.Any(x => x.NodeType == "generate-video");
         var publishesWithoutVideo = !hasVideo && checkpoints.Any(x => WorkflowCapabilityRegistry.PublishSteps.Contains(x.NodeType));
-        if (!hasVideo && request.Action is "resume_mockups" or "approve_video" or "reject_video" or "rerender" or "retry" or "regenerate_ai_shot" &&
+        if (!hasVideo && request.Action is "save_config" or "resume_mockups" or "approve_video" or "reject_video" or "rerender" or "retry" or "regenerate_ai_shot" &&
             !(publishesWithoutVideo && request.Action is "resume_mockups" or "retry"))
             return Result.Failure<RunResponse>(Error.Conflict("InvalidCheckpoint", "This run has no video step."));
         if (publishesWithoutVideo && request.Action == "retry" &&
@@ -191,6 +191,46 @@ public sealed class WorkflowRunService(ICurrentUser user, IRepository<Workflow> 
                 await runtime.AdvanceAsync(run, ct, listingStream);
             }
             else runtime.RestartPrintify(checkpoints);
+        }
+        else if (request.Action == "save_config")
+        {
+            if (request.Config is null)
+                return Result.Failure<RunResponse>(Error.Validation("Provide the video's settings to save."));
+            if (run.Status is not ("cancelled" or "failed" or "waiting_for_input" or "waiting_for_review"))
+                return Result.Failure<RunResponse>(Error.Conflict("InvalidCheckpoint", "Stop the video before saving its settings. A completed run cannot be edited."));
+            var config = request.Config;
+            if (run.RunGroupId != null && targetResolver != null)
+            {
+                var resolved = await targetResolver.ResolveForRunAsync(run, config, ct);
+                if (resolved.Error != null) return Result.Failure<RunResponse>(Error.Validation(resolved.Error));
+                config = resolved.Config;
+            }
+            if (!capabilities.IsModeEnabled(config.Mode))
+                return Result.Failure<RunResponse>(new("UnsupportedVideoMode", "This video mode is unavailable.", ErrorType.Validation));
+            var validation = await validator.ValidateAsync(config, ct);
+            if (!validation.IsValid)
+                return Result.Failure<RunResponse>(Error.Validation(string.Join(" ", validation.Errors.Select(x => x.ErrorMessage))));
+            // A deferred final render can still be working while the run waits at Review Video.
+            if ((await jobs.FindAsync(x => x.WorkflowRunId == id &&
+                    (x.Status == "queued" || x.Status == "leased" || x.Status == AiClipPhase.JobStatus), ct)).Count > 0)
+                return Result.Failure<RunResponse>(Error.Conflict("InvalidCheckpoint", "Stop the video before saving its settings."));
+            var generate = checkpoints.Single(x => x.NodeType == "generate-video");
+            var stored = WorkflowJson.Write(config);
+            if (stored != WorkflowJson.Write(WorkflowJson.Read<GenerateVideoConfig>(generate.InputSnapshot)))
+            {
+                generate.InputSnapshot = stored;
+                generate.Attempt++;
+                generate.UpdatedAt = time.GetUtcNow().UtcDateTime;
+                // Saving does not render or spend an allowance. A stopped run must render changed settings when it
+                // resumes, even if its previous video had finished before it was stopped. Stored clips stay reusable.
+                if (run.Status == "cancelled")
+                    foreach (var step in checkpoints.Where(x => x.NodeType is "generate-video" or "review-video" or "export-zip"))
+                    {
+                        step.Status = "cancelled"; step.OutputSnapshot = "{}";
+                        step.UpdatedAt = time.GetUtcNow().UtcDateTime;
+                    }
+                else if (generate.Status == "failed") generate.OutputSnapshot = "{}";
+            }
         }
         else if (request.Action == "cancel")
         {

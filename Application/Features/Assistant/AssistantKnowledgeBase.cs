@@ -85,7 +85,7 @@ public sealed partial class AssistantKnowledgeBase(
         var normalized = WhiteSpace().Replace(session.Message.Trim(), " ").ToLowerInvariant();
         var pathname = PagePath(session.Context?.Route);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{role}\u001f{pathname}\u001f{normalized}")))[..32].ToLowerInvariant();
-        return $"assistant:answer:{generation}:{hash}";
+        return $"assistant:answer:v2:{generation}:{hash}";
     }
 
     private static string PagePath(string? route)

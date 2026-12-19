@@ -272,6 +272,45 @@ public sealed class WorkflowRunGroupServiceTests
     }
 
     [TestMethod]
+    public async Task UpdateConfigAsync_StoppedAtMockupApproval_SavesForTheDesignAndResumesWithIt()
+    {
+        var data = new RunGroupTestData();
+        var group = await data.StartAsync();
+        var stopped = (await data.Service.CancelAsync(group.Id, new(group.Revision), default)).Value;
+        var own = data.SharedConfig() with { OutputFormat = "square" };
+
+        var saved = await data.Service.UpdateConfigAsync(group.Id,
+            new(stopped.Revision, data.Preview.Id, data.PreviewDesign.Id.ToString(), own), default);
+
+        saved.IsSuccess.Should().BeTrue(saved.IsFailure ? saved.Error.Message : null);
+        saved.Value.Status.Should().Be("cancelled");
+        saved.Value.Targets.Single().Config!.OutputFormat.Should().Be("square");
+        data.Base.RunRows.Should().BeEmpty();
+        var resumed = (await data.Service.ResumeAsync(group.Id, new(saved.Value.Revision), default)).Value;
+        var confirmed = await data.Service.ConfirmAsync(group.Id, new(resumed.Revision), default);
+        confirmed.IsSuccess.Should().BeTrue(confirmed.IsFailure ? confirmed.Error.Message : null);
+        WorkflowJson.Read<GenerateVideoConfig>(data.Base.NodeRows.Single(x => x.NodeType == "generate-video").InputSnapshot)
+            .OutputFormat.Should().Be("square");
+    }
+
+    [TestMethod]
+    public async Task UpdateConfigAsync_DesignAlreadyHasARun_DoesNotSilentlyStoreAnUnusedOverride()
+    {
+        var data = new RunGroupTestData();
+        var group = await data.StartAsync();
+        await data.Service.ConfirmAsync(group.Id, new(group.Revision), default);
+        // Automatic approval can leave a group waiting for other designs while this design has started.
+        var stored = data.GroupRows.Single(); stored.Status = "waiting_for_targets";
+        var before = stored.TargetOverrides;
+
+        var result = await data.Service.UpdateConfigAsync(group.Id,
+            new(stored.Revision, data.Preview.Id, data.PreviewDesign.Id.ToString(), data.SharedConfig() with { OutputFormat = "square" }), default);
+
+        result.Error.Code.Should().Be("TargetsConfirmed");
+        stored.TargetOverrides.Should().Be(before);
+    }
+
+    [TestMethod]
     public async Task UpdateConfigAsync_OwnSettings_AreTheOnesThatDesignsRunUses()
     {
         var data = new RunGroupTestData();
@@ -1435,6 +1474,86 @@ public sealed class WorkflowRunGroupServiceTests
     }
 
     [TestMethod]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    public async Task PlannerWriteListingAsync_VideoFails_RecordsTheIndependentListingResult(bool failsBeforeWriting, bool listingSucceeds)
+    {
+        var (data, run) = await QueuedAiRunAsync();
+        var listing = data.Base.AddListingStep(run);
+        var printify = AddPrintifyStep(data, run);
+        var claim = (await data.GroupPlanner.ClaimNextAsync(_ => { }, default))!;
+        await data.GroupPlanner.PreparePromptsAsync(claim, _ => { }, default);
+        var video = Step(data, run, "generate-video");
+        var response = new APCS.Application.Features.ListingContent.Dtos.ListingContentResponseDto(
+            run.ProductId, Guid.NewGuid(), "Saved listing for this design", "Saved description", [], 3, "text-model", WorkflowTestData.Now.UtcDateTime);
+        if (failsBeforeWriting) await data.Base.Runtime.FailAsync(run, video.Id, "Video failed independently", default);
+        data.Base.ListingContent.Setup(x => x.GetOrGenerateAsync(run.ProductId, It.IsAny<CancellationToken>(),
+            It.IsAny<APCS.Application.Features.ListingContent.Common.IListingGenerationObserver?>()))
+            .Returns(async () =>
+            {
+                if (!failsBeforeWriting) await data.Base.Runtime.FailAsync(run, video.Id, "Video failed independently", default);
+                return listingSucceeds ? Result.Success(response)
+                    : Result.Failure<APCS.Application.Features.ListingContent.Dtos.ListingContentResponseDto>(Error.Failure("ListingFailed", "Listing provider failed"));
+            });
+        var notifier = new Mock<IWorkflowRunNotifier>();
+        var planner = new RunGroupPlanner(data.Base.State.Object, data.Base.Unit.Object, data.Base.Runtime, data.Base.Time, notifier.Object);
+        var jobId = data.Base.JobRows.Single().Id;
+
+        await planner.WriteListingAsync(claim, _ => { }, default);
+
+        listing.Status.Should().Be(listingSucceeds ? "succeeded" : "failed");
+        listing.Stage.Should().Be(listingSucceeds ? "Generated" : null);
+        listing.Progress.Should().Be(listingSucceeds ? 100 : 0);
+        if (listingSucceeds)
+            WorkflowJson.Read<APCS.Application.Features.ListingContent.Dtos.ListingContentResponseDto>(listing.OutputSnapshot).Should().BeEquivalentTo(response);
+        else listing.ErrorMessage.Should().Be("Listing provider failed");
+        run.Status.Should().Be("failed");
+        run.ErrorMessage.Should().Be("Video failed independently");
+        video.Status.Should().Be("failed");
+        printify.Status.Should().Be("pending");
+        Step(data, run, "export-zip").Status.Should().Be("pending");
+        data.Base.JobRows.Should().ContainSingle().Which.Id.Should().Be(jobId);
+        notifier.Verify(x => x.RunChangedAsync(run, It.IsAny<CancellationToken>()), Times.Once);
+        data.Base.ListingContent.Verify(x => x.GetOrGenerateAsync(run.ProductId, It.IsAny<CancellationToken>(),
+            It.IsAny<APCS.Application.Features.ListingContent.Common.IListingGenerationObserver?>()), Times.Once);
+        var target = (await data.Service.GetAsync(run.RunGroupId!.Value, default)).Value.Targets.Single();
+        target.Listing!.Status.Should().Be(listing.Status);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PlannerWriteListingAsync_ExplicitCancel_DoesNotOverwriteTheStoppedListing(bool cancelsDuringWriting)
+    {
+        var data = new RunGroupTestData();
+        var group = await data.StartAsync();
+        await data.Service.ConfirmAsync(group.Id, new(group.Revision), default);
+        var run = data.Base.RunRows.Single();
+        var listing = data.Base.AddListingStep(run);
+        var claim = (await data.GroupPlanner.ClaimNextAsync(_ => { }, default))!;
+        if (cancelsDuringWriting)
+            data.Base.ListingContent.Setup(x => x.GetOrGenerateAsync(run.ProductId, It.IsAny<CancellationToken>(),
+                It.IsAny<APCS.Application.Features.ListingContent.Common.IListingGenerationObserver?>()))
+                .Returns(async () =>
+                {
+                    await data.Service.CancelAsync(group.Id, new(data.GroupRows.Single().Revision), default);
+                    return Result.Success(new APCS.Application.Features.ListingContent.Dtos.ListingContentResponseDto(
+                        run.ProductId, Guid.NewGuid(), "Late listing", "Late content", [], 1, "text-model", WorkflowTestData.Now.UtcDateTime));
+                });
+        else await data.Service.CancelAsync(group.Id, new(data.GroupRows.Single().Revision), default);
+
+        await data.GroupPlanner.WriteListingAsync(claim, _ => { }, default);
+
+        run.Status.Should().Be("cancelled");
+        listing.Status.Should().Be("cancelled");
+        listing.OutputSnapshot.Should().Be("{}");
+        data.Base.ListingContent.Verify(x => x.GetOrGenerateAsync(run.ProductId, It.IsAny<CancellationToken>(),
+            It.IsAny<APCS.Application.Features.ListingContent.Common.IListingGenerationObserver?>()), cancelsDuringWriting ? Times.Once() : Times.Never());
+    }
+
+    [TestMethod]
     public async Task PlannerAdvanceNextAsync_AiScenesAndAListing_DoesEveryPartInOneGo()
     {
         var (data, run) = await QueuedAiRunAsync();
@@ -1591,6 +1710,98 @@ public sealed class WorkflowRunGroupServiceTests
         (await data.GroupPlanner.AdvanceNextAsync(_ => { }, default)).Should().BeTrue();
         // Nothing changed, so the video is made again under the version the stop left unfinished.
         data.Base.VideoRows.Where(x => x.WorkflowRunId == run.Id).Should().ContainSingle().Which.Status.Should().Be("queued");
+    }
+
+    [TestMethod]
+    [DataRow("standard")]
+    [DataRow("ai_shot")]
+    public async Task ResumeAsync_SavedModeAfterCancel_UsesEachRunsSavedSettingsAndAllowance(string savedMode)
+    {
+        var data = new RunGroupTestData();
+        var original = savedMode == "standard" ? data.AiConfig() : data.SharedConfig();
+        var workflow = data.AddWorkflow(original);
+        var group = (await data.Service.StartAsync(workflow.Id, new(4, "switch-mode"), default)).Value;
+        await data.Service.ConfirmAsync(group.Id, new(group.Revision), default);
+        var stopped = (await data.Service.CancelAsync(group.Id, new(data.GroupRows.Single().Revision), default)).Value;
+        var run = data.Base.RunRows.Single();
+        var config = savedMode == "standard" ? data.SharedConfig() : data.AiConfig();
+        var saved = await data.RunService.ActionAsync(run.Id, new(run.Revision, "save_config", Config: config), default);
+        saved.IsSuccess.Should().BeTrue(saved.IsFailure ? saved.Error.Message : null);
+        data.Entitlements.AllowancesRequested.Clear();
+
+        var result = await data.Service.ResumeAsync(group.Id, new(stopped.Revision), default);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        result.Value.Targets.Single().Config!.Mode.Should().Be(savedMode);
+        data.Base.RunRows.Should().ContainSingle().Which.Id.Should().Be(run.Id);
+        WorkflowJson.Config<GenerateVideoConfig>(WorkflowJson.Read<WorkflowDefinition>(workflow.Definition).Nodes.Single(x => x.Type == "generate-video"))
+            .Mode.Should().Be(original.Mode, "resuming must not replace the workflow's defaults");
+        if (savedMode == "standard") data.Entitlements.AllowancesRequested.Should().Contain((UsageAllowances.Videos, 1));
+        else data.Entitlements.AllowancesRequested.Should().NotContain(x => x.Code == UsageAllowances.Videos);
+        (await data.GroupPlanner.AdvanceNextAsync(_ => { }, default)).Should().BeTrue();
+        var rendered = WorkflowJson.Read<GenerateVideoConfig>(data.Base.NodeRows.Single(x => x.WorkflowRunId == run.Id && x.NodeType == "generate-video").InputSnapshot);
+        rendered.Mode.Should().Be(savedMode);
+        rendered.AiScenes!.Select(x => x.Mode).Should().OnlyContain(mode => mode == (savedMode == "standard" ? "standard" : "ai"));
+        if (savedMode == "standard")
+        {
+            data.Base.VideoRows.Single(x => x.WorkflowRunId == run.Id).Mode.Should().Be("standard");
+            var board = WorkflowJson.Read<RenderJobPayload>(data.Base.JobRows.Single(x => x.WorkflowRunId == run.Id).Payload).Storyboard;
+            board.Mode.Should().Be("standard");
+            board.AiShots.Should().BeNullOrEmpty();
+            board.Scenes.Should().OnlyContain(scene => scene.GenerationStrategy != "ai_shot");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ResumeAsync_AiChangedToPhotoMotion_EnforcesTheSavedModesLimitsBeforeReopening(bool dailyCap)
+    {
+        var data = new RunGroupTestData();
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.AiConfig()).Id, new(4, "photo-limits"), default)).Value;
+        await data.Service.ConfirmAsync(group.Id, new(group.Revision), default);
+        var stopped = (await data.Service.CancelAsync(group.Id, new(data.GroupRows.Single().Revision), default)).Value;
+        var run = data.Base.RunRows.Single();
+        (await data.RunService.ActionAsync(run.Id, new(run.Revision, "save_config", Config: data.SharedConfig()), default)).IsSuccess.Should().BeTrue();
+        if (dailyCap) data.Entitlements.CapsReached[PlanFeatures.DailyVideoCap] = true;
+        else data.Entitlements.AllowancesUsedUp.Add(UsageAllowances.Videos);
+
+        var result = await data.Service.ResumeAsync(group.Id, new(stopped.Revision), default);
+
+        result.IsFailure.Should().BeTrue();
+        data.GroupRows.Single().Status.Should().Be("cancelled");
+        run.Status.Should().Be("cancelled");
+        data.Base.NodeRows.Single(x => x.WorkflowRunId == run.Id && x.NodeType == "generate-video").Status.Should().Be("cancelled");
+        data.Base.JobRows.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ResumeAsync_DesignModes_CountsOnlyPhotoMotionAndPreservesEachDesignsSettings(bool allPhotoMotion)
+    {
+        var data = new RunGroupTestData();
+        var other = data.AddProduct("Another Tee");
+        data.AddDesign(other, 1, approved: true);
+        var group = (await data.Service.StartAsync(data.AddWorkflow(data.AiConfig()).Id, new(4, "mixed-modes"), default)).Value;
+        await data.Service.ConfirmAsync(group.Id, new(group.Revision), default);
+        var stopped = (await data.Service.CancelAsync(group.Id, new(data.GroupRows.Single().Revision), default)).Value;
+        var changed = data.Base.RunRows.Single(x => x.ProductId == data.Preview.Id);
+        (await data.RunService.ActionAsync(changed.Id, new(changed.Revision, "save_config", Config: data.SharedConfig()), default)).IsSuccess.Should().BeTrue();
+        if (allPhotoMotion)
+        {
+            var otherRun = data.Base.RunRows.Single(x => x.ProductId == other.Id);
+            (await data.RunService.ActionAsync(otherRun.Id, new(otherRun.Revision, "save_config", Config: data.SharedConfig()), default)).IsSuccess.Should().BeTrue();
+        }
+        data.Entitlements.AllowancesRequested.Clear();
+
+        var result = await data.Service.ResumeAsync(group.Id, new(stopped.Revision), default);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        result.Value.Targets.Single(x => x.ProductId == data.Preview.Id).Config!.Mode.Should().Be("standard");
+        result.Value.Targets.Single(x => x.ProductId == other.Id).Config!.Mode.Should().Be(allPhotoMotion ? "standard" : "ai_shot");
+        data.Entitlements.AllowancesRequested.Where(x => x.Code == UsageAllowances.Videos).Should().Equal((UsageAllowances.Videos, allPhotoMotion ? 2 : 1));
+        data.Base.RunRows.Should().HaveCount(2).And.OnlyContain(x => x.Status == "queued");
     }
 
     [TestMethod]

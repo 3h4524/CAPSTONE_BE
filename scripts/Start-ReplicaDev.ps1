@@ -71,7 +71,9 @@ try {
     Write-Host 'Replica tunnels ready. Starting BE; close with Ctrl+C. The .env file is unchanged.'
     Push-Location $repoRoot
     try {
-        & dotnet run --project API/API.csproj --launch-profile http
+        # C# Dev Kit can inject a .NET 10 ProjectData task into this repository's .NET 8 build.
+        # Disable that IDE cache task for this CLI run; a command-line property overrides inherited settings.
+        & dotnet run --project API/API.csproj --launch-profile http --property:EnableProjectDataOnBuild=false
         if ($LASTEXITCODE -ne 0) { throw "BE exited with code $LASTEXITCODE." }
     } finally { Pop-Location }
 } finally {

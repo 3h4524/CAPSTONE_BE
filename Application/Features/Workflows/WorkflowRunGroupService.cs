@@ -848,11 +848,15 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         var group = await state.LockRunGroupAsync(groupId, ct);
         if (group is null || group.UserId != user.UserId) return Result.Failure<RunGroupResponse>(Missing());
         if (group.Revision != request.ExpectedRevision) return Result.Failure<RunGroupResponse>(Stale());
-        if (group.Status != "waiting_for_targets")
+        if (group.Status != "waiting_for_targets" && !StoppedAtMockupApproval(group))
             return Result.Failure<RunGroupResponse>(Error.Conflict("TargetsConfirmed", "The videos have started: change a design's video from its own run."));
         if (!HasVideo(group)) return Result.Failure<RunGroupResponse>(NoVideo());
         if (!(await ScopeAsync(group, ct)).Contains(request.ProductId))
             return Result.Failure<RunGroupResponse>(Error.NotFound("ProductNotFound", "Product not found in this run."));
+
+        if ((await runs.FindAsync(x => x.RunGroupId == groupId && x.ProductId == request.ProductId &&
+                x.ArtworkGroupKey == request.ArtworkGroupKey, ct)).Count > 0)
+            return Result.Failure<RunGroupResponse>(Error.Conflict("TargetsConfirmed", "This design's video has started: save its settings from its own run."));
 
         var overrides = RunTargetConfigResolver.ReadOverrides(group.TargetOverrides).ToDictionary(x => x.Key, x => x.Value);
         var key = RunTargetConfigResolver.TargetKey(request.ProductId, request.ArtworkGroupKey);
@@ -1261,24 +1265,37 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
             var fullRun = await entitlements.RequireAllowanceAsync(group.UserId, UsageAllowances.FullRuns, cancellationToken: ct);
             if (fullRun.IsFailure) return Result.Failure<RunGroupResponse>(fullRun.Error);
         }
-        var config = VideoConfigOf(WorkflowJson.Read<WorkflowDefinition>(group.DefinitionSnapshot));
-        var toRender = new List<WorkflowRun>();
-        foreach (var child in stopped)
-            if ((await nodes.FindAsync(x => x.WorkflowRunId == child.Id && x.NodeType == "generate-video" && x.Status != "succeeded", ct)).Count > 0)
-                toRender.Add(child);
-        if (config is not null && toRender.Count > 0)
-        {
-            var videoCheck = await VideoPlanChecks.CheckAsync(entitlements, group.UserId, config, toRender.Count, ct);
-            if (videoCheck.IsFailure) return Result.Failure<RunGroupResponse>(videoCheck.Error);
-        }
-
-        var resumed = new List<WorkflowRun>();
+        // Save updates a design's Generate Video input, not the group's original definition. Lock the runs before
+        // reading those inputs so the plan check and the planner resume with the same saved settings.
+        var stoppedRuns = new List<(WorkflowRun Run, IReadOnlyList<WorkflowNodeRun> Steps)>();
         foreach (var child in stopped)
         {
             var run = await state.LockRunAsync(child.Id, ct);
-            if (run is not { Status: "cancelled" }) continue;
+            if (run is { Status: "cancelled" })
+                stoppedRuns.Add((run, await nodes.FindAsync(x => x.WorkflowRunId == run.Id, ct)));
+        }
+        var toRender = stoppedRuns.Where(x => x.Steps.Any(step => step.NodeType == "generate-video" && step.Status != "succeeded"))
+            .Select(x => RunConfig(x.Steps)).OfType<GenerateVideoConfig>().ToArray();
+        foreach (var config in toRender)
+        {
+            var features = await VideoPlanChecks.CheckFeaturesAsync(entitlements, group.UserId, config, ct);
+            if (features.IsFailure) return Result.Failure<RunGroupResponse>(features.Error);
+        }
+        // AI clips have their own billing; only Photo motion videos consume the standard-video allowance.
+        var standardCount = toRender.Count(config => config.Mode != "ai_shot");
+        if (standardCount > 0)
+        {
+            var allowance = await entitlements.RequireAllowanceAsync(group.UserId, UsageAllowances.Videos, standardCount, ct);
+            if (allowance.IsFailure) return Result.Failure<RunGroupResponse>(allowance.Error);
+            var daily = await entitlements.RequireDailyCapacityAsync(group.UserId, PlanFeatures.DailyVideoCap, standardCount, ct);
+            if (daily.IsFailure) return Result.Failure<RunGroupResponse>(daily.Error);
+        }
+
+        var resumed = new List<WorkflowRun>();
+        foreach (var (run, steps) in stoppedRuns)
+        {
             // Queued again, the planner carries the run on from the step it stopped at; what it made stays.
-            WorkflowRunStops.Reopen(run, await nodes.FindAsync(x => x.WorkflowRunId == run.Id, ct), now);
+            WorkflowRunStops.Reopen(run, steps, now);
             run.Status = "queued"; run.Revision++;
             resumed.Add(run);
         }
@@ -1402,12 +1419,12 @@ public sealed class WorkflowRunGroupService(ICurrentUser user, IRepository<Workf
         var steps = runIds.Length == 0 ? [] : await nodes.FindAsync(x => runIds.Contains(x.WorkflowRunId), ct);
         var stepsByRun = steps.GroupBy(x => x.WorkflowRunId).ToDictionary(x => x.Key, x => x.ToArray());
         var targets = await TargetsAsync(group, ct);
-        var waiting = group.Status == "waiting_for_targets";
+        var waiting = group.Status == "waiting_for_targets" || StoppedAtMockupApproval(group);
         var config = waiting
             ? (await SharedConfigAsync(group, ct)).Config
             : VideoConfigOf(WorkflowJson.Read<WorkflowDefinition>(group.DefinitionSnapshot));
         var overrides = RunTargetConfigResolver.ReadOverrides(group.TargetOverrides);
-        var preparing = waiting && group.ErrorMessage is null && startQueue?.IsPending(group.Id) == true;
+        var preparing = group.Status == "waiting_for_targets" && group.ErrorMessage is null && startQueue?.IsPending(group.Id) == true;
         var chosenPhotos = waiting ? MockupModelPhotoConfig.From(WorkflowJson.Read<WorkflowDefinition>(group.DefinitionSnapshot)) : MockupModelPhotoConfig.None;
 
         var rows = new List<RunGroupTargetResponse>(targets.Count);

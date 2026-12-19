@@ -82,6 +82,41 @@ public sealed class AiClipPhaseServiceTests
     }
 
     [TestMethod]
+    public async Task PlanAsync_ResumedDuringSubmission_DoesNotFailTheRunOrSubmitAgain()
+    {
+        var scene = new AiShotJobState(0, "f0", Status: "submitting", SubmissionId: Guid.NewGuid(), SubmissionStartedAt: Now);
+        var service = Service(scene);
+
+        var plan = await service.PlanAsync(default);
+
+        plan.Work.Should().BeEmpty();
+        plan.HasJobs.Should().BeTrue();
+        run.Status.Should().Be("running");
+        job.Status.Should().Be(AiClipPhase.JobStatus);
+        shots.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
+    public async Task PlanAsync_ReceiptArrivesAfterPlanning_DoesNotFailTheRecoverableOperation()
+    {
+        var scene = new AiShotJobState(0, "f0", Status: "submitting", SubmissionId: Guid.NewGuid(), SubmissionStartedAt: Now.AddMinutes(-11));
+        var service = Service(scene);
+        fixture.State.Setup(x => x.LockJobAsync(job.Id, It.IsAny<CancellationToken>()))
+            .Callback(() => job.Payload = WorkflowJson.Write(WorkflowJson.Read<AiRenderJobPayload>(job.Payload) with
+            {
+                AiShotStates = [scene with { Status = "polling", OperationName = "accepted-operation", SubmittedAt = Now }]
+            })).ReturnsAsync(job);
+
+        var plan = await service.PlanAsync(default);
+
+        plan.HasJobs.Should().BeTrue();
+        run.Status.Should().Be("running");
+        job.Status.Should().Be(AiClipPhase.JobStatus);
+        Scenes().Single().OperationName.Should().Be("accepted-operation");
+        fixture.Unit.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
     public async Task PlanAsync_RunWasCancelled_CancelsTheJobSoNobodyLooksAtItAgain()
     {
         var service = Service(Scene(0, "polling", Now.AddMinutes(-1)));
