@@ -20,6 +20,9 @@ public sealed class CachedRagSearchService(
     public Task<Guid> IngestAsync(RagIngestRequest request, CancellationToken cancellationToken = default) =>
         inner.IngestAsync(request, cancellationToken);
 
+    public Task<RagIngestResponse> IngestWithOutcomeAsync(RagIngestRequest request, CancellationToken cancellationToken = default) =>
+        inner.IngestWithOutcomeAsync(request, cancellationToken);
+
     public async Task ProcessIngestAsync(Guid documentId, CancellationToken cancellationToken = default)
     {
         try

@@ -12,6 +12,25 @@ namespace APCS.Api.UnitTests.Controllers;
 public sealed class RagControllerTests
 {
     [TestMethod]
+    [DataRow("queued", false)]
+    [DataRow("queued", true)]
+    [DataRow("processing", true)]
+    [DataRow("ready", true)]
+    public async Task Ingest_AcceptedRequest_ReturnsDocumentStatusAndWhetherItAlreadyExists(string status, bool alreadyExists)
+    {
+        var request = new RagIngestRequest("Guide", "file", null, null, "en", "Content");
+        var outcome = new RagIngestResponse(Guid.NewGuid(), status, alreadyExists);
+        using var cancellation = new CancellationTokenSource();
+        var service = new Mock<IRagService>(MockBehavior.Strict);
+        service.Setup(x => x.IngestWithOutcomeAsync(request, cancellation.Token)).ReturnsAsync(outcome);
+
+        var action = await new RagController(service.Object).Ingest(request, cancellation.Token);
+
+        action.Should().BeOfType<AcceptedResult>().Which.Value.Should().Be(outcome);
+        service.VerifyAll();
+    }
+
+    [TestMethod]
     public async Task Ingest_VideoExperience_ReturnsBadRequestWithoutCallingGenericRagService()
     {
         var service = new Mock<IRagService>(MockBehavior.Strict);

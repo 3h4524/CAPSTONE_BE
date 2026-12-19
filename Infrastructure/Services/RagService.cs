@@ -42,7 +42,10 @@ public sealed class RagService(
     };
     private static readonly TimeSpan StaleProcessingTimeout = TimeSpan.FromMinutes(5);
 
-    public async Task<Guid> IngestAsync(RagIngestRequest request, CancellationToken cancellationToken = default)
+    public async Task<Guid> IngestAsync(RagIngestRequest request, CancellationToken cancellationToken = default) =>
+        (await IngestWithOutcomeAsync(request, cancellationToken)).DocumentId;
+
+    public async Task<RagIngestResponse> IngestWithOutcomeAsync(RagIngestRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (string.IsNullOrWhiteSpace(request.Content))
@@ -73,11 +76,11 @@ public sealed class RagService(
             if (isCompleted)
             {
                 await RefreshMetadataAsync(existing.Id, request.Metadata, cancellationToken);
-                return existing.Id;
+                return new RagIngestResponse(existing.Id, existing.Status, AlreadyExists: true);
             }
 
             if (isActive && !isStaleProcessing)
-                return existing.Id;
+                return new RagIngestResponse(existing.Id, existing.Status, AlreadyExists: true);
 
             var previousDocument = await dbContext.RagDocuments
                 .SingleAsync(x => x.Id == existing.Id, cancellationToken);
@@ -118,7 +121,7 @@ public sealed class RagService(
         dbContext.RagDocuments.Add(document);
         await dbContext.SaveChangesAsync(cancellationToken);
         ingestionQueue.Enqueue(document.Id);
-        return document.Id;
+        return new RagIngestResponse(document.Id, document.Status, AlreadyExists: false);
     }
 
     public async Task ProcessIngestAsync(Guid documentId, CancellationToken cancellationToken = default)
