@@ -160,7 +160,7 @@ public sealed class AssistantAgentLoopTests
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", """{"moreRequests":true}""", "c1"))],
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("arrange_workflow_canvas", "{}", "c2"))]);
 
-        var events = await Collect(Loop(model, edit, arrange).RunAsync(AssistantTestSupport.Session("Arrange the canvas and connect the steps")));
+        var events = await Collect(Loop(model, edit, arrange).RunAsync(AssistantTestSupport.Session("Arrange the canvas and connect the steps"), TestContext.CancellationToken));
 
         model.Requests.Should().HaveCount(2);
         events.Count(e => e.Type == "client_action").Should().Be(2);
@@ -173,7 +173,8 @@ public sealed class AssistantAgentLoopTests
         var edit = new StubTool("edit_workflow_canvas", AssistantToolKind.ClientAction, (_, _) => Task.FromResult(AssistantToolOutcome.Ok(
             new { status = "proposed", operationCount = 12, warnings = Array.Empty<string>() },
             true,
-            AssistantStreamEvent.ClientAction(new AssistantClientActionData(Guid.NewGuid(), "edit_workflow_canvas", AssistantTestSupport.Json("{}"))))
+            AssistantStreamEvent.ClientAction(new AssistantClientActionData(Guid.NewGuid(), "edit_workflow_canvas",
+                AssistantTestSupport.Json("""{"operations":[{"op":"add_node"},{"op":"connect"}]}"""))))
             .WithFinalText("I added the steps.")));
         var arrange = ActionTool("arrange_workflow_canvas", "I tidied the layout.");
         var model = new FakeChatModel(
@@ -196,7 +197,7 @@ public sealed class AssistantAgentLoopTests
         var model = new FakeChatModel(
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", "{}", "c1"), AssistantTestSupport.Call("arrange_workflow_canvas", "{}", "c2"))]);
 
-        await Collect(Loop(model, edit, arrange).RunAsync(AssistantTestSupport.Session("Arrange the canvas and connect the steps")));
+        await Collect(Loop(model, edit, arrange).RunAsync(AssistantTestSupport.Session("Arrange the canvas and connect the steps"), TestContext.CancellationToken));
 
         model.Requests.Should().HaveCount(2);
         saved.Single().Content.Should().Be("I connected the steps.\n\nI tidied the layout.");
@@ -224,7 +225,7 @@ public sealed class AssistantAgentLoopTests
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("arrange_workflow_canvas", "{}"))],
             [AssistantTestSupport.Text("Mình có thể hỗ trợ bạn về Podivo."), AssistantTestSupport.Done()]);
 
-        var events = await Collect(Loop(model, arrange).RunAsync(session));
+        var events = await Collect(Loop(model, arrange).RunAsync(session, TestContext.CancellationToken));
 
         executions.Should().Be(0);
         events.Should().NotContain(e => e.Type == "client_action");
@@ -241,7 +242,7 @@ public sealed class AssistantAgentLoopTests
             [AssistantTestSupport.Done("", AssistantTestSupport.Call(toolName, "{}"))],
             [AssistantTestSupport.Text("Mình có thể hỗ trợ bạn về Podivo."), AssistantTestSupport.Done()]);
 
-        var events = await Collect(Loop(model, tool).RunAsync(AssistantTestSupport.Session(message)));
+        var events = await Collect(Loop(model, tool).RunAsync(AssistantTestSupport.Session(message), TestContext.CancellationToken));
 
         events.Should().NotContain(e => e.Type == "client_action" || e.Type == "pending_action");
         saved.Single().Content.Should().NotContain("This action should not be proposed.");
@@ -255,13 +256,16 @@ public sealed class AssistantAgentLoopTests
     {
         var model = new FakeChatModel([AssistantTestSupport.Done("", AssistantTestSupport.Call(toolName, "{}"))]);
 
-        var events = await Collect(Loop(model, ActionTool(toolName, "Review the action.")).RunAsync(AssistantTestSupport.Session(message)));
+        var events = await Collect(Loop(model, ActionTool(toolName, "Review the action."))
+            .RunAsync(AssistantTestSupport.Session(message), TestContext.CancellationToken));
 
         events.Count(e => e.Type == "client_action").Should().Be(1);
     }
 
     [TestMethod]
     [DataRow("sắp xếp di")]
+    [DataRow("sắp xếp cho tui đi")]
+    [DataRow("sap xep cho tui di")]
     [DataRow("Please arrange the workflow vertically")]
     public async Task RunAsync_ExplicitArrangement_AuthorizesAutoApplyAtMostOnce(string message)
     {
@@ -277,10 +281,47 @@ public sealed class AssistantAgentLoopTests
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("arrange_workflow_canvas", "{}", "first"),
                 AssistantTestSupport.Call("arrange_workflow_canvas", "{}", "second"))]);
 
-        var events = await Collect(Loop(model, arrange).RunAsync(AssistantTestSupport.Session(message)));
+        var events = await Collect(Loop(model, arrange).RunAsync(AssistantTestSupport.Session(message), TestContext.CancellationToken));
 
         attempts.Should().Equal(true);
         events.Count(e => e.Type == "client_action").Should().Be(1);
+    }
+
+    [TestMethod]
+    public async Task RunAsync_AfterMovingNodes_DoesNotProposeAnotherLayout()
+    {
+        const string move = """{"operations":[{"op":"move_node","nodeId":"a","x":10,"y":20},{"op":"move_node","nodeId":"b","x":10,"y":120}],"moreRequests":true}""";
+        var edit = new StubTool("edit_workflow_canvas", AssistantToolKind.ClientAction, (_, _) => Task.FromResult(
+            AssistantToolOutcome.Ok(new { status = "proposed", operationCount = 2 }, true,
+                AssistantStreamEvent.ClientAction(new AssistantClientActionData(Guid.NewGuid(), "edit_workflow_canvas", AssistantTestSupport.Json(move))))
+                .WithFinalText("I moved the nodes.")));
+        var model = new FakeChatModel(
+            [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", move))],
+            [AssistantTestSupport.Done("", AssistantTestSupport.Call("arrange_workflow_canvas"))],
+            [AssistantTestSupport.Done()]);
+
+        var events = await Collect(Loop(model, edit, ActionTool("arrange_workflow_canvas", "Extra layout."))
+            .RunAsync(AssistantTestSupport.Session("Di chuyển hai node này lên trên"), TestContext.CancellationToken));
+
+        events.Where(e => e.Type == "client_action").Select(e => ((AssistantClientActionData)e.Data).Kind)
+            .Should().Equal("edit_workflow_canvas");
+        model.Requests.SelectMany(request => request.Messages).Should().NotContain(message => (message.Text ?? "").Contains("<arrange_next>"));
+    }
+
+    [TestMethod]
+    public async Task RunAsync_LayoutQuestion_DoesNotMoveNodesAsAFallback()
+    {
+        const string move = """{"operations":[{"op":"move_node","nodeId":"a","x":10,"y":20}]}""";
+        var model = new FakeChatModel(
+            [AssistantTestSupport.Done("", AssistantTestSupport.Call("arrange_workflow_canvas"))],
+            [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", move))],
+            [AssistantTestSupport.Text("Bạn có thể yêu cầu mình sắp xếp quy trình."), AssistantTestSupport.Done()]);
+
+        var events = await Collect(Loop(model, ActionTool("arrange_workflow_canvas", "Extra layout."),
+            ActionTool("edit_workflow_canvas", "Extra move."))
+            .RunAsync(AssistantTestSupport.Session("Giờ thì sắp xếp được chưa?"), TestContext.CancellationToken));
+
+        events.Should().NotContain(e => e.Type == "client_action");
     }
 
     [TestMethod]
@@ -304,7 +345,7 @@ public sealed class AssistantAgentLoopTests
         const string reply = "Chào bạn! Bạn muốn hỏi gì về in theo yêu cầu hay Podivo?";
         var model = new FakeChatModel([AssistantTestSupport.Text(reply), AssistantTestSupport.Done()]);
 
-        var events = await Collect(Loop(model).RunAsync(AssistantTestSupport.Session("Chào Podi!")));
+        var events = await Collect(Loop(model).RunAsync(AssistantTestSupport.Session("Chào Podi!"), TestContext.CancellationToken));
 
         model.Requests.Should().ContainSingle();
         events.Where(e => e.Type == "delta").Select(e => ((AssistantDeltaEventData)e.Data).Text).Should().Equal(reply);
@@ -418,7 +459,7 @@ public sealed class AssistantAgentLoopTests
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("edit_workflow_canvas", "{}", "c2"))],
             [AssistantTestSupport.Text("should not run"), AssistantTestSupport.Done()]);
 
-        var events = await Collect(Loop(model, arrange, edit).RunAsync(AssistantTestSupport.Session("Arrange the canvas and connect the steps")));
+        var events = await Collect(Loop(model, arrange, edit).RunAsync(AssistantTestSupport.Session("Arrange the canvas and connect the steps"), TestContext.CancellationToken));
 
         model.Requests.Should().HaveCount(2);
         events.Count(e => e.Type == "client_action").Should().Be(2);
@@ -509,7 +550,7 @@ public sealed class AssistantAgentLoopTests
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("start_workflow_run"))],
             [AssistantTestSupport.Text("Press Confirm"), AssistantTestSupport.Done()]);
 
-        var events = await Collect(Loop(model, tool).RunAsync(AssistantTestSupport.Session("Run the workflow")));
+        var events = await Collect(Loop(model, tool).RunAsync(AssistantTestSupport.Session("Run the workflow"), TestContext.CancellationToken));
 
         events.Should().Contain(e => e.Type == "pending_action");
         model.Requests.Should().HaveCount(2);
@@ -1116,7 +1157,7 @@ public sealed class AssistantAgentLoopTests
             [AssistantTestSupport.Done("", AssistantTestSupport.Call("start_workflow_run"))],
             [AssistantTestSupport.Text("The workflow needs a video step first."), AssistantTestSupport.Done()]);
 
-        await Collect(Loop(model, start).RunAsync(AssistantTestSupport.Session("Run the workflow")));
+        await Collect(Loop(model, start).RunAsync(AssistantTestSupport.Session("Run the workflow"), TestContext.CancellationToken));
 
         saved.Single().Content.Should().Be("The workflow needs a video step first.");
     }
