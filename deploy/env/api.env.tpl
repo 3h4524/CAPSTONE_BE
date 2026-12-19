@@ -22,7 +22,8 @@ Mockups__SegmentationModelPath=/app/models/birefnet-lite-cpu.onnx
 Mockups__ClothesModelPath=/app/models/segformer-b2-clothes-quantized.onnx
 
 RateLimiting__Enabled=true
-RateLimiting__UserTokenLimit=60
+RateLimiting__UserTokenLimit=300
+RateLimiting__UserTokensPerMinute=300
 RateLimiting__AnonymousPermitsPerMinute=300
 RateLimiting__AuthPermitsPerMinute=20
 RateLimiting__OtpPermitsPerMinute=5
