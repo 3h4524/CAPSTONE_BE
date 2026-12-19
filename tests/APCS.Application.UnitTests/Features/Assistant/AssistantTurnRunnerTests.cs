@@ -46,6 +46,7 @@ public sealed class AssistantTurnRunnerTests
             new AssistantPromptBuilder(time),
             new AssistantToolRegistry([]),
             new AssistantInputGuard(),
+            TopicRouter(),
             new AssistantKnowledgeBase(rag.Object, cache.Object, NullLogger<AssistantKnowledgeBase>.Instance),
             conversations.Object,
             messages.Object,
@@ -56,6 +57,14 @@ public sealed class AssistantTurnRunnerTests
         Options.Create(new AssistantTurnOptions { TurnTimeoutSeconds = 60 }),
         time,
         NullLogger<AssistantTurnRunner>.Instance);
+
+    private static IAssistantTopicRouter TopicRouter()
+    {
+        var router = new Mock<IAssistantTopicRouter>();
+        router.Setup(service => service.RouteAsync(It.IsAny<AssistantChatSession>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AssistantChatSession session, CancellationToken _) => new AssistantTopicDecision(AllowedMessage: session.Message));
+        return router.Object;
+    }
 
     private static string? Status(AssistantMessage message) =>
         AssistantJson.Deserialize<AssistantMessageMetadata>(message.Metadata)!.Status;
