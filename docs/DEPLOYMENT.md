@@ -121,7 +121,9 @@ the `RateLimiting__*` limits. The OCR text check, the video-quality worker, and 
 need tools the runtime image does not contain and stay disabled.
 
 API instances share rate limit buckets in Redis. Each request costs one token. Signed-in
-requests share a bucket per user ID with a capacity of 60 and a refill of one token per second.
+requests share a bucket per user ID with a capacity of 300 tokens and a refill of 300 tokens
+per minute. Set the capacity with `RateLimiting__UserTokenLimit` and the refill rate with
+`RateLimiting__UserTokensPerMinute`.
 Anonymous requests share a bucket per IP with a capacity of 300 tokens and a refill of 300
 tokens per minute. Auth and admin OTP endpoints also use dedicated buckets per IP with capacities
 of 20 and 5 tokens and refill rates of 20 and 5 tokens per minute, respectively. Redis only

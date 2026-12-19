@@ -33,7 +33,8 @@ public sealed class RateLimitingEndpointTests
         _anonymousLimited = WithLimits(authPermits: "1000", anonymousPermits: "3");
     }
 
-    private static WebApplicationFactory<Program> WithLimits(string authPermits, string anonymousPermits, string userTokens = "60")
+    private static WebApplicationFactory<Program> WithLimits(
+        string authPermits, string anonymousPermits, string userTokens = "300", string userTokensPerMinute = "300")
     {
         var redisPrefix = $"APCS:test:rate-limits:{Guid.NewGuid():N}:";
         return _host.Factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration(configuration =>
@@ -42,6 +43,7 @@ public sealed class RateLimitingEndpointTests
                 ["Redis:InstanceName"] = redisPrefix,
                 ["RateLimiting:Enabled"] = "true",
                 ["RateLimiting:UserTokenLimit"] = userTokens,
+                ["RateLimiting:UserTokensPerMinute"] = userTokensPerMinute,
                 ["RateLimiting:AuthPermitsPerMinute"] = authPermits,
                 ["RateLimiting:AnonymousPermitsPerMinute"] = anonymousPermits
             })));
@@ -61,7 +63,7 @@ public sealed class RateLimitingEndpointTests
     public async Task SignedInUser_UsesOneBucketAcrossAssistantAndAuthEndpoints()
     {
         _host.EnsureAvailable();
-        await using var api = WithLimits(authPermits: "2", anonymousPermits: "3", userTokens: "1");
+        await using var api = WithLimits(authPermits: "2", anonymousPermits: "3", userTokens: "1", userTokensPerMinute: "1");
         using var client = api.CreateClient();
         var cancellationToken = TestContext.CancellationToken;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestAuth.MintToken([TestAuth.SellerRole]));
@@ -75,7 +77,8 @@ public sealed class RateLimitingEndpointTests
 
         allowed.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
-        limited.Headers.RetryAfter?.Delta.Should().Be(TimeSpan.FromSeconds(1));
+        limited.Headers.RetryAfter!.Delta.Should().BeGreaterThan(TimeSpan.FromSeconds(1))
+            .And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(1));
         var body = await limited.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
         body.GetProperty("code").GetString().Should().Be("system.too_many_requests");
 

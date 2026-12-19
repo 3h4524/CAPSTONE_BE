@@ -17,8 +17,8 @@ public sealed class RagController(IRagService service) : ControllerBase
     {
         if (string.Equals(request.ContentType, RagContentTypes.Video, StringComparison.OrdinalIgnoreCase))
             return BadRequest(new { message = "Video experience lessons can only be created from a confirmed video review." });
-        var documentId = await service.IngestAsync(request, cancellationToken);
-        return Accepted(new { documentId, status = "queued" });
+        var outcome = await service.IngestWithOutcomeAsync(request, cancellationToken);
+        return Accepted(outcome);
     }
 
     [HttpPost("search")]

@@ -26,7 +26,7 @@ public sealed class ApiRateLimitingMiddleware(
 
         var ip = ApiRateLimiting.ClientIp(context);
         var primary = ApiRateLimiting.UserId(context.User) is { } userId
-            ? new TokenBucket($"user:{userId}", options.UserTokenLimit, 60)
+            ? new TokenBucket($"user:{userId}", options.UserTokenLimit, options.UserTokensPerMinute)
             : new TokenBucket($"ip:{ip}", options.AnonymousPermitsPerMinute, options.AnonymousPermitsPerMinute);
         TokenBucket? endpoint = metadata?.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName switch
         {
