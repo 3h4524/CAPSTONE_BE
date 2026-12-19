@@ -218,6 +218,20 @@ public sealed class AssistantAgentLoopTests
     }
 
     [TestMethod]
+    public async Task RunAsync_Greeting_StreamsAFriendlyResponseWithoutAnAppAction()
+    {
+        const string reply = "Chào bạn! Bạn muốn hỏi gì về in theo yêu cầu hay Podivo?";
+        var model = new FakeChatModel([AssistantTestSupport.Text(reply), AssistantTestSupport.Done()]);
+
+        var events = await Collect(Loop(model).RunAsync(AssistantTestSupport.Session("Chào Podi!")));
+
+        model.Requests.Should().ContainSingle();
+        events.Where(e => e.Type == "delta").Select(e => ((AssistantDeltaEventData)e.Data).Text).Should().Equal(reply);
+        events.Should().NotContain(e => e.Type == "client_action" || e.Type == "pending_action");
+        saved.Single().Content.Should().Be(reply);
+    }
+
+    [TestMethod]
     public async Task RunAsync_FlaggedMessage_AddsTheSecurityNoteForTheModel()
     {
         var model = new FakeChatModel([AssistantTestSupport.Done("Arr, I am Podi.")]);
@@ -717,7 +731,7 @@ public sealed class AssistantAgentLoopTests
     public async Task RunAsync_CachedAnswer_ReplaysWithoutCallingTheModelOrSearching()
     {
         cache.Setup(c => c.GetAsync<string>(APCS.Application.Features.Rag.Common.RagCacheConstants.SearchGenerationKey, It.IsAny<CancellationToken>())).ReturnsAsync("gen1");
-        cache.Setup(c => c.GetAsync<AssistantCachedAnswer>(It.Is<string>(k => k.StartsWith("assistant:answer:gen1:")), It.IsAny<CancellationToken>()))
+        cache.Setup(c => c.GetAsync<AssistantCachedAnswer>(It.Is<string>(k => k.StartsWith("assistant:answer:v2:gen1:")), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AssistantCachedAnswer(new string('a', 130), [new AssistantCitationData(Guid.NewGuid(), "Mockups", null)]));
         var model = new FakeChatModel();
 
@@ -740,7 +754,7 @@ public sealed class AssistantAgentLoopTests
 
         await Collect(Loop(model).RunAsync(FirstMessage()));
 
-        cache.Verify(c => c.SetAsync(It.Is<string>(k => k.StartsWith("assistant:answer:gen1:")), It.Is<AssistantCachedAnswer>(a => a.Text == "8 mockups" && a.Citations.Count == 1), It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()), Times.Once);
+        cache.Verify(c => c.SetAsync(It.Is<string>(k => k.StartsWith("assistant:answer:v2:gen1:")), It.Is<AssistantCachedAnswer>(a => a.Text == "8 mockups" && a.Citations.Count == 1), It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [TestMethod]

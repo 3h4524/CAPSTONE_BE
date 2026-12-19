@@ -34,13 +34,13 @@ public sealed partial class AssistantAgentLoop(
     private const string EmptyResponseMessage = "Podi could not come up with an answer. Please rephrase or try again.";
     private const string CompletionDoneMarker = "DONE";
     private const string CompletionCheckNote =
-        "<completion_check>Read the user's latest message again. If a question in it is not answered yet, answer it now in plain text. "
-        + "If a requested change or action has not been made yet, call the tool for it now. "
+        "<completion_check>Read the user's latest message again. If an in-scope question is not answered yet, answer it now in plain text. "
+        + "If an in-scope requested change or action has not been made yet, call the tool for it now. "
         + "Never summarise or repeat what you already did. If everything is done, reply with exactly DONE and nothing else.</completion_check>";
     private const string ArrangeNextNote =
         "<arrange_next>The canvas changes are proposed but the layout is not tidied yet. Call arrange_workflow_canvas now with layout vertical and moreRequests=false on it. Do not add, remove or reconfigure steps.</arrange_next>";
     private const string FinalAnswerNote =
-        "<final_answer>You can no longer call tools in this turn. Answer the user now in plain text: say briefly what you found, "
+        "<final_answer>You can no longer call tools in this turn. Answer the in-scope part of the request in plain text: say briefly what you found, "
         + "what blocked you, and the next step the user can take.</final_answer>";
     private static readonly HashSet<string> InternalToolErrors = ["unknown_tool", "invalid_arguments", "invalid_operations", "tool_failed", "missing_run"];
 
