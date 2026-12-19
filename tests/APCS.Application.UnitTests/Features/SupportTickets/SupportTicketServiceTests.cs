@@ -244,6 +244,7 @@ public sealed class SupportTicketServiceTests
         var email = new Mock<IEmailService>();
         var currentUser = new Mock<ICurrentUser>();
         var notifier = new Mock<ISupportTicketNotifier>();
+        var notificationHubClient = new Mock<INotificationHubClient>();
         var notificationService = new Mock<APCS.Application.Features.Notifications.INotificationService>();
 
         currentUser.SetupGet(user => user.IsAuthenticated).Returns(true);
@@ -278,6 +279,7 @@ public sealed class SupportTicketServiceTests
             new UpdateSupportTicketValidator(),
             new RateSupportTicketValidator(),
             notifier.Object,
+            notificationHubClient.Object,
             notificationService.Object,
             NullLogger<SupportTicketService>.Instance);
 
