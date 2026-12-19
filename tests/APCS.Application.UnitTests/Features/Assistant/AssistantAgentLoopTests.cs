@@ -23,6 +23,7 @@ public sealed class AssistantAgentLoopTests
     private readonly Mock<IUnitOfWork> unitOfWork = new();
     private readonly Mock<IRagService> rag = new();
     private readonly Mock<ICacheService> cache = new();
+    private readonly Mock<IAssistantTopicRouter> topicRouter = new();
     private readonly List<AssistantMessage> saved = [];
 
     public TestContext TestContext { get; set; } = null!;
@@ -37,13 +38,18 @@ public sealed class AssistantAgentLoopTests
         conversations.Setup(r => r.GetByIdAsync(It.IsAny<object>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AssistantConversation());
         rag.Setup(r => r.SearchAsync(It.IsAny<RagSearchRequest>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        topicRouter.Setup(router => router.RouteAsync(It.IsAny<AssistantChatSession>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AssistantChatSession session, CancellationToken _) => new AssistantTopicDecision(AllowedMessage: session.Message));
     }
 
-    private AssistantAgentLoop Loop(FakeChatModel model, params IAssistantTool[] tools) => new(
+    private AssistantAgentLoop Loop(FakeChatModel model, params IAssistantTool[] tools) => Loop(model, topicRouter.Object, tools);
+
+    private AssistantAgentLoop Loop(FakeChatModel model, IAssistantTopicRouter router, params IAssistantTool[] tools) => new(
         model,
         new AssistantPromptBuilder(new FakeTimeProvider()),
         new AssistantToolRegistry(tools),
         new AssistantInputGuard(),
+        router,
         new AssistantKnowledgeBase(rag.Object, cache.Object, NullLogger<AssistantKnowledgeBase>.Instance),
         conversations.Object,
         messages.Object,
@@ -57,6 +63,65 @@ public sealed class AssistantAgentLoopTests
         await foreach (var item in events)
             list.Add(item);
         return list;
+    }
+
+    [TestMethod]
+    [DataRow("Ronaldo vo dich wỏldcup k", "outside", "Podi chỉ hỗ trợ các câu hỏi về in theo yêu cầu (POD) và cách sử dụng Podivo.")]
+    [DataRow("Chào Podi", "greeting", "Chào bạn! Bạn cần Podi hỗ trợ gì về POD hoặc Podivo?")]
+    [DataRow("Cảm ơn nha", "thanks", "Rất vui được hỗ trợ bạn!")]
+    public async Task RunAsync_ScopeRepliesAreReturnedBeforeKnowledgeOrAnswerModel(string message, string scope, string reply)
+    {
+        var classifier = new FakeChatModel([AssistantTestSupport.Done(AssistantJson.Serialize(new { scope, language = "vi" }))]);
+        var answerModel = new FakeChatModel();
+
+        var events = await Collect(Loop(answerModel, new AssistantTopicRouter(classifier))
+            .RunAsync(AssistantTestSupport.Session(message), TestContext.CancellationToken));
+
+        events.Select(e => e.Type).Should().Equal("delta", "done");
+        saved.Single().Content.Should().Be(reply);
+        classifier.Requests.Should().ContainSingle().Which.Should().Match<AssistantModelRequest>(request =>
+            request.ExpectJson && !request.AllowTools && request.Tools.Count == 0);
+        answerModel.Requests.Should().BeEmpty();
+        rag.Invocations.Should().BeEmpty();
+        cache.Invocations.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task RunAsync_MixedQuestionUsesOnlyTheVerbatimPodRequest()
+    {
+        const string podRequest = "Gợi ý thiết kế áo POD chủ đề bóng đá";
+        const string unrelatedRequest = "Ronaldo vô địch World Cup chưa?";
+        var classifier = new FakeChatModel([AssistantTestSupport.Done(AssistantJson.Serialize(new
+        {
+            scope = "mixed",
+            language = "vi",
+            request = podRequest
+        }))]);
+        var answerModel = new FakeChatModel([AssistantTestSupport.Text("Thử thiết kế lấy cảm hứng từ sân cỏ."), AssistantTestSupport.Done()]);
+
+        await Collect(Loop(answerModel, new AssistantTopicRouter(classifier))
+            .RunAsync(AssistantTestSupport.Session($"{unrelatedRequest} {podRequest}"), TestContext.CancellationToken));
+
+        rag.Verify(service => service.SearchAsync(It.Is<RagSearchRequest>(request => request.Query == podRequest), It.IsAny<CancellationToken>()), Times.Once);
+        var answerInput = string.Join('\n', answerModel.Requests.Single().Messages.Select(message => message.Text));
+        answerInput.Should().Contain(podRequest).And.NotContain(unrelatedRequest);
+        cache.Invocations.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task RunAsync_InvalidTopicDecisionDoesNotFallThroughToAnswerModel()
+    {
+        var classifier = new FakeChatModel([AssistantTestSupport.Text("An unrelated answer"), AssistantTestSupport.Done("An unrelated answer")]);
+        var answerModel = new FakeChatModel();
+
+        var events = await Collect(Loop(answerModel, new AssistantTopicRouter(classifier))
+            .RunAsync(AssistantTestSupport.Session("Ronaldo vô địch World Cup chưa?"), TestContext.CancellationToken));
+
+        events.Should().ContainSingle().Which.Data.Should().BeOfType<AssistantErrorData>()
+            .Which.Code.Should().Be(AssistantErrors.ModelUnavailableCode);
+        answerModel.Requests.Should().BeEmpty();
+        rag.Invocations.Should().BeEmpty();
+        cache.Invocations.Should().BeEmpty();
     }
 
     [TestMethod]
@@ -853,7 +918,7 @@ public sealed class AssistantAgentLoopTests
     public async Task RunAsync_CachedAnswer_ReplaysWithoutCallingTheModelOrSearching()
     {
         cache.Setup(c => c.GetAsync<string>(APCS.Application.Features.Rag.Common.RagCacheConstants.SearchGenerationKey, It.IsAny<CancellationToken>())).ReturnsAsync("gen1");
-        cache.Setup(c => c.GetAsync<AssistantCachedAnswer>(It.Is<string>(k => k.StartsWith("assistant:answer:v2:gen1:")), It.IsAny<CancellationToken>()))
+        cache.Setup(c => c.GetAsync<AssistantCachedAnswer>(It.Is<string>(k => k.StartsWith("assistant:answer:v3:gen1:")), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AssistantCachedAnswer(new string('a', 130), [new AssistantCitationData(Guid.NewGuid(), "Mockups", null)]));
         var model = new FakeChatModel();
 
@@ -876,7 +941,7 @@ public sealed class AssistantAgentLoopTests
 
         await Collect(Loop(model).RunAsync(FirstMessage()));
 
-        cache.Verify(c => c.SetAsync(It.Is<string>(k => k.StartsWith("assistant:answer:v2:gen1:")), It.Is<AssistantCachedAnswer>(a => a.Text == "8 mockups" && a.Citations.Count == 1), It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()), Times.Once);
+        cache.Verify(c => c.SetAsync(It.Is<string>(k => k.StartsWith("assistant:answer:v3:gen1:")), It.Is<AssistantCachedAnswer>(a => a.Text == "8 mockups" && a.Citations.Count == 1), It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [TestMethod]

@@ -19,6 +19,7 @@ public sealed partial class AssistantAgentLoop(
     AssistantPromptBuilder promptBuilder,
     AssistantToolRegistry registry,
     AssistantInputGuard inputGuard,
+    IAssistantTopicRouter topicRouter,
     AssistantKnowledgeBase knowledgeBase,
     IRepository<AssistantConversation> conversations,
     IRepository<AssistantMessage> messages,
@@ -87,11 +88,11 @@ public sealed partial class AssistantAgentLoop(
 
         if (state.FromCache)
         {
-            yield return AssistantStreamEvent.Done(session.AssistantMessageId, CachedModelName, 0, 0);
+            yield return AssistantStreamEvent.Done(session.AssistantMessageId, CachedModelName, state.InputTokens ?? 0, state.OutputTokens ?? 0);
             yield break;
         }
 
-        if (state.UsedOnlyKnowledgeTools && state.LastToolFailure is null && !state.Guarded)
+        if (state.CanCacheAnswer && state.UsedOnlyKnowledgeTools && state.LastToolFailure is null && !state.Guarded)
             await knowledgeBase.SaveAnswerAsync(session, new AssistantCachedAnswer(state.Text, state.Citations), CancellationToken.None);
 
         yield return AssistantStreamEvent.Done(session.AssistantMessageId, state.Model ?? chatModel.ModelName, state.InputTokens, state.OutputTokens);
@@ -118,15 +119,39 @@ public sealed partial class AssistantAgentLoop(
         if (flagged)
             AssistantGuardrailLog.Triggered(logger, AssistantGuardrailKinds.InputFlag, verdict.Rule!, session, session.Message);
 
+        var originalMessage = session.Message;
+        var topic = await topicRouter.RouteAsync(session, cancellationToken);
+        state.RecordUsage(topic.Usage);
+        if (topic.Reply is { } topicReply)
+        {
+            state.AppendText(topicReply);
+            state.Guard(GuardrailModelName);
+            state.Finished = true;
+            yield return AssistantStreamEvent.Delta(topicReply);
+            yield break;
+        }
+
+        if (topic.AllowedMessage is not { } allowedMessage)
+        {
+            var (code, message) = AssistantErrors.FromModelFailure(topic.FailureCode);
+            state.Error = new AssistantErrorData(code, message);
+            yield break;
+        }
+
+        state.CanCacheAnswer = allowedMessage == originalMessage;
+        session = session with { Message = allowedMessage };
+        bool AllowsWorkflowAction(Func<string, bool> requested) =>
+            !flagged && requested(originalMessage) && (state.CanCacheAnswer || requested(allowedMessage));
+
         var toolContext = new AssistantToolContext(session.ConversationId, session.UserId, session.Caller, session.Context)
         {
-            CanAutoApplyArrangement = !flagged && AssistantWorkflowRequest.RequestsArrangement(session.Message)
+            CanAutoApplyArrangement = AllowsWorkflowAction(AssistantWorkflowRequest.RequestsArrangement)
         };
-        var requestedSave = !flagged && AssistantWorkflowRequest.RequestsSave(session.Message);
-        var requestedRun = !flagged && AssistantWorkflowRequest.RequestsRun(session.Message);
-        var requestedNodeMove = !flagged && AssistantWorkflowRequest.RequestsNodeMove(session.Message);
+        var requestedSave = AllowsWorkflowAction(AssistantWorkflowRequest.RequestsSave);
+        var requestedRun = AllowsWorkflowAction(AssistantWorkflowRequest.RequestsRun);
+        var requestedNodeMove = AllowsWorkflowAction(AssistantWorkflowRequest.RequestsNodeMove);
 
-        var cachedAnswer = await knowledgeBase.GetAnswerAsync(session, cancellationToken);
+        var cachedAnswer = state.CanCacheAnswer ? await knowledgeBase.GetAnswerAsync(session, cancellationToken) : null;
         if (cachedAnswer is not null)
         {
             foreach (var cachedEvent in ReplayCachedAnswer(cachedAnswer, state))
@@ -508,6 +533,8 @@ public sealed partial class AssistantAgentLoop(
         public bool Finished { get; set; }
 
         public bool FromCache { get; set; }
+
+        public bool CanCacheAnswer { get; set; }
 
         public string? Model { get; private set; }
 
