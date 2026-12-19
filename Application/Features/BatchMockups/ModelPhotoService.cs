@@ -82,7 +82,11 @@ public sealed class ModelPhotoService(
             .Where(template => template.IsActive == true && template.Kind == MockupRules.ModelKind
                 && (template.UserId == null || template.UserId == userId)
                 && (types == null || types.Contains(template.ProductType.ToLower())))
-            .OrderBy(template => template.Name)
+            // A newly made photo should be the first practical choice in workflow pickers. Legacy rows
+            // without a creation time follow the dated photos and retain a stable alphabetical order.
+            .OrderByDescending(template => template.CreatedAt.HasValue)
+            .ThenByDescending(template => template.CreatedAt)
+            .ThenBy(template => template.Name)
             .ToListAsync(cancellationToken);
 
         return Result.Success<IReadOnlyList<MockupTemplateResponseDto>>(items.Select(template => Map(template, userId)).ToList());
@@ -95,7 +99,9 @@ public sealed class ModelPhotoService(
 
         var items = await Matching(templates.Query(), filter)
             .Where(template => template.IsActive == true && template.Kind == MockupRules.ModelKind && template.UserId == null)
-            .OrderBy(template => template.ProductType)
+            .OrderByDescending(template => template.CreatedAt.HasValue)
+            .ThenByDescending(template => template.CreatedAt)
+            .ThenBy(template => template.ProductType)
             .ThenBy(template => template.Name)
             .ToListAsync(cancellationToken);
 
