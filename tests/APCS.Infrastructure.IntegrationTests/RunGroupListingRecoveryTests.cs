@@ -10,6 +10,8 @@ namespace APCS.Infrastructure.IntegrationTests;
 [TestClass]
 public sealed class RunGroupListingRecoveryTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     [TestMethod]
     public async Task ClaimStalledGroupRunAsync_FailedVideoRecoversOnlyAnUnfinishedListing()
     {
@@ -21,8 +23,8 @@ public sealed class RunGroupListingRecoveryTests
         }
         var database = "apcs_listing_test_" + Guid.NewGuid().ToString("N");
         await using var admin = new NpgsqlConnection(adminConnection);
-        await admin.OpenAsync();
-        await using (var create = new NpgsqlCommand($"CREATE DATABASE {database}", admin)) await create.ExecuteNonQueryAsync();
+        await admin.OpenAsync(TestContext.CancellationToken);
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE {database}", admin)) await create.ExecuteNonQueryAsync(TestContext.CancellationToken);
         try
         {
             var connection = new NpgsqlConnectionStringBuilder(adminConnection) { Database = database, Pooling = false }.ConnectionString;
@@ -39,7 +41,7 @@ public sealed class RunGroupListingRecoveryTests
                   first_started_at timestamptz, first_completed_at timestamptz);
                 CREATE TABLE public.workflow_node_runs (
                   workflow_run_id uuid NOT NULL, node_type text NOT NULL, status text NOT NULL, stage text, updated_at timestamptz NOT NULL);
-                """);
+                """, TestContext.CancellationToken);
             var now = new DateTime(2026, 12, 19, 8, 0, 0, DateTimeKind.Utc);
             var group = Guid.NewGuid();
             var eligible = Guid.NewGuid();
@@ -58,25 +60,25 @@ public sealed class RunGroupListingRecoveryTests
                 var item = cases[index];
                 var id = index == 0 ? eligible : Guid.NewGuid();
                 var updated = item.Fresh ? now : now.AddMinutes(-11);
-                await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO public.workflow_runs(id, status, run_group_id) VALUES ({id}, {item.RunStatus}, {group})");
-                await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO public.workflow_node_runs(workflow_run_id, node_type, status, stage, updated_at) VALUES ({id}, {item.NodeType}, {item.NodeStatus}, {item.Stage}, {updated})");
+                await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO public.workflow_runs(id, status, run_group_id) VALUES ({id}, {item.RunStatus}, {group})", TestContext.CancellationToken);
+                await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO public.workflow_node_runs(workflow_run_id, node_type, status, stage, updated_at) VALUES ({id}, {item.NodeType}, {item.NodeStatus}, {item.Stage}, {updated})", TestContext.CancellationToken);
             }
             var repository = new WorkflowStateRepository(db);
 
-            var recovered = await repository.ClaimStalledGroupRunAsync(now.AddMinutes(-10), WorkflowRuntime.PreparingPromptsStage, WorkflowRuntime.WritingListingStage, default);
+            var recovered = await repository.ClaimStalledGroupRunAsync(now.AddMinutes(-10), WorkflowRuntime.PreparingPromptsStage, WorkflowRuntime.WritingListingStage, TestContext.CancellationToken);
 
             Assert.IsNotNull(recovered);
             Assert.AreEqual(eligible, recovered.Id);
             Assert.AreEqual("failed", recovered.Status, "Recovering its listing must leave the video failure intact.");
-            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE public.workflow_node_runs SET status = 'succeeded' WHERE workflow_run_id = {eligible}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE public.workflow_node_runs SET status = 'succeeded' WHERE workflow_run_id = {eligible}", TestContext.CancellationToken);
             db.ChangeTracker.Clear();
-            Assert.IsNull(await repository.ClaimStalledGroupRunAsync(now.AddMinutes(-10), WorkflowRuntime.PreparingPromptsStage, WorkflowRuntime.WritingListingStage, default),
+            Assert.IsNull(await repository.ClaimStalledGroupRunAsync(now.AddMinutes(-10), WorkflowRuntime.PreparingPromptsStage, WorkflowRuntime.WritingListingStage, TestContext.CancellationToken),
                 "A cancelled, completed, fresh or already-written listing must not be recovered, nor a failed video's prompts.");
         }
         finally
         {
             await using var drop = new NpgsqlCommand($"DROP DATABASE {database} WITH (FORCE)", admin);
-            await drop.ExecuteNonQueryAsync();
+            await drop.ExecuteNonQueryAsync(TestContext.CancellationToken);
         }
     }
 }
