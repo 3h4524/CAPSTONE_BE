@@ -5,6 +5,7 @@ using APCS.Application.Abstractions.Notifications;
 using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Abstractions.Storage;
 using APCS.Application.Common.Validation;
+using APCS.Application.Features.Notifications.Dtos.Response;
 using APCS.Application.Features.SupportTickets.Common;
 using APCS.Application.Features.SupportTickets.Dtos.Request;
 using APCS.Application.Features.SupportTickets.Dtos.Response;
@@ -37,6 +38,7 @@ public sealed class SupportTicketService(
     IValidator<UpdateSupportTicketRequestDto> updateValidator,
     IValidator<RateSupportTicketRequestDto> ratingValidator,
     ISupportTicketNotifier ticketNotifier,
+    INotificationHubClient notificationHubClient,
     APCS.Application.Features.Notifications.INotificationService notificationService,
     ILogger<SupportTicketService> logger) : ISupportTicketService
 {
@@ -81,6 +83,7 @@ public sealed class SupportTicketService(
         };
 
         var emailDeliveries = new List<(User Admin, NotificationDelivery Delivery)>();
+        var adminAlerts = new List<(User Admin, NotificationAlert Alert)>();
         IUnitOfWorkTransaction? transaction = null;
         try
         {
@@ -114,6 +117,7 @@ public sealed class SupportTicketService(
                 await deliveryRepository.AddAsync(inAppDelivery, cancellationToken: cancellationToken);
                 await deliveryRepository.AddAsync(emailDelivery, cancellationToken: cancellationToken);
                 emailDeliveries.Add((admin, emailDelivery));
+                adminAlerts.Add((admin, alert));
             }
 
             await unitOfWork.SaveChangesAsync(cancellationToken);
@@ -142,6 +146,7 @@ public sealed class SupportTicketService(
             }
         }
 
+        await PublishAdminTicketCreatedNotificationsAsync(adminAlerts, ticket.Id, now.UtcDateTime, cancellationToken);
         await DeliverAdminEmailsAsync(emailDeliveries, ticket, cancellationToken);
         await ticketNotifier.NotifyTicketUpdatedAsync(ticket.Id, ticket.UserId, null, cancellationToken);
         return Result.Success(MapSummary(ticket));
@@ -659,6 +664,46 @@ public sealed class SupportTicketService(
         catch (Exception exception)
         {
             logger.LogWarning(exception, "Could not persist email delivery status for ticket {TicketId}.", ticket.Id);
+        }
+    }
+
+    private async Task PublishAdminTicketCreatedNotificationsAsync(
+        IEnumerable<(User Admin, NotificationAlert Alert)> alerts,
+        Guid ticketId,
+        DateTime createdAt,
+        CancellationToken cancellationToken)
+    {
+        foreach (var (admin, alert) in alerts)
+        {
+            try
+            {
+                await notificationHubClient.SendNotificationToUserAsync(
+                    admin.Id,
+                    new NotificationDto
+                    {
+                        Id = alert.Id,
+                        UserId = admin.Id,
+                        Type = alert.Type,
+                        Title = alert.Title,
+                        Message = alert.Message,
+                        Severity = alert.Severity,
+                        IsRead = alert.IsRead ?? false,
+                        ActionUrl = alert.ActionUrl,
+                        CreatedAt = alert.CreatedAt ?? createdAt
+                    },
+                    cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                // Ticket creation has already committed. A transient hub failure must
+                // not turn a successfully-created ticket into a failed request; the
+                // alert remains available for the next refresh.
+                logger.LogWarning(
+                    exception,
+                    "Could not publish realtime support-ticket notification to administrator {AdministratorId} for ticket {TicketId}.",
+                    admin.Id,
+                    ticketId);
+            }
         }
     }
 
