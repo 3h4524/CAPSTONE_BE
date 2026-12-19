@@ -300,6 +300,37 @@ public sealed class WorkflowRuntimeTests
     }
 
     [TestMethod]
+    public async Task ResumeAsync_AiSubmissionInFlight_KeepsTheOriginalSubmissionInsteadOfFailingOrStartingAnother()
+    {
+        var fixture = new WorkflowTestData(clipPhase: new() { Enabled = true });
+        var product = fixture.AddProduct();
+        fixture.AddAsset(product);
+        var run = fixture.AddRun(product);
+        foreach (var node in fixture.NodeRows.Take(3)) node.Status = "succeeded";
+        var generate = fixture.NodeRows.Single(x => x.NodeType == "generate-video");
+        generate.InputSnapshot = WorkflowJson.Write(new GenerateVideoConfig(Mode: "ai_shot", DurationSeconds: 8, AiShotOptions: new(Coverage: "full_video")));
+        await fixture.Runtime.AdvanceAsync(run, default);
+        var job = fixture.JobRows.Single();
+        var original = WorkflowJson.Read<AiRenderJobPayload>(job.Payload);
+        var sending = original.AiShotStates.Single() with { Status = "submitting", SubmissionId = Guid.NewGuid(), SubmissionStartedAt = WorkflowTestData.Now.UtcDateTime };
+        job.Payload = WorkflowJson.Write(original with { AiShotStates = [sending] });
+        (await fixture.RunService.ActionAsync(run.Id, new(run.Revision, "cancel"), default)).IsSuccess.Should().BeTrue();
+
+        var result = await fixture.RunService.ActionAsync(run.Id, new(run.Revision, "resume"), default);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : null);
+        run.Status.Should().Be("running");
+        fixture.JobRows.Should().ContainSingle().Which.Id.Should().Be(job.Id);
+        job.Status.Should().Be(AiClipPhase.JobStatus);
+        var resumed = WorkflowJson.Read<AiRenderJobPayload>(job.Payload);
+        resumed.VideoId.Should().Be(original.VideoId);
+        resumed.AiShotStates.Single().Should().BeEquivalentTo(sending);
+        var plan = AiClipPhasePlanner.Plan([new(job.Id, job.UserId, resumed.AiShotStates)], WorkflowTestData.Now.UtcDateTime, new());
+        plan.Settlements.Should().BeEmpty();
+        plan.Work.Should().BeEmpty();
+    }
+
+    [TestMethod]
     public async Task AdvanceAsync_AllCheckpointsSucceeded_CompletesAtControlledTime()
     {
         var fixture = new WorkflowTestData();

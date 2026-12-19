@@ -77,3 +77,26 @@ test("sending the scene again does not extend the time limit", async () => {
   await followAiShot({ status: "pending" }, operations, settings);
   assert.equal(waits.reduce((total, wait) => total + wait, 0), settings.timeoutMs);
 });
+
+test("a resumed submission waits for its original receipt before polling the operation", async () => {
+  const { operations, waits, calls } = harness(["ready"], ["submitting", "polling"]);
+  const result = await followAiShot({ status: "submitting" }, operations, settings);
+  assert.equal(result.status, "ready");
+  assert.deepEqual(calls, ["start", "start", "poll"]);
+  assert.deepEqual(waits, [10_000, 10_000, 30_000]);
+});
+
+test("an uncertain submission stops instead of polling or submitting a new clip", async () => {
+  const { operations, calls } = harness([], ["submitting"]);
+  operations.start = async () => { calls.push("start"); throw new Error("AiVideoSubmissionUncertain"); };
+  await assert.rejects(followAiShot({ status: "submitting" }, operations, settings), /AiVideoSubmissionUncertain/);
+  assert.deepEqual(calls, ["start"]);
+});
+
+test("a submission that never returns stays within the original time limit", async () => {
+  const { operations, waits, calls } = harness([], Array(10).fill("submitting"));
+  const result = await followAiShot({ status: "submitting" }, operations, { ...settings, timeoutMs: 25_000 });
+  assert.equal(result.status, "submitting");
+  assert.deepEqual(waits, [10_000, 10_000, 5_000]);
+  assert.deepEqual(calls, ["start", "start"]);
+});

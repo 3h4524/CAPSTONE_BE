@@ -88,6 +88,49 @@ public sealed class AiClipPhasePlannerTests
     }
 
     [TestMethod]
+    [DataRow(0)]
+    [DataRow(599)]
+    public void Plan_SubmissionStillInFlight_WaitsWithoutFailingOrSendingItAgain(int elapsedSeconds)
+    {
+        var job = Job(Ann, new AiShotJobState(0, "f0", Status: "submitting", SubmissionId: Guid.NewGuid(),
+            SubmissionStartedAt: Now.AddSeconds(-elapsedSeconds)));
+
+        var plan = Plan(job);
+
+        plan.Settlements.Should().BeEmpty();
+        plan.Work.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow(600, null)]
+    [DataRow(601, null)]
+    [DataRow(1, "The provider did not return an operation.")]
+    public void Plan_ExpiredOrExplicitlyUnknownSubmission_FailsWithoutResubmitting(int elapsedSeconds, string? failure)
+    {
+        var job = Job(Ann, new AiShotJobState(0, "f0", Status: "submitting", Failure: failure,
+            SubmissionId: Guid.NewGuid(), SubmissionStartedAt: Now.AddSeconds(-elapsedSeconds)));
+
+        var plan = Plan(job);
+
+        plan.Settlements.Should().ContainSingle().Which.Should().Be(new AiClipSettlement(job.JobId, AiClipSettlementKind.Fail, "AiVideoSubmissionUncertain"));
+        plan.Work.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public void Plan_SubmissionsStillInFlight_CountAgainstGlobalAndPerUserLimits()
+    {
+        AiShotJobState Sending(int order) => new(order, $"f{order}", Status: "submitting", SubmissionId: Guid.NewGuid(), SubmissionStartedAt: Now);
+        var running = Job(Ann, Sending(0), Sending(1));
+        var ann = Job(Ann, Scene(0));
+        var ben = Job(Ben, Scene(0), Scene(1));
+
+        var plan = Plan(running, ann, ben);
+
+        plan.Settlements.Should().BeEmpty();
+        plan.Work.Should().ContainSingle().Which.Should().Be(new AiClipWork(ben.JobId, 0, AiClipAction.Submit));
+    }
+
+    [TestMethod]
     public void Plan_SceneLeftSubmitting_FailsTheJobAsUncertainAndNeverSendsItAgain()
     {
         var job = Job(Ann, Scene(0, "submitting"));

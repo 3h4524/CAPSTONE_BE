@@ -8,6 +8,7 @@ using APCS.Application.Features.Moderation.Common;
 using APCS.Common.Models;
 using APCS.Domain.Entities;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace APCS.Application.Features.Workflows;
 
@@ -46,8 +47,9 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
     IAiVideoGenerationStrategyFactory? providerFactory = null, ILogger<AiShotJobService>? logger = null,
     ISceneVideoNotifier? sceneNotifier = null, ISystemApiKeyPool? systemKeys = null,
     AiVideoCallbackUrls? callbacks = null, IPlanEntitlementService? entitlements = null,
-    SystemPlanUsage? systemPlanUsage = null) : IAiShotJobService
+    SystemPlanUsage? systemPlanUsage = null, IOptions<AiClipPhaseSettings>? clipPhase = null) : IAiShotJobService
 {
+    private readonly AiClipPhaseSettings clipSettings = clipPhase?.Value ?? new();
     /// <summary>How often one scene is sent again without asking, and only after its provider said the dropped clip was free.</summary>
     public const int MaximumResubmissions = 1;
 
@@ -62,6 +64,7 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
     {
         AiShotPlan shot;
         MediaJob job;
+        var submissionId = Guid.NewGuid();
         await using (var tx = await uow.BeginTransactionAsync(ct))
         {
             var loaded = await LoadAsync(jobId, sceneOrder, token, ct);
@@ -69,6 +72,8 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
             (job, var payload, var item) = loaded.Value;
             if (item.Status == "stored") return Result.Success(new AiShotProgressResponse("stored"));
             if (item.OperationName != null) return Result.Success(new AiShotProgressResponse(item.Status));
+            if (AiClipPhasePlanner.SubmissionInFlight(item, time.GetUtcNow().UtcDateTime, clipSettings))
+                return Result.Success(new AiShotProgressResponse("submitting"));
             if (item.Status != "pending") return Result.Failure<AiShotProgressResponse>(Error.Conflict("AiVideoSubmissionUncertain", "The video provider may have received this request. It will not be sent again automatically."));
             shot = payload.Storyboard.AiShots!.Single(x => x.SceneOrder == sceneOrder);
             var scene = payload.Storyboard.Scenes.Single(x => x.SceneOrder == sceneOrder);
@@ -133,7 +138,8 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
                 item = item with { QuotaReservationId = reservation };
                 }
             }
-            Replace(job, payload, item with { Status = "submitting" });
+            Replace(job, payload, item with { Status = "submitting", Failure = null,
+                SubmissionId = submissionId, SubmissionStartedAt = time.GetUtcNow().UtcDateTime });
             await uow.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             if (sceneNotifier != null) await sceneNotifier.ChangedAsync(job.WorkflowRunId, ct);
         }
@@ -145,7 +151,7 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
             try { lease = await systemKeys.AcquireAsync(shot.ProviderKey, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                await MarkAsync(jobId, sceneOrder, token, "pending", null, CancellationToken.None);
+                await MarkAsync(jobId, sceneOrder, submissionId, "pending", null, CancellationToken.None);
                 throw;
             }
             if (lease is null)
@@ -153,7 +159,7 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
                 var providerName = ProviderName(shot.ProviderKey);
                 var usedUp = $"{providerName} has made as many clips as the platform allows today. Try again tomorrow.";
                 logger?.LogWarning("AI scene {Scene} of job {Job} found every system {Provider} key used up for today", sceneOrder, jobId, providerName);
-                await MarkAsync(jobId, sceneOrder, token, "pending", usedUp, ct);
+                await MarkAsync(jobId, sceneOrder, submissionId, "pending", usedUp, CancellationToken.None);
                 return Result.Failure<AiShotProgressResponse>(Error.Failure("AiVideoDailyLimitReached", usedUp));
             }
         }
@@ -163,7 +169,7 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Nothing was sent: the scene is put back, or the next attempt would take it for a half-sent request.
-            await MarkAsync(jobId, sceneOrder, token, "pending", null, CancellationToken.None);
+            await MarkAsync(jobId, sceneOrder, submissionId, "pending", null, CancellationToken.None);
             throw;
         }
         catch (Exception ex)
@@ -173,7 +179,7 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
             var missing = string.Equals(shot.ProviderKey, AiVideoModel.ProviderKey, StringComparison.OrdinalIgnoreCase)
                 ? "AI video is temporarily unavailable because the system MiniMax API key is not configured."
                 : $"The connected {shot.ProviderKey} API key is missing or failed its last check. Reconnect it, then retry.";
-            await MarkAsync(jobId, sceneOrder, token, "failed", missing, ct);
+            await MarkAsync(jobId, sceneOrder, submissionId, "failed", missing, CancellationToken.None);
             return Result.Failure<AiShotProgressResponse>(Error.Validation(missing));
         }
         // The compiled prompt is not checked again here: it is the platform's template and rules around the seller's own
@@ -215,7 +221,7 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
             };
             logger?.LogWarning("AI scene {Scene} of job {Job} was refused by {Provider} with status {Status}: {Detail}", sceneOrder, jobId, providerName, ex.StatusCode, ex.Detail);
             if (lease is not null) await lease.RefundAsync(CancellationToken.None);
-            await MarkAsync(jobId, sceneOrder, token, "pending", ex.Detail == null ? busy : $"{busy} {providerName}: {ex.Detail}", ct, token is null ? BusyDelay : null);
+            await MarkAsync(jobId, sceneOrder, submissionId, "pending", ex.Detail == null ? busy : $"{busy} {providerName}: {ex.Detail}", CancellationToken.None, token is null ? BusyDelay : null);
             return Result.Failure<AiShotProgressResponse>(Error.Failure(errorCode, busy));
         }
         catch (AiVideoProviderException ex)
@@ -235,7 +241,7 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
                 else await lease.RefundAsync(CancellationToken.None);
             }
             // Kept with the scene, so the run can show the seller what its provider said and not only that it refused.
-            await MarkAsync(jobId, sceneOrder, token, "failed", ex.Detail == null ? refusal : $"{refusal} {providerName}: {ex.Detail}", ct);
+            await MarkAsync(jobId, sceneOrder, submissionId, "failed", ex.Detail == null ? refusal : $"{refusal} {providerName}: {ex.Detail}", CancellationToken.None);
             return Result.Failure<AiShotProgressResponse>(Error.Validation(refusal));
         }
         catch (AiVideoNotSubmittedException ex)
@@ -244,7 +250,7 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
             // worker has gone, or the scene would be left looking half-sent.
             logger?.LogWarning(ex, "AI scene {Scene} of job {Job} was not submitted", sceneOrder, jobId);
             if (lease is not null) await lease.RefundAsync(CancellationToken.None);
-            await MarkAsync(jobId, sceneOrder, token, "pending", ex.Message, CancellationToken.None, token is null ? NotSubmittedDelay : null);
+            await MarkAsync(jobId, sceneOrder, submissionId, "pending", ex.Message, CancellationToken.None, token is null ? NotSubmittedDelay : null);
             return Result.Failure<AiShotProgressResponse>(Error.Failure("AiVideoNotSubmitted", ex.Message));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -256,19 +262,21 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
             var unknown = ex is AiVideoSubmissionUnknownException ? ex.Message
                 : ex is TaskCanceledException or TimeoutException ? $"{providerName} did not answer in time."
                 : $"The request to {providerName} broke off: {ex.Message}";
-            await MarkAsync(jobId, sceneOrder, token, "submitting", unknown, CancellationToken.None);
+            await MarkAsync(jobId, sceneOrder, submissionId, "submitting", unknown, CancellationToken.None);
             return Result.Failure<AiShotProgressResponse>(Error.Conflict("AiVideoSubmissionUncertain", "AI video submission failed or has an unknown result. Do not auto-retry this paid request."));
         }
-        await using (var tx = await uow.BeginTransactionAsync(ct))
+        // A paid operation can be accepted after Stop (or after a worker's lease is gone). Keep its receipt for
+        // the same submission without restarting the run; a later resume can poll it instead of losing the clip.
+        await using (var tx = await uow.BeginTransactionAsync(CancellationToken.None))
         {
-            var loaded = await LoadAsync(jobId, sceneOrder, token, ct);
+            var loaded = await LoadSubmissionAsync(jobId, sceneOrder, submissionId, CancellationToken.None);
             if (loaded == null) return Result.Failure<AiShotProgressResponse>(LeaseError());
             (job, var payload, var item) = loaded.Value;
             Replace(job, payload, item with { OperationName = operation, Status = "polling", KeyId = lease?.KeyId,
                 SubmittedAt = time.GetUtcNow().UtcDateTime, NextAttemptAt = null,
                 Callback = callbackUrl is not null, AnnouncedAt = null, PolledAt = null });
-            await uow.SaveChangesAsync(ct); await tx.CommitAsync(ct);
-            if (sceneNotifier != null) await sceneNotifier.ChangedAsync(job.WorkflowRunId, ct);
+            await uow.SaveChangesAsync(CancellationToken.None); await tx.CommitAsync(CancellationToken.None);
+            if (sceneNotifier != null) await sceneNotifier.ChangedAsync(job.WorkflowRunId, CancellationToken.None);
         }
         return Result.Success(new AiShotProgressResponse("polling"));
     }
@@ -426,6 +434,25 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
 
     private static void Replace(MediaJob job, AiRenderJobPayload payload, AiShotJobState state) =>
         job.Payload = WorkflowJson.Write(payload with { AiShotStates = payload.AiShotStates.Select(x => x.SceneOrder == state.SceneOrder ? state : x).ToArray() });
+
+    /// <summary>
+    /// Records only the outcome of the POST that owns this submission id, even if its run was stopped meanwhile.
+    /// A regeneration or another submission replaces that id, so a late reply cannot overwrite its scene.
+    /// </summary>
+    private async Task<(MediaJob Job, AiRenderJobPayload Payload, AiShotJobState State)?> LoadSubmissionAsync(
+        Guid id, int sceneOrder, Guid submissionId, CancellationToken ct)
+    {
+        var unlocked = await jobs.GetByIdAsync(id, ct);
+        if (unlocked is null || unlocked.Kind != "render") return null;
+        if (await state.LockRunAsync(unlocked.WorkflowRunId, ct) is null) return null;
+        var job = await state.LockJobAsync(id, ct);
+        if (job is null) return null;
+        AiRenderJobPayload payload;
+        try { payload = WorkflowJson.Read<AiRenderJobPayload>(job.Payload); }
+        catch (System.Text.Json.JsonException) { return null; }
+        var item = payload.AiShotStates?.SingleOrDefault(x => x.SceneOrder == sceneOrder);
+        return item is { Status: "submitting" } && item.SubmissionId == submissionId ? (job, payload, item) : null;
+    }
     /// <summary>How long a scene the provider could not take for now waits, by how often that has happened.</summary>
     private static TimeSpan BusyDelay(int attempt) => TimeSpan.FromSeconds(70 * attempt);
     private static TimeSpan NotSubmittedDelay(int attempt) => TimeSpan.FromSeconds(5 * attempt);
@@ -461,11 +488,11 @@ public sealed class AiShotJobService(IRepository<MediaJob> jobs, IRepository<Moc
     }
 
     /// <param name="retryAfter">Counts this as one more time the provider could not take the scene, and says when it is sent again.</param>
-    private async Task MarkAsync(Guid jobId, int sceneOrder, Guid? token, string status, string? failure, CancellationToken ct,
+    private async Task MarkAsync(Guid jobId, int sceneOrder, Guid submissionId, string status, string? failure, CancellationToken ct,
         Func<int, TimeSpan>? retryAfter = null)
     {
         await using var tx = await uow.BeginTransactionAsync(ct);
-        var loaded = await LoadAsync(jobId, sceneOrder, token, ct);
+        var loaded = await LoadSubmissionAsync(jobId, sceneOrder, submissionId, ct);
         if (loaded == null) return;
         var (job, payload, item) = loaded.Value;
         var next = item with { Status = status, Failure = failure };

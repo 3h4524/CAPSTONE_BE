@@ -58,7 +58,7 @@ public sealed class AiClipPhaseService(IWorkflowStateRepository state, IUnitOfWo
         foreach (var settlement in plan.Settlements)
         {
             if (settlement.Kind == AiClipSettlementKind.Complete) await FinishIfDoneAsync(settlement.JobId, ct);
-            else await FailAsync(settlement.JobId, settlement.Code!, ct);
+            else await FailAsync(settlement.JobId, settlement.Code!, ct, recheck: true);
         }
         return new(plan.Work, true);
     }
@@ -171,7 +171,7 @@ public sealed class AiClipPhaseService(IWorkflowStateRepository state, IUnitOfWo
         }
     }
 
-    private async Task FailAsync(Guid jobId, string code, CancellationToken ct)
+    private async Task FailAsync(Guid jobId, string code, CancellationToken ct, bool recheck = false)
     {
         WorkflowRun? run;
         MediaJob job;
@@ -180,6 +180,17 @@ public sealed class AiClipPhaseService(IWorkflowStateRepository state, IUnitOfWo
             var held = await LockAsync(jobId, ct);
             if (held is null) return;
             (run, job) = held.Value;
+            if (recheck)
+            {
+                // A submission receipt may have arrived since the planning read. Settle only if the locked
+                // payload still has the same failure; otherwise the next pass follows its recorded operation.
+                AiRenderJobPayload payload;
+                try { payload = WorkflowJson.Read<AiRenderJobPayload>(job.Payload); }
+                catch (JsonException) { return; }
+                var fresh = AiClipPhasePlanner.Plan([new(job.Id, job.UserId, payload.AiShotStates ?? [])],
+                    time.GetUtcNow().UtcDateTime, Settings);
+                if (!fresh.Settlements.Any(x => x.Kind == AiClipSettlementKind.Fail && x.Code == code)) return;
+            }
             var failure = MediaJobFailures.Describe(code, job);
             job.ErrorMessage = failure.Message;
             job.Status = "failed"; job.LeaseToken = null; job.LeaseExpiresAt = null; job.UpdatedAt = time.GetUtcNow().UtcDateTime;

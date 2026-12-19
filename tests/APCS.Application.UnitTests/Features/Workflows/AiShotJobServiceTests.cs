@@ -83,6 +83,130 @@ public sealed class AiShotJobServiceTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task StartAsync_CancelDuringSubmission_ResumesTheSameOperation(bool clipPhase, bool resumeBeforeReply)
+    {
+        var service = clipPhase ? ClipPhaseService() : Service();
+        var run = fixture.RunRows.Single();
+        var lease = job.LeaseToken;
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Setup(x => x.StartAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<Region?>(), It.IsAny<CancellationToken>())).Returns(reply.Task);
+        var sending = clipPhase ? service.StartClipAsync(job.Id, 0, default) : service.StartAsync(job.Id, 0, new(lease!.Value), default);
+        State().Status.Should().Be("submitting");
+        State().SubmissionId.Should().NotBeNull();
+        State().SubmissionStartedAt.Should().Be(WorkflowTestData.Now.UtcDateTime);
+        (await fixture.RunService.ActionAsync(run.Id, new(run.Revision, "cancel"), default)).IsSuccess.Should().BeTrue();
+        if (resumeBeforeReply) { run.Status = "running"; job.Status = clipPhase ? AiClipPhase.JobStatus : "leased"; job.LeaseToken = Guid.NewGuid(); }
+        var plan = AiClipPhasePlanner.Plan([new(job.Id, job.UserId, [State()])], WorkflowTestData.Now.UtcDateTime, new());
+        plan.Settlements.Should().BeEmpty("the original provider POST is still in flight");
+        plan.Work.Should().BeEmpty("it must not be submitted twice");
+        if (resumeBeforeReply)
+            (await (clipPhase ? service.StartClipAsync(job.Id, 0, default) : service.StartAsync(job.Id, 0, Lease(), default)))
+                .Value.Status.Should().Be("submitting", "a stale Submit action must wait for the original request");
+
+        reply.SetResult(Operation);
+        (await sending).Value.Status.Should().Be("polling");
+
+        State().OperationName.Should().Be(Operation);
+        State().Status.Should().Be("polling");
+        run.Status.Should().Be(resumeBeforeReply ? "running" : "cancelled");
+        job.Status.Should().Be(resumeBeforeReply ? clipPhase ? AiClipPhase.JobStatus : "leased" : "cancelled");
+        // The resume owns its own lease/status but follows the operation accepted before Stop.
+        run.Status = "running"; job.Status = clipPhase ? AiClipPhase.JobStatus : "leased"; job.LeaseToken = Guid.NewGuid();
+        job.LeaseExpiresAt = WorkflowTestData.Now.AddMinutes(2).UtcDateTime;
+        (await (clipPhase ? service.StartClipAsync(job.Id, 0, default) : service.StartAsync(job.Id, 0, Lease(), default))).Value.Status.Should().Be("polling");
+        provider.Setup(x => x.PollAsync("plain-key", Operation, It.IsAny<CancellationToken>())).ReturnsAsync(new VeoOperationResult(true, ClipUrl, null));
+        (await (clipPhase ? service.PollClipAsync(job.Id, 0, default) : service.PollAsync(job.Id, 0, Lease(), default))).Value.Status.Should().Be("ready");
+        State().DownloadUri.Should().Be(ClipUrl);
+        provider.Verify(x => x.StartAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<Region?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task StartAsync_AcceptedResponseAfterCallerCancellation_IsStillRecorded()
+    {
+        var service = ClipPhaseService();
+        using var cancellation = new CancellationTokenSource();
+        fixture.Unit.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .Returns((CancellationToken ct) => { ct.ThrowIfCancellationRequested(); return Task.FromResult(1); });
+        provider.Setup(x => x.StartAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<Region?>(), It.IsAny<CancellationToken>()))
+            .Callback(() => cancellation.Cancel()).ReturnsAsync(Operation);
+
+        var result = await service.StartClipAsync(job.Id, 0, cancellation.Token);
+
+        result.Value.Status.Should().Be("polling");
+        State().OperationName.Should().Be(Operation);
+        State().SubmittedAt.Should().Be(WorkflowTestData.Now.UtcDateTime);
+    }
+
+    [TestMethod]
+    [DataRow(400, "failed")]
+    [DataRow(429, "pending")]
+    [DataRow(0, "pending")]
+    public async Task StartClipAsync_DefiniteRefusalAfterCancel_IsRecordedWithoutRestartingTheRun(int status, string expected)
+    {
+        var service = ClipPhaseService();
+        var run = fixture.RunRows.Single();
+        provider.Setup(x => x.StartAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<Region?>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                await fixture.RunService.ActionAsync(run.Id, new(run.Revision, "cancel"), default);
+                if (status == 0) throw new AiVideoNotSubmittedException("Source could not be read; nothing was sent.");
+                throw new VeoProviderException(status, "Provider refused the request.");
+            });
+
+        (await service.StartClipAsync(job.Id, 0, default)).IsFailure.Should().BeTrue();
+
+        State().Status.Should().Be(expected);
+        State().Failure.Should().Contain(status == 0 ? "nothing was sent" : "Provider refused the request");
+        State().OperationName.Should().BeNull();
+        run.Status.Should().Be("cancelled");
+        job.Status.Should().Be("cancelled");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task StartClipAsync_LateOutcomeOfReplacedSubmission_DoesNotOverwriteTheNewScene(bool refused)
+    {
+        var service = ClipPhaseService();
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Setup(x => x.StartAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<Region?>(), It.IsAny<CancellationToken>())).Returns(reply.Task);
+        var sending = service.StartClipAsync(job.Id, 0, default);
+        var payload = WorkflowJson.Read<AiRenderJobPayload>(job.Payload);
+        var replacement = State() with { SubmissionId = Guid.NewGuid(), OperationName = "new-operation", Failure = "new-scene" };
+        job.Payload = WorkflowJson.Write(payload with { AiShotStates = [replacement] });
+
+        if (refused) reply.SetException(new VeoProviderException(400, "Old request was refused."));
+        else reply.SetResult(Operation);
+        (await sending).IsFailure.Should().BeTrue();
+
+        State().Should().BeEquivalentTo(replacement);
+        fixture.Unit.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once,
+            "only the initial submission was saved; the replaced scene cannot receive its late outcome");
+    }
+
+    [TestMethod]
+    public async Task StartAsync_ExpiredSubmission_IsNotSentAgainOrLeftWaitingForever()
+    {
+        var service = Service(new AiShotJobState(0, "fingerprint", Status: "submitting", SubmissionId: Guid.NewGuid(),
+            SubmissionStartedAt: WorkflowTestData.Now.AddMinutes(-10).UtcDateTime));
+
+        var result = await service.StartAsync(job.Id, 0, Lease(), default);
+
+        result.Error.Code.Should().Be("AiVideoSubmissionUncertain");
+        State().Status.Should().Be("submitting");
+        provider.VerifyNoOtherCalls();
+    }
+
+    [TestMethod]
     public async Task StartAsync_SubmissionInterruptedEarlier_IsReportedAsUncertain()
     {
         var service = Service(new AiShotJobState(0, "fingerprint", Status: "submitting"));

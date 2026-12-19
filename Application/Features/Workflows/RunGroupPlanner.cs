@@ -120,12 +120,13 @@ public sealed class RunGroupPlanner(IWorkflowStateRepository state, IUnitOfWork 
     public async Task WriteListingAsync(GroupRunClaim claim, Action<Guid> actAs, CancellationToken ct)
     {
         actAs(claim.UserId);
-        // A run that went on to wait for the seller still gets its listing: only a stopped one does not.
-        if (await ReadAsync(claim.RunId, ct) is not { Status: "running" or "waiting_for_review" or "waiting_for_input" } run) return;
+        // Listing content is independent of the video. A video failure must not discard a listing that is already
+        // being written or stored; an explicit Stop still leaves the run alone.
+        if (await ReadAsync(claim.RunId, ct) is not { Status: "running" or "waiting_for_review" or "waiting_for_input" or "failed" } run) return;
         var listing = await runtime.WriteListingAsync(run, ct);
         if (listing is null) return;
         await FinishAsync(claim.RunId, locked => runtime.FinishListingAsync(locked, listing, ct), ct,
-            statuses: ["running", "waiting_for_review", "waiting_for_input"]);
+            statuses: ["running", "waiting_for_review", "waiting_for_input", "failed"]);
     }
 
     /// <summary>

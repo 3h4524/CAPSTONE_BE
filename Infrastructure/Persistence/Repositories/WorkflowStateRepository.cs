@@ -133,7 +133,7 @@ public sealed class WorkflowStateRepository(AppDbContext db) : IWorkflowStateRep
               AND EXISTS (SELECT 1 FROM public.workflow_node_runs n
                   WHERE n.workflow_run_id = r.id AND n.status = 'running' AND n.updated_at < {untouchedSince}
                     AND ((r.status = 'running' AND n.node_type = 'generate-video' AND n.stage = {preparingStage})
-                      OR (r.status IN ('running', 'waiting_for_review', 'waiting_for_input')
+                      OR (r.status IN ('running', 'waiting_for_review', 'waiting_for_input', 'failed')
                           AND n.node_type = 'generate-listing' AND n.stage = {writingStage})))
             ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED
             """).FirstOrDefaultAsync(ct);
