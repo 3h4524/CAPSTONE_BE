@@ -354,6 +354,21 @@ public sealed class ModelPhotoServiceTests
     }
 
     [TestMethod]
+    public async Task ListAsync_NewestModelPhotoComesFirst()
+    {
+        var old = AddModelPhoto(Seller);
+        old.CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var newest = AddModelPhoto(null);
+        newest.CreatedAt = new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        var legacy = AddModelPhoto(Seller);
+        legacy.CreatedAt = null;
+
+        var result = await Service().ListAsync("tshirt", cancellationToken: TestContext.CancellationToken);
+
+        result.Value.Select(photo => photo.Id).Should().Equal(newest.Id, old.Id, legacy.Id);
+    }
+
+    [TestMethod]
     public async Task ListSystemAsync_OnlyTheLibrary()
     {
         var library = AddModelPhoto(null);
