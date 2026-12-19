@@ -51,8 +51,9 @@ public sealed class GeminiAssistantChatModel : IAssistantChatModel
         var allowTools = request.AllowTools && request.Tools.Count > 0;
         var chatOptions = new ChatOptions
         {
-            Temperature = settings.Temperature,
+            Temperature = request.ExpectJson ? 0 : settings.Temperature,
             MaxOutputTokens = settings.MaxOutputTokens,
+            ResponseFormat = request.ExpectJson ? ChatResponseFormat.Json : null,
             Tools = request.Tools.Count > 0 ? request.Tools.Select(ToDeclaration).ToList() : null,
             ToolMode = allowTools ? ChatToolMode.Auto : ChatToolMode.None,
             RawRepresentationFactory = _ => new GenerateContentConfig

@@ -35,7 +35,8 @@ public sealed record AssistantModelMessage(
 public sealed record AssistantModelRequest(
     IReadOnlyList<AssistantModelMessage> Messages,
     IReadOnlyList<AssistantToolDeclaration> Tools,
-    bool AllowTools);
+    bool AllowTools,
+    bool ExpectJson = false);
 
 public enum AssistantModelUpdateKind
 {
