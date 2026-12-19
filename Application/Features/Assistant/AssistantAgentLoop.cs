@@ -7,6 +7,7 @@ using APCS.Application.Abstractions.Persistence;
 using APCS.Application.Features.Assistant.Common;
 using APCS.Application.Features.Assistant.Guardrails;
 using APCS.Application.Features.Assistant.Tools;
+using APCS.Application.Features.Assistant.Tools.ClientActions;
 using APCS.Application.Features.Rag.Dtos;
 using APCS.Domain.Entities;
 using Microsoft.Extensions.Logging;
@@ -34,13 +35,13 @@ public sealed partial class AssistantAgentLoop(
     private const string EmptyResponseMessage = "Podi could not come up with an answer. Please rephrase or try again.";
     private const string CompletionDoneMarker = "DONE";
     private const string CompletionCheckNote =
-        "<completion_check>Read the user's latest message again. If a question in it is not answered yet, answer it now in plain text. "
-        + "If a requested change or action has not been made yet, call the tool for it now. "
+        "<completion_check>Read the user's latest message again. If an in-scope question is not answered yet, answer it now in plain text. "
+        + "If an in-scope requested change or action has not been made yet, call the tool for it now. "
         + "Never summarise or repeat what you already did. If everything is done, reply with exactly DONE and nothing else.</completion_check>";
     private const string ArrangeNextNote =
-        "<arrange_next>The canvas changes are proposed but the layout is not tidied yet. Call arrange_workflow_canvas now with layout vertical and moreRequests=false on it. Do not add, remove or reconfigure steps.</arrange_next>";
+        "<arrange_next>Offer a vertical layout for the steps proposed in this turn with arrange_workflow_canvas. Do not say the layout has been applied. Do not add, remove or reconfigure steps.</arrange_next>";
     private const string FinalAnswerNote =
-        "<final_answer>You can no longer call tools in this turn. Answer the user now in plain text: say briefly what you found, "
+        "<final_answer>You can no longer call tools in this turn. Answer the in-scope part of the request in plain text: say briefly what you found, "
         + "what blocked you, and the next step the user can take.</final_answer>";
     private static readonly HashSet<string> InternalToolErrors = ["unknown_tool", "invalid_arguments", "invalid_operations", "tool_failed", "missing_run"];
 
@@ -101,8 +102,6 @@ public sealed partial class AssistantAgentLoop(
         AssistantTurnState state,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var toolContext = new AssistantToolContext(session.ConversationId, session.UserId, session.Caller, session.Context);
-
         var verdict = inputGuard.Check(session.Message);
         if (verdict.Kind == AssistantInputVerdictKind.Block)
         {
@@ -118,6 +117,14 @@ public sealed partial class AssistantAgentLoop(
         var flagged = verdict.Kind == AssistantInputVerdictKind.Flag;
         if (flagged)
             AssistantGuardrailLog.Triggered(logger, AssistantGuardrailKinds.InputFlag, verdict.Rule!, session, session.Message);
+
+        var toolContext = new AssistantToolContext(session.ConversationId, session.UserId, session.Caller, session.Context)
+        {
+            CanAutoApplyArrangement = !flagged && AssistantWorkflowRequest.RequestsArrangement(session.Message)
+        };
+        var requestedSave = !flagged && AssistantWorkflowRequest.RequestsSave(session.Message);
+        var requestedRun = !flagged && AssistantWorkflowRequest.RequestsRun(session.Message);
+        var requestedNodeMove = !flagged && AssistantWorkflowRequest.RequestsNodeMove(session.Message);
 
         var cachedAnswer = await knowledgeBase.GetAnswerAsync(session, cancellationToken);
         if (cachedAnswer is not null)
@@ -227,6 +234,23 @@ public sealed partial class AssistantAgentLoop(
             var moreRequests = false;
             foreach (var call in assistantTurn.ToolCalls)
             {
+                var canPropose = call.Name switch
+                {
+                    ArrangeWorkflowCanvasTool.ActionKind => !arrangedThisTurn && (toolContext.CanAutoApplyArrangement || needsArrange),
+                    EditWorkflowCanvasTool.ActionKind => requestedNodeMove || !CanvasOperations(call.Arguments).Contains("move_node"),
+                    SaveWorkflowTool.ActionKind => requestedSave,
+                    RunWorkflowTool.ActionKind or "start_workflow_run" => requestedRun,
+                    _ => true
+                };
+                if (!canPropose)
+                {
+                    var denied = AssistantToolOutcome.Error("action_not_requested",
+                        "This action is not authorized by the latest user message. Do not suggest it or say it happened.");
+                    conversation.Add(AssistantModelMessage.Tool(new AssistantToolResult(call.CallId, call.Name, denied.ModelResultJson)));
+                    state.ToolCalls.Add(new AssistantToolCallData(call.Name, false));
+                    continue;
+                }
+
                 yield return AssistantStreamEvent.ToolStarted(call.CallId, call.Name);
                 var outcome = await ExecuteToolSafelyAsync(toolContext, tools, call, cancellationToken);
                 foreach (var toolEvent in outcome.Events)
@@ -247,8 +271,14 @@ public sealed partial class AssistantAgentLoop(
 
                 roundEndsTurn = true;
                 roundAsksUser |= tools.FirstOrDefault(tool => tool.Name == call.Name)?.Kind == AssistantToolKind.Interaction;
-                if (call.Name == "arrange_workflow_canvas") arrangedThisTurn = true;
-                if (call.Name == "edit_workflow_canvas" && OperationCountOf(outcome.ModelResultJson) >= 2) needsArrange = true;
+                if (call.Name == ArrangeWorkflowCanvasTool.ActionKind) arrangedThisTurn = true;
+                if (call.Name == EditWorkflowCanvasTool.ActionKind && outcome.Succeeded)
+                {
+                    var action = outcome.Events.Select(item => item.Data).OfType<AssistantClientActionData>().FirstOrDefault();
+                    var operations = CanvasOperations(action?.Payload ?? default).ToArray();
+                    arrangedThisTurn |= operations.Contains("move_node");
+                    needsArrange |= !flagged && operations.Count(operation => operation is "add_node" or "remove_node" or "connect" or "disconnect") >= 2;
+                }
                 moreRequests |= AssistantToolSchemas.RequestsMore(call.Arguments);
                 roundDeclaresDone |= AssistantToolSchemas.DeclaresDone(call.Arguments);
                 roundHasFinalText |= outcome.FinalText is { Length: > 0 };
@@ -336,17 +366,15 @@ public sealed partial class AssistantAgentLoop(
     [GeneratedRegex(@"[\p{L}\p{N}]+")]
     private static partial Regex WordPattern();
 
-    private static int OperationCountOf(string resultJson)
+    private static IEnumerable<string> CanvasOperations(JsonElement payload)
     {
-        try
-        {
-            using var document = JsonDocument.Parse(resultJson);
-            return document.RootElement.TryGetProperty("operationCount", out var value) && value.TryGetInt32(out var count) ? count : 0;
-        }
-        catch (JsonException)
-        {
-            return 0;
-        }
+        if (payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("operations", out var operations)
+            || operations.ValueKind != JsonValueKind.Array)
+            yield break;
+
+        foreach (var operation in operations.EnumerateArray())
+            if (operation.ValueKind == JsonValueKind.Object && operation.TryGetProperty("op", out var name) && name.ValueKind == JsonValueKind.String)
+                yield return name.GetString()!.Trim().ToLowerInvariant();
     }
 
     private static string? FailureReply(string toolName, string resultJson)

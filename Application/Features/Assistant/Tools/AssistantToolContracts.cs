@@ -15,7 +15,10 @@ public enum AssistantToolKind
     Interaction
 }
 
-public sealed record AssistantToolContext(Guid ConversationId, Guid UserId, AssistantCaller Caller, AssistantClientContextDto? Client);
+public sealed record AssistantToolContext(Guid ConversationId, Guid UserId, AssistantCaller Caller, AssistantClientContextDto? Client)
+{
+    public bool CanAutoApplyArrangement { get; init; }
+}
 
 public sealed record AssistantToolOutcome(string ModelResultJson, bool Succeeded, bool EndsTurn, IReadOnlyList<AssistantStreamEvent> Events, string? FinalText = null)
 {

@@ -14,7 +14,7 @@ public sealed class ArrangeWorkflowCanvasTool : AssistantTool<ArrangeWorkflowCan
     private static readonly string[] Layouts = ["horizontal", "vertical", "grid"];
     private static readonly string[] Spacings = ["compact", "comfortable", "wide"];
 
-    public override string Name => "arrange_workflow_canvas";
+    public override string Name => ActionKind;
 
     public override AssistantToolKind Kind => AssistantToolKind.ClientAction;
 
@@ -51,7 +51,15 @@ public sealed class ArrangeWorkflowCanvasTool : AssistantTool<ArrangeWorkflowCan
         var action = new AssistantClientActionData(
             Guid.NewGuid(),
             ActionKind,
-            AssistantJson.SerializeToElement(new { workflowId = canvas.WorkflowId, layout, spacing, perRow, nodeCount = canvas.Nodes.Count }));
+            AssistantJson.SerializeToElement(new
+            {
+                workflowId = canvas.WorkflowId,
+                layout,
+                spacing,
+                perRow,
+                nodeCount = canvas.Nodes.Count,
+                autoApply = context.CanAutoApplyArrangement
+            }));
         return Task.FromResult(AssistantToolOutcome.Ok(
             new { status = "proposed", layout, spacing, nodeCount = canvas.Nodes.Count, note = "Tell the user to review and click Apply to canvas." },
             true,

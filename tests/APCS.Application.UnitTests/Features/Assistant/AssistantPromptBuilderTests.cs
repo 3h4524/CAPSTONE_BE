@@ -256,8 +256,21 @@ public sealed class AssistantPromptBuilderTests
     {
         var system = builder.Build(AssistantTestSupport.Session())[0].Text!;
 
-        system.Should().Contain("say you are Podi, the Podivo assistant").And.Contain("only help with Podivo");
+        system.Should().Contain("say you are Podi, the Podivo assistant");
         system.Should().NotContain("APCS");
+    }
+
+    [TestMethod]
+    public void Build_SystemPromptKeepsConversationNaturalAndRedirectsUnrelatedRequests()
+    {
+        var system = builder.Build(AssistantTestSupport.Session())[0].Text!;
+
+        system.Should().Contain("Help with print-on-demand (POD) and Podivo")
+            .And.Contain("even when they are not about a Podivo feature")
+            .And.Contain("Briefly acknowledge greetings, thanks and casual remarks in a natural tone")
+            .And.Contain("For a substantive request unrelated to POD or Podivo, briefly explain your focus")
+            .And.Contain("In a mixed request, answer the relevant part")
+            .And.Contain("ask one short clarifying question");
     }
 
     [TestMethod]
