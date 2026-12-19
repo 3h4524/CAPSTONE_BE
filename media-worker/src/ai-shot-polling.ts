@@ -41,16 +41,23 @@ export function readAiShotPollingSettings(env: Record<string, string | undefined
 
 /**
  * Follows a scene from its first answer until the provider has finished with it. Returns the last state: "ready"
- * when the clip can be fetched, otherwise whatever stopped the wait (a failure, or "polling"/"pending" when the
+ * when the clip can be fetched, otherwise whatever stopped the wait (a failure, or "polling"/"pending"/"submitting" when the
  * time ran out).
  */
 export async function followAiShot(initial: AiShotProgress, operations: AiShotPollingOperations, settings: AiShotPollingSettings): Promise<AiShotProgress> {
   const submittedAt = operations.now();
   let state = initial;
   let firstCheck = true;
-  while (state.status === "polling" || state.status === "pending") {
+  while (state.status === "polling" || state.status === "pending" || state.status === "submitting") {
     const remaining = settings.timeoutMs - (operations.now() - submittedAt);
     if (remaining <= 0) break;
+    // A resumed job can still be waiting for the original submission HTTP response. Start reads its durable
+    // state without another provider POST; Poll needs an operation id, which is not available until it returns.
+    if (state.status === "submitting") {
+      await operations.delay(Math.min(settings.intervalMs, remaining));
+      if (operations.now() - submittedAt >= settings.timeoutMs) break;
+      state = await operations.start(); firstCheck = true; continue;
+    }
     // "pending" again: the provider dropped the clip without charging and the API allows one more submission.
     // It is counted against the same time limit, and the first check waits as long as it did the first time.
     if (state.status === "pending") { state = await operations.start(); firstCheck = true; continue; }
