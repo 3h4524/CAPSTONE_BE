@@ -53,6 +53,7 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 builder.Services.AddApiRateLimiting(builder.Configuration);
+builder.Services.AddGlobalRequestQueue(builder.Configuration);
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("Frontend", policy =>
@@ -183,6 +184,7 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 app.UseCors("Frontend");
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseMiddleware<ApiRateLimitingMiddleware>();
 app.UseAuthorization();
 

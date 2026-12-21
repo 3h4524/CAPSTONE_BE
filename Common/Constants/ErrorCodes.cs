@@ -9,6 +9,7 @@ public static class ErrorCodes
     public const string Unexpected = "system.unexpected";
     public const string ExternalServiceUnavailable = "system.external_service_unavailable";
     public const string TooManyRequests = "system.too_many_requests";
+    public const string RequestQueueFull = "system.request_queue_full";
     public const string Unauthorized = "auth.unauthorized";
     public const string Forbidden = "auth.forbidden";
     public const string EmailAlreadyExists = "auth.email_already_exists";
