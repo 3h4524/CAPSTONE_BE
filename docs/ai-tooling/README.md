@@ -6,11 +6,11 @@ contains secrets: the Jira token is injected from the environment
 (`{env:JIRA_API_TOKEN}` in `opencode.json` at the repo root). This complements
 the pre-existing `.agent/prompts/` + `.agent/workflows/` library.
 
-## 1. Skills — `.claude/skills/` (8 project skills)
+## 1. Skills — `.claude/skills/` (7 project skills)
 
 | Skill | Purpose |
 |---|---|
-| `jira` / `fetch-jira-ticket` | Fetch a SCRUM ticket (summary, acceptance criteria) and orchestrate ticket → PR |
+| `fetch-jira-ticket` | Fetch a SCRUM ticket (summary, acceptance criteria) via the Jira MCP server |
 | `analyze-task` | Size a ticket (small/large, FE/BE/full-stack) before planning |
 | `orchestrator`, `implement-backend` | End-to-end implementation workflows delegating to specialist agents |
 | `comprehensive-code-review`, `finalize-and-pr` | Multi-agent review (bugs, security, types, silent failures, tests) then test/build/PR |
@@ -18,8 +18,8 @@ the pre-existing `.agent/prompts/` + `.agent/workflows/` library.
 Skills are split by repo: FE-only skills (`implement-frontend`, `shadcn`,
 `nextjs-best-practices`, `nextjs-seo-ssr`, `playwright-browser-testing`, and
 the 7 vendored design skills under `.agents/skills/` with `skills-lock.json`)
-live in the sibling repo `CAPSTONE_FE`. Shared workflow skills (`jira`,
-`fetch-jira-ticket`, `analyze-task`, `orchestrator`,
+live in the sibling repo `CAPSTONE_FE`. Shared workflow skills (`fetch-jira-ticket`,
+`analyze-task`, `orchestrator`,
 `comprehensive-code-review`, `finalize-and-pr`, `security-owasp`) live in both
 repos because they cover ticket/review flows across FE+BE.
 
