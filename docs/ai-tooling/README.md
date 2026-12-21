@@ -6,30 +6,34 @@ contains secrets: the Jira token is injected from the environment
 (`{env:JIRA_API_TOKEN}` in `opencode.json` at the repo root). This complements
 the pre-existing `.agent/prompts/` + `.agent/workflows/` library.
 
-## 1. Skills — `.claude/skills/` (13 project skills)
+## 1. Skills — `.claude/skills/` (8 project skills)
 
 | Skill | Purpose |
 |---|---|
 | `jira` / `fetch-jira-ticket` | Fetch a SCRUM ticket (summary, acceptance criteria) and orchestrate ticket → PR |
 | `analyze-task` | Size a ticket (small/large, FE/BE/full-stack) before planning |
-| `orchestrator`, `implement-backend`, `implement-frontend` | End-to-end implementation workflows delegating to specialist agents |
+| `orchestrator`, `implement-backend` | End-to-end implementation workflows delegating to specialist agents |
 | `comprehensive-code-review`, `finalize-and-pr` | Multi-agent review (bugs, security, types, silent failures, tests) then test/build/PR |
 | `security-owasp` | OWASP Top 10 (2021) security review mapped to this stack; mandatory for auth/data/API/upload/webhook changes, Critical findings block the PR (see §6) |
-| `shadcn`, `nextjs-best-practices`, `nextjs-seo-ssr` | Frontend skills shared with `CAPSTONE_FE` (same bundle in both repos) |
-| `playwright-browser-testing` | Browser verification via Playwright MCP (snapshot, screenshot, interactions) |
+Skills are split by repo: FE-only skills (`implement-frontend`, `shadcn`,
+`nextjs-best-practices`, `nextjs-seo-ssr`, `playwright-browser-testing`, and
+the 7 vendored design skills under `.agents/skills/` with `skills-lock.json`)
+live in the sibling repo `CAPSTONE_FE`. Shared workflow skills (`jira`,
+`fetch-jira-ticket`, `analyze-task`, `orchestrator`,
+`comprehensive-code-review`, `finalize-and-pr`, `security-owasp`) live in both
+repos because they cover ticket/review flows across FE+BE.
 
-Design skills from upstream `Leonxlnx/taste-skill` are vendored in
-`.agents/skills/` (7 skills), with provenance and content hashes pinned in
-`skills-lock.json` at the repo root.
-
-## 2. Agents — `.opencode/agent/` (18) + `.opencode/command/review-pr.md`
+## 2. Agents — `.opencode/agent/` (16) + `.opencode/command/review-pr.md`
 
 - Planning/design: `analyzer`, `planner`, `debater`, `system-design`, `code-explorer`
 - Execution: `orchestrator`, `fullstack-orchestrator`, `github-flow`
-- Review: `code-reviewer`, `convention-reviewer`, `security-review`,
+- Review: `code-reviewer`, `security-review`,
   `silent-failure-hunter`, `type-design-analyzer`, `pr-test-analyzer`,
   `comment-analyzer`, `testing`
-- Specialists: `jira-fetcher`, `chrome-testing`
+- Specialists: `jira-fetcher`
+
+FE-specific agents live in `CAPSTONE_FE`: `convention-reviewer` (enforces FE
+`rules/01`–`09`) and `chrome-testing` (Chrome DevTools against the FE).
 
 ## 3. MCP servers — `opencode.json` (repo root)
 
