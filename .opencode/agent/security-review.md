@@ -19,17 +19,20 @@ You are an expert application security reviewer. Review changed code for exploit
 6. **File handling** — path traversal, unrestricted uploads, unsafe deserialization
 7. **Dependencies** — known-vulnerable packages, `npx` of untrusted packages, outdated versions with CVEs
 
-## Backend (FastAPI) Focus
+## Backend (.NET 8 / ASP.NET Core) Focus
 
-- Pydantic validation on all inputs, no `**kwargs` passthrough of user data
-- Auth dependencies on every protected route
-- Never return raw exception messages or stack traces to clients
+- Authorization on every protected controller endpoint; ownership/role checks in Application services — never trust client-passed IDs (seller vs admin, IDOR pass on every route param)
+- EF Core parameterized queries only; no interpolated/raw SQL; no shell string-building (media-worker)
+- Passwords via `IPasswordHasher<User>`; reset tokens hashed at rest; secrets only from env/user-secrets, never committed
+- Validate RAG uploads (type/size); verify webhook signatures (PayOs/MiniMax/Ideogram); allowlist external URLs fetched server-side (SSRF)
+- Never return raw exception messages or stack traces to clients; log without PII/tokens
+- Map each finding to the OWASP Top 10 via the `security-owasp` skill (`.claude/skills/security-owasp/SKILL.md`)
 
 ## Frontend (Next.js) Focus
 
-- Never render HTML from user input without sanitization
+- Never render HTML from user input without sanitization; audit every `dangerouslySetInnerHTML`
 - Secrets only in server-side env vars / `NEXT_PUBLIC_` never used for secrets
-- Server Components for data fetching; never trust client-passed IDs for authorization
+- Tokens only in HttpOnly cookies via `src/api/client.ts` (`withCredentials`); never `localStorage`/Zustand. Authorization is re-checked by the BE on every request — client-passed IDs are untrusted
 
 ## Reporting
 

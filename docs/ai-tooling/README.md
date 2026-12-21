@@ -6,7 +6,7 @@ contains secrets: the Jira token is injected from the environment
 (`{env:JIRA_API_TOKEN}` in `opencode.json` at the repo root). This complements
 the pre-existing `.agent/prompts/` + `.agent/workflows/` library.
 
-## 1. Skills — `.claude/skills/` (12 project skills)
+## 1. Skills — `.claude/skills/` (13 project skills)
 
 | Skill | Purpose |
 |---|---|
@@ -14,6 +14,7 @@ the pre-existing `.agent/prompts/` + `.agent/workflows/` library.
 | `analyze-task` | Size a ticket (small/large, FE/BE/full-stack) before planning |
 | `orchestrator`, `implement-backend`, `implement-frontend` | End-to-end implementation workflows delegating to specialist agents |
 | `comprehensive-code-review`, `finalize-and-pr` | Multi-agent review (bugs, security, types, silent failures, tests) then test/build/PR |
+| `security-owasp` | OWASP Top 10 (2021) security review mapped to this stack; mandatory for auth/data/API/upload/webhook changes, Critical findings block the PR (see §6) |
 | `shadcn`, `nextjs-best-practices`, `nextjs-seo-ssr` | Frontend skills shared with `CAPSTONE_FE` (same bundle in both repos) |
 | `playwright-browser-testing` | Browser verification via Playwright MCP (snapshot, screenshot, interactions) |
 
@@ -75,7 +76,28 @@ at a local Chrome binary.
   Alternatives considered and rejected: embeddings-only cache, caching inside
   `RagService`, prefix-delete invalidation (Redis scan + write races).
 
-## 6. Evidence in this repo
+## 6. Security review — OWASP Top 10 (2021)
+
+Every change touching authentication, authorization, user data, uploads,
+webhooks, or external calls must pass the `security-owasp` skill
+(`.claude/skills/security-owasp/SKILL.md`), executed by the `security-review`
+agent. Findings are reported as `file:line` · OWASP/CWE · exploit scenario ·
+impact · fix; a Critical finding blocks the PR.
+
+| OWASP | Control / evidence in this system |
+|---|---|
+| A01 Broken Access Control | Auth + ownership enforced in Application services; internal endpoints (`InternalAiShotController`, `InternalMediaJobsController`) must not be anonymous; client-passed IDs never trusted |
+| A02 Cryptographic Failures | Passwords via `IPasswordHasher<User>` (`Infrastructure/DependencyInjection.cs`, `AccountService.cs`); reset tokens stored hashed (`JwtService.HashPasswordResetToken`); secrets env-only, `.env` gitignored |
+| A03 Injection | EF Core parameterized queries only; no interpolated/raw SQL (`FromSqlRaw` with parameters only); no shell string-building in `media-worker` |
+| A04 Insecure Design | Per-endpoint rate limiting (`API/Extensions/ApiRateLimiting.cs`, `RateLimitingOptions`); FE(zod)+BE(DTO) validation; no stack traces to clients. Limiter is off in `Development` by design — verify enabled in prod |
+| A05 Security Misconfiguration | Explicit CORS allowlist (`AllowedOrigins`; Development: `localhost:3000` only via `appsettings.Development.json`). Known gap: FE security headers/CSP not set in `next.config.ts` yet |
+| A06 Vulnerable Components | NuGet lockfiles pinned + Dependabot on `origin`; `dotnet list package --vulnerable --include-transitive` before release |
+| A07 Auth Failures | JWT + HttpOnly cookies set by BE; FE client never reads/stores tokens (`src/api/client.ts`), one refresh-retry on 401; login/reset endpoints rate-limited |
+| A08 Integrity Failures | RAG upload type/size validation; webhook signature verification (PayOs/MiniMax/Ideogram callbacks); schema changes only via Flyway migrations, CI gates merge-block `dotnet test` |
+| A09 Logging & Monitoring | Security events logged without tokens/PII; E2E reports persist in `test_report_runs` (survive the machine) |
+| A10 SSRF | Server-side external fetches (media generation, callbacks, RAG source URLs) allowlist scheme/host, block private ranges, timeout |
+
+## 7. Evidence in this repo
 
 - Quality gate enforced by the `finalize-and-pr` skill: `dotnet test Capstone.sln`
   before any PR; integration fixtures provision their own schema.
