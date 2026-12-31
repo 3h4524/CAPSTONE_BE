@@ -15,7 +15,7 @@
     "@remotion/bundler": "4.0.542",
     "@remotion/cli": "4.0.542",
     "@remotion/renderer": "4.0.542",
-    "archiver": "7.0.1",
+    "archiver": "8.0.0",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "redis": "4.7.1",
@@ -24,7 +24,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/archiver": "6.0.3",
+    "@types/archiver": "8.0.0",
     "@types/node": "22.19.0",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
